@@ -125,6 +125,7 @@ impl Datamine {
 #[derive(Debug)]
 pub struct IdMaps {
     pub characters: BTreeMap<u32, String>,
+    pub character_specialties: BTreeMap<u32, String>,
     pub disc_sets: BTreeMap<u32, String>,
     pub wengines: BTreeMap<u32, String>,
 }
@@ -138,6 +139,9 @@ impl IdMaps {
         let discs: BTreeMap<String, String> =
             serde_json::from_str(include_str!("../assets/discIdMap.json"))
                 .expect("invalid discIdMap.json");
+        let specialties: BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../assets/characterSpecialtyMap.json"))
+                .expect("invalid characterSpecialtyMap.json");
         let wengines: BTreeMap<String, String> =
             serde_json::from_str(include_str!("../assets/wengineIdMap.json"))
                 .expect("invalid wengineIdMap.json");
@@ -146,6 +150,10 @@ impl IdMaps {
             characters: chars
                 .into_iter()
                 .map(|(k, v)| (k.parse().expect("bad character id"), v))
+                .collect(),
+            character_specialties: specialties
+                .into_iter()
+                .map(|(k, v)| (k.parse().expect("bad character specialty id"), v))
                 .collect(),
             disc_sets: discs
                 .into_iter()

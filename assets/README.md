@@ -12,6 +12,13 @@ The ID maps were refreshed on 2026-10-17 from
 `character/characterIdMap.json`, `disc/discIdMap.json`, and
 `wengine/wengineIdMap.json`.
 
+`characterSpecialtyMap.json` maps game agent IDs to the optimizer's required
+specialty values. It was extracted from character metadata embedded in the
+[live Zenless Optimizer](https://frzyc.github.io/zenless-optimizer/) bundle
+`assets/index-CR_mKOHl.js` on 2026-10-17 (version `1.14.0+zo`, linked source
+revision `16292c0e2d72983be0e32a0fe50b931b2004640a`). Update it alongside
+the character ID map when adding characters.
+
 `tests/fixtures/inventory.json` contains synthetic packets for this protocol
 snapshot, generated independently with Python and .NET reference values. It
 contains no real account data. The regression test checks the entire decode and
