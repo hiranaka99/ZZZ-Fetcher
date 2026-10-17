@@ -22,6 +22,8 @@ pub const HEADER_SIZE: usize = 12;
 pub enum MessageError {
     #[error("body failed strict protobuf parse after pad XOR")]
     BadProto,
+    #[error("protobuf schema transform failed: {0}")]
+    Schema(#[from] crate::proto::ProtoError),
 }
 
 /// A structurally split (still-XORed) game message.
@@ -80,7 +82,7 @@ pub fn decode_frame(
     };
 
     let mut fields = decode_body(&frame.body, pad)?;
-    apply_xor(&mut fields, proto, Some(entry));
+    apply_xor(&mut fields, proto, entry)?;
 
     Ok(Some(Message {
         cmd: frame.cmd,

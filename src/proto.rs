@@ -19,6 +19,7 @@ pub enum FieldValue {
     Fixed32(u32),
     Fixed64(u64),
     Bytes(Vec<u8>),
+    Message(Vec<UfsField>),
     Group(Vec<UfsField>),
 }
 
@@ -48,6 +49,8 @@ pub enum ProtoError {
     MismatchedGroup,
     #[error("protobuf nesting limit exceeded")]
     NestingLimit,
+    #[error("protocol schema error: {0}")]
+    Schema(String),
 }
 
 struct Cursor<'a> {
@@ -179,8 +182,8 @@ fn parse_level(
     }
 }
 
-/// Canonical re-serialization of an unknown-field tree (used after recursing
-/// into nested messages during the XOR transform).
+/// Test-only encoder for wire-format round trips and synthetic messages.
+#[cfg(test)]
 pub fn serialize(fields: &[UfsField]) -> Vec<u8> {
     let mut out = Vec::new();
     for f in fields {
@@ -189,6 +192,7 @@ pub fn serialize(fields: &[UfsField]) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
 fn write_field(out: &mut Vec<u8>, f: &UfsField) {
     match &f.value {
         FieldValue::Varint(v) => {
@@ -204,6 +208,12 @@ fn write_field(out: &mut Vec<u8>, f: &UfsField) {
             write_varint(out, b.len() as u64);
             out.extend_from_slice(b);
         }
+        FieldValue::Message(fields) => {
+            let bytes = serialize(fields);
+            write_tag(out, f.number, 2);
+            write_varint(out, bytes.len() as u64);
+            out.extend_from_slice(&bytes);
+        }
         FieldValue::Group(nested) => {
             write_tag(out, f.number, 3);
             for nf in nested {
@@ -218,10 +228,12 @@ fn write_field(out: &mut Vec<u8>, f: &UfsField) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn write_tag(out: &mut Vec<u8>, number: u32, wire_type: u8) {
     write_varint(out, ((number as u64) << 3) | wire_type as u64);
 }
 
+#[cfg(test)]
 pub(crate) fn write_varint(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let b = (v & 0x7F) as u8;
@@ -239,6 +251,13 @@ pub(crate) fn write_varint(out: &mut Vec<u8>, mut v: u64) {
 // ---------------------------------------------------------------------------
 
 impl UfsField {
+    /// Nested fields retained from either schema messages or legacy wire groups.
+    pub fn as_message(&self) -> Option<&[UfsField]> {
+        match &self.value {
+            FieldValue::Message(fields) | FieldValue::Group(fields) => Some(fields),
+            _ => None,
+        }
+    }
     /// The raw bytes of a length-delimited field, if this is one.
     #[must_use]
     pub fn as_bytes(&self) -> Option<&[u8]> {
@@ -260,7 +279,7 @@ impl UfsField {
     /// The varint value of a field truncated to `u32`, if this is one.
     #[must_use]
     pub fn as_u32(&self) -> Option<u32> {
-        self.as_varint().map(|v| v as u32)
+        self.as_varint().and_then(|v| u32::try_from(v).ok())
     }
 }
 
@@ -272,17 +291,6 @@ pub fn get_varint(fields: &[UfsField], number: u32) -> Option<u64> {
         .iter()
         .find(|f| f.number == number)
         .and_then(|f| f.as_varint())
-}
-
-/// All length-delimited fields with the given number.
-pub fn get_repeated_bytes<'a>(
-    fields: &'a [UfsField],
-    number: u32,
-) -> impl Iterator<Item = &'a [u8]> + 'a {
-    fields
-        .iter()
-        .filter(move |f| f.number == number)
-        .filter_map(|f| f.as_bytes())
 }
 
 // ---------------------------------------------------------------------------
@@ -356,22 +364,42 @@ impl Protocol {
 ///
 /// Mirrors `xorProtoFields` from the reference scanner: scalar fields are
 /// XORed with their `xor_value`; nested message fields are parsed, recursed
-/// into (by type name) and re-serialized.
-pub fn apply_xor(fields: &mut [UfsField], proto: &Protocol, entry: Option<&ProtoEntry>) {
-    let Some(entry) = entry else { return };
+/// into (by type name) and retained as decoded message fields.
+pub fn apply_xor(
+    fields: &mut [UfsField],
+    proto: &Protocol,
+    entry: &ProtoEntry,
+) -> Result<(), ProtoError> {
+    transform(fields, proto, entry, 0)
+}
 
+fn transform(
+    fields: &mut [UfsField],
+    proto: &Protocol,
+    entry: &ProtoEntry,
+    depth: usize,
+) -> Result<(), ProtoError> {
+    if depth > 100 {
+        return Err(ProtoError::NestingLimit);
+    }
     for f in fields.iter_mut() {
         let Some(nf) = entry.fields.iter().find(|nf| nf.number == f.number) else {
             continue;
         };
 
         if !nf.is_native_type && !nf.is_enum {
-            if let FieldValue::Bytes(b) = &mut f.value
-                && let Ok(mut nested) = parse_strict(b)
-            {
-                apply_xor(&mut nested, proto, proto.entry_by_name(&nf.ty));
-                *b = serialize(&nested);
-            }
+            let FieldValue::Bytes(bytes) = &f.value else {
+                return Err(ProtoError::Schema(format!(
+                    "{}.{}: expected message",
+                    entry.name, f.number
+                )));
+            };
+            let nested_entry = proto
+                .entry_by_name(&nf.ty)
+                .ok_or_else(|| ProtoError::Schema(format!("missing type {}", nf.ty)))?;
+            let mut nested = parse_strict(bytes)?;
+            transform(&mut nested, proto, nested_entry, depth + 1)?;
+            f.value = FieldValue::Message(nested);
         } else if let Some(x) = nf.xor_value {
             match &mut f.value {
                 FieldValue::Varint(v) => *v ^= x as u64,
@@ -381,6 +409,7 @@ pub fn apply_xor(fields: &mut [UfsField], proto: &Protocol, entry: Option<&Proto
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -550,14 +579,18 @@ mod tests {
         body.extend_from_slice(&agent_bytes);
 
         let mut fields = parse_strict(&body).unwrap();
-        apply_xor(&mut fields, &proto, Some(cmd_entry));
+        apply_xor(&mut fields, &proto, cmd_entry).unwrap();
 
-        let agent = get_repeated_bytes(&fields, dm.agent_data.agents)
-            .next()
-            .expect("agent bytes");
-        let agent_fields = parse_strict(agent).unwrap();
-        assert_eq!(get_varint(&agent_fields, dm.agent_info.id), Some(1021));
-        assert_eq!(get_varint(&agent_fields, dm.agent_info.level), Some(60));
+        let FieldValue::Message(agent_fields) = &fields
+            .iter()
+            .find(|f| f.number == dm.agent_data.agents)
+            .unwrap()
+            .value
+        else {
+            panic!("expected retained message")
+        };
+        assert_eq!(get_varint(agent_fields, dm.agent_info.id), Some(1021));
+        assert_eq!(get_varint(agent_fields, dm.agent_info.level), Some(60));
     }
 
     #[test]
@@ -578,5 +611,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn malformed_nested_message_is_an_error() {
+        let proto = Protocol::load();
+        let dm = crate::assets::Datamine::load();
+        let entry = proto.entry_by_cmd(dm.cmd_get_avatar_data_sc_rsp).unwrap();
+        let mut fields = vec![UfsField {
+            number: dm.agent_data.agents,
+            value: FieldValue::Bytes(vec![0xff]),
+        }];
+        assert!(apply_xor(&mut fields, &proto, entry).is_err());
+        let mut fields = vec![UfsField {
+            number: dm.agent_data.agents,
+            value: FieldValue::Varint(1),
+        }];
+        assert!(apply_xor(&mut fields, &proto, entry).is_err());
     }
 }

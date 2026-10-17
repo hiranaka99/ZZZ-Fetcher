@@ -1,4 +1,4 @@
-# zzz-fetcher
+# ZZZ-Fetcher
 
 Drive disc / agent / wengine fetcher for **Zenless Zone Zero**. Captures game
 traffic with [PktMon](https://learn.microsoft.com/windows-server/networking/technologies/pktmon),
@@ -9,9 +9,18 @@ importable by [zenless-optimizer](https://frzyc.github.io/zenless-optimizer/)
 Modeled after [reliquary-archiver](https://github.com/IceDynamix/reliquary-archiver)
 (HSR equivalent) and [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture).
 
+## version 1.2
+
+- Standalone, double-click Windows app with administrator prompt and a dark UI.
+- Live capture only, with Start/Stop, region and export settings, and terminal-like output.
+- Refined typography, native file pickers, copy/clear/follow controls, and a custom app icon.
+- Header displays the app version and the game version targeted by bundled assets.
+- Graceful capture cleanup, protected export replacement, and validated inventory records.
+
+
 ## how it works
 
-1. **Capture** — PktMon (live stream or an existing `.etl` file), filtered to
+1. **Capture** — Live PktMon stream, filtered to
    the game's UDP port `20501`.
 2. **Reassembly** — KCP stream reassembly per direction, then message framing
    (12-byte header + XORed protobuf body).
@@ -27,7 +36,7 @@ Modeled after [reliquary-archiver](https://github.com/IceDynamix/reliquary-archi
 ## requirements
 
 - Windows 10/11 (PktMon)
-- **Run as administrator** for live capture
+- The executable requests **administrator access when opened** (Windows UAC)
 - Start capture **before logging into the game**, so it includes the login
   handshake required for decryption. If already logged in, return to the login
   screen or restart the game after capture starts, then log in and open the
@@ -35,7 +44,7 @@ Modeled after [reliquary-archiver](https://github.com/IceDynamix/reliquary-archi
 
 ## executable
 
-Download `zzz-fetcher.exe` from the
+Download `ZZZ-Fetcher.exe` from the
 [latest GitHub release](https://github.com/hiranaka99/ZZZ-Fetcher/releases/latest)
 and place it in the project folder. Release binaries are attached to releases
 and are excluded from Git history.
@@ -48,22 +57,53 @@ installed, run:
 ```
 
 Cargo alone puts the executable in `target\release\zzz-fetcher.exe`;
-`build.ps1` also copies it into the project folder. All game assets are embedded,
-so the executable can be used on its own.
+`build.ps1` copies it into the project folder as `ZZZ-Fetcher.exe`. Game assets and
+the app icon are embedded, so the executable can be used on its own.
+
+## desktop app
+
+Double-click `ZZZ-Fetcher.exe` and approve the Windows administrator prompt.
+**No PowerShell, Python, browser, or separate runtime is required to use it.**
+
+1. Leave the game at its login screen.
+2. Choose your region (or Auto-detect) and an export destination.
+3. Click **Start capture**, then log into the game and open the inventory screens.
+4. Watch the terminal-like **Live output** pane. Capture stops automatically after
+   all inventory sections arrive, or use **Stop** to finish early.
+5. After an export is saved, use **Open export folder** and import the JSON in
+   Zenless Optimizer → Settings → Upload.
+
+The app supports **live capture only**. Saved ETL processing and recording replay
+have been removed; there is no mode selector. The interface is dark throughout.
+**Advanced settings** exposes anchor time, brute-force window, timeout, completion
+grace, export source, diagnostic log, and optional live datagram recording.
+**Copy output**, **Follow tail**, and **Clear view** affect only the transcript;
+clearing the view does not erase saved logs. Errors stay visible in the window.
+Closing during capture requests a stop and waits for capture cleanup.
+
+The UI uses Segoe UI Regular/Semibold for readable native hierarchy and Consolas
+for the live transcript, with bundled fallbacks if Windows fonts are unavailable.
+Text follows Windows DPI scaling; Ctrl + `+` / `-` zooms the UI and Ctrl + `0`
+resets it. Long filenames remain visible below editable paths.
+
+The header shows the app name and distinguishes the app version from the game
+version targeted by the bundled protocol assets (`assets/lock.json`). It does not
+detect your installed client.
+
+On double-click launch, default export and log files are placed beside the
+executable. Choose another destination if that folder is not writable.
+
 
 ## usage
 
 ```powershell
-# Live capture: starts PktMon, stops when all three data types are seen
-# (plus --grace seconds), or at --timeout. Ctrl+C also stops it.
-.\zzz-fetcher.exe
+# With no arguments, open the desktop UI:
+.\ZZZ-Fetcher.exe
 
-# Process an existing PktMon ETL file instead of capturing live:
-pktmon filter add ZZZ -t UDP -p 20501
-pktmon start --capture --pkt-size 0 --file-name C:\traces\zzz.etl
-# Log into the game while capture is running, then:
-pktmon stop
-.\zzz-fetcher.exe --etl C:\traces\zzz.etl
+# Advanced console use: explicit options run without the UI.
+# Ctrl+C stops live capture; --gui instead prefills the desktop controls.
+.\ZZZ-Fetcher.exe --timeout 600
+.\ZZZ-Fetcher.exe --gui --region Asia
 
 # Useful flags:
 --region Asia            # only accept this region's initial pad
@@ -78,17 +118,21 @@ pktmon stop
 
 If the session pad is not derived within the brute-force window, inventory
 cannot be decoded — widen `--brute-window` or pin `--anchor` to roughly when
-you logged in. For ETL files, the default anchor is the file's last modified
-time, which can be much later than login; set `--anchor` explicitly in that
-case. Live capture retains the timestamp of the observed login response.
+you logged in. Live capture uses the timestamp of the observed login response.
 
-If no inventory can be exported, the app exits with an error and leaves the
-output file untouched. If only part of the inventory was received, it exports
-the available items and reports a warning. Run from an administrator PowerShell
-window to keep errors and capture statistics visible.
+If no inventory can be exported, the desktop UI reports an error and leaves the
+output file untouched; command-line mode returns a failing exit code. If only part
+of the inventory was received, the app exports the available items and reports a
+warning. Live output and capture statistics remain visible in the desktop window.
 
-The app prints progress every five seconds and appends plain-text output and
-errors to `zzz-fetcher.log` (override with `--log FILE`). Progress distinguishes
+Exports replace the destination only after the complete JSON has been written.
+Capture failures can still export validated inventory received before the error,
+but return a failing exit code. A new validated login resets session keys,
+buffered messages, inventory, and the completion grace period together.
+
+The app reports progress every five seconds in the live-output pane (or terminal
+in command-line mode) and appends plain-text output and errors to
+`zzz-fetcher.log` (override in Advanced settings or with `--log FILE`). Progress distinguishes
 receiving game packets, reassembling messages, recovering the login/session
 keys, and collecting inventory.
 
@@ -96,15 +140,12 @@ For an idle or failed capture, record game UDP datagrams locally while logging
 in (the recording filename must not already exist):
 
 ```powershell
-.\zzz-fetcher.exe --record zzz-login.capture.jsonl --timeout 90 --brute-window 60
+.\ZZZ-Fetcher.exe --record zzz-login.capture.jsonl --timeout 90 --brute-window 60
 ```
 
-The recording can then be replayed without administrator access or another
-game login, preserving the original packet times:
-
-```powershell
-.\zzz-fetcher.exe --replay zzz-login.capture.jsonl
-```
+Optional recordings are diagnostic output only; the app does not import or replay
+them. Save them for protocol troubleshooting, and do not share account captures
+without reviewing their sensitive session data.
 
 Capture recordings and logs are excluded from Git. A changed login command ID
 can be recognized by validating its RSA-encrypted key; an inventory protocol
@@ -128,12 +169,12 @@ rechecking when their import rules change.
 
 ## when the game updates
 
-Protocol field numbers, command ids, region seeds and the RSA key live in
-`assets/datamine.json` (vendored from zzz_packet_capture); the nap.json XOR
-table and the id→key maps (`characterIdMap.json`, `discIdMap.json`,
-`wengineIdMap.json`) come from the same source and from
-[frzyc/genshin-optimizer](https://github.com/frzyc/genshin-optimizer)
-(`libs/zzz/dm/src/dm`). Refresh them when content or protocol changes.
+Protocol field numbers, command IDs and region seeds live in
+`assets/datamine.json`; `nap.json` provides field types and XOR constants.
+The static RSA key is in `src/crypto/rsa.rs`. Optimizer metadata lives in
+`characterMap.json`, `discIdMap.json`, and `wengineIdMap.json`.
+`assets/lock.json` pins their sources and checksums. See
+[asset maintenance](assets/README.md) for reproducible refresh commands.
 The bundled protocol snapshot targets game version 3.2; see
 [asset sources](assets/README.md) for its upstream revision. A synthetic test
 capture verifies the decode/export path; a real game login capture is needed
@@ -145,4 +186,38 @@ to confirm compatibility with your installed game version.
 .\build.ps1                 # release build and project-folder executable
 cargo test --locked          # unit tests and synthetic capture regression
 cargo build --release --locked # target/release/zzz-fetcher.exe only
+python scripts/update_assets.py --check # offline snapshot validation
+python scripts/generate_fixture.py --check # independent fixture validation
 ```
+
+The Windows SDK resource compiler is required to embed the administrator and
+DPI-awareness manifest. Tests inherit this manifest: run them from an elevated
+terminal, or set `$env:__COMPAT_LAYER = 'RunAsInvoker'` only for the test process
+and remove it afterward. Do not apply that override to normal live capture.
+
+The original app icon is `resources/app-icon.svg`; committed PNG and multi-size
+ICO exports provide the window/taskbar and executable icons. To regenerate them,
+install developer-only `Pillow` and `resvg-py`, then run
+`python scripts/generate_icon.py`. Normal builds and app startup need neither.
+
+The internal Cargo package, default log filename, and export `source` identifier
+remain `zzz-fetcher`; the visible application name and copied executable use
+`ZZZ-Fetcher`.
+
+The Windows CI workflow runs formatting, strict Clippy, tests, and asset/fixture
+checks. Export rules have regression coverage against the pinned optimizer's
+slot, rarity, and substat contract. Invalid records are reported and skipped;
+they are not silently clamped into plausible inventory. Documented defaults
+such as an omitted W-Engine level becoming level 1 are preserved.
+
+For an optional real importer check (Node.js 20+ and Playwright Chromium):
+
+```powershell
+npm --prefix scripts ci
+npm --prefix scripts exec -- playwright install chromium
+python scripts/generate_fixture.py --check --export target/optimizer-check.json
+node scripts/check_optimizer.mjs target\optimizer-check.json
+```
+
+The browser check uses a fresh isolated context, disables networking before
+reading the export, and compares imported inventory fields for changes.

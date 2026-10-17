@@ -33,6 +33,18 @@ struct Stream {
     last_delivered: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ConnectionId {
+    pub conversation: u32,
+    pub token: u32,
+}
+
+#[derive(Debug)]
+pub struct ReassembledMessage {
+    pub connection: ConnectionId,
+    pub payload: Vec<u8>,
+}
+
 /// Independent reassembly state per (conversation, token, direction).
 #[derive(Debug, Default)]
 pub struct KcpStreams {
@@ -48,7 +60,7 @@ impl KcpStreams {
 
     /// Feed one UDP datagram (raw bytes after the UDP header) and return all
     /// fully reassembled messages in order.
-    pub fn receive(&mut self, data: &[u8], direction: Direction) -> Vec<Vec<u8>> {
+    pub fn receive(&mut self, data: &[u8], direction: Direction) -> Vec<ReassembledMessage> {
         let streams = match direction {
             Direction::Incoming => &mut self.incoming,
             Direction::Outgoing => &mut self.outgoing,
@@ -77,7 +89,21 @@ impl KcpStreams {
             offset += HEADER_SIZE + len;
         }
 
-        streams.values_mut().flat_map(drain_messages).collect()
+        streams
+            .iter_mut()
+            .flat_map(|(&(conversation, token), stream)| {
+                let connection = ConnectionId {
+                    conversation,
+                    token,
+                };
+                drain_messages(stream)
+                    .into_iter()
+                    .map(move |payload| ReassembledMessage {
+                        connection,
+                        payload,
+                    })
+            })
+            .collect()
     }
 }
 
@@ -169,6 +195,14 @@ fn drain_messages(stream: &mut Stream) -> Vec<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl KcpStreams {
+        fn receive_payloads(&mut self, data: &[u8], direction: Direction) -> Vec<Vec<u8>> {
+            self.receive(data, direction)
+                .into_iter()
+                .map(|m| m.payload)
+                .collect()
+        }
+    }
 
     /// Build a raw KCP push datagram.
     fn push(sn: u32, frg: u8, data: &[u8]) -> Vec<u8> {
@@ -196,7 +230,7 @@ mod tests {
     fn single_segment_message() {
         let mut kcp = KcpStreams::new();
         let datagram = push(7, 0, b"hello world");
-        let msgs = kcp.receive(&datagram, Direction::Incoming);
+        let msgs = kcp.receive_payloads(&datagram, Direction::Incoming);
         assert_eq!(msgs, vec![b"hello world".to_vec()]);
     }
 
@@ -205,26 +239,26 @@ mod tests {
         let mut kcp = KcpStreams::new();
         let first = push(10, 1, b"hello ");
         let last = push(11, 0, b"world");
-        assert!(kcp.receive(&first, Direction::Incoming).is_empty());
+        assert!(kcp.receive_payloads(&first, Direction::Incoming).is_empty());
         assert_eq!(
-            kcp.receive(&last, Direction::Incoming),
+            kcp.receive_payloads(&last, Direction::Incoming),
             vec![b"hello world".to_vec()]
         );
-        assert!(kcp.receive(&last, Direction::Incoming).is_empty());
-        assert!(kcp.receive(&first, Direction::Incoming).is_empty());
+        assert!(kcp.receive_payloads(&last, Direction::Incoming).is_empty());
+        assert!(kcp.receive_payloads(&first, Direction::Incoming).is_empty());
     }
 
     #[test]
     fn new_conversations_can_restart_sequence_numbers() {
         let mut kcp = KcpStreams::new();
         assert_eq!(
-            kcp.receive(&push(100, 0, b"old connection"), Direction::Incoming),
+            kcp.receive_payloads(&push(100, 0, b"old connection"), Direction::Incoming),
             vec![b"old connection".to_vec()]
         );
         let mut login = push(0, 0, b"new login");
         login[0..4].copy_from_slice(&3u32.to_le_bytes());
         assert_eq!(
-            kcp.receive(&login, Direction::Incoming),
+            kcp.receive_payloads(&login, Direction::Incoming),
             vec![b"new login".to_vec()]
         );
     }
@@ -238,14 +272,20 @@ mod tests {
         let mut last_b = push(1, 0, b"connection");
         first_b[4..8].copy_from_slice(&3u32.to_le_bytes());
         last_b[4..8].copy_from_slice(&3u32.to_le_bytes());
-        assert!(kcp.receive(&first_a, Direction::Incoming).is_empty());
-        assert!(kcp.receive(&first_b, Direction::Incoming).is_empty());
+        assert!(
+            kcp.receive_payloads(&first_a, Direction::Incoming)
+                .is_empty()
+        );
+        assert!(
+            kcp.receive_payloads(&first_b, Direction::Incoming)
+                .is_empty()
+        );
         assert_eq!(
-            kcp.receive(&last_a, Direction::Incoming),
+            kcp.receive_payloads(&last_a, Direction::Incoming),
             vec![b"first connection".to_vec()]
         );
         assert_eq!(
-            kcp.receive(&last_b, Direction::Incoming),
+            kcp.receive_payloads(&last_b, Direction::Incoming),
             vec![b"second connection".to_vec()]
         );
     }
@@ -254,15 +294,15 @@ mod tests {
     fn sequence_numbers_wrap() {
         let mut kcp = KcpStreams::new();
         assert!(
-            kcp.receive(&push(u32::MAX, 1, b"A"), Direction::Incoming)
+            kcp.receive_payloads(&push(u32::MAX, 1, b"A"), Direction::Incoming)
                 .is_empty()
         );
         assert_eq!(
-            kcp.receive(&push(0, 0, b"B"), Direction::Incoming),
+            kcp.receive_payloads(&push(0, 0, b"B"), Direction::Incoming),
             vec![b"AB".to_vec()]
         );
         assert_eq!(
-            kcp.receive(&push(1, 0, b"next"), Direction::Incoming),
+            kcp.receive_payloads(&push(1, 0, b"next"), Direction::Incoming),
             vec![b"next".to_vec()]
         );
     }
@@ -275,11 +315,11 @@ mod tests {
         let d2 = push(11, 1, b"BBB");
         let d3 = push(12, 0, b"CCC");
 
-        let m = kcp.receive(&d1, Direction::Incoming);
+        let m = kcp.receive_payloads(&d1, Direction::Incoming);
         assert!(m.is_empty());
-        let m = kcp.receive(&d2, Direction::Incoming);
+        let m = kcp.receive_payloads(&d2, Direction::Incoming);
         assert!(m.is_empty());
-        let m = kcp.receive(&d3, Direction::Incoming);
+        let m = kcp.receive_payloads(&d3, Direction::Incoming);
         assert_eq!(m, vec![b"AAABBBCCC".to_vec()]);
     }
 
@@ -291,9 +331,9 @@ mod tests {
         let d3 = push(22, 0, b"CCC");
 
         // Deliver in order: middle, first, last.
-        assert!(kcp.receive(&d2, Direction::Incoming).is_empty());
-        assert!(kcp.receive(&d1, Direction::Incoming).is_empty());
-        let m = kcp.receive(&d3, Direction::Incoming);
+        assert!(kcp.receive_payloads(&d2, Direction::Incoming).is_empty());
+        assert!(kcp.receive_payloads(&d1, Direction::Incoming).is_empty());
+        let m = kcp.receive_payloads(&d3, Direction::Incoming);
         assert_eq!(m, vec![b"AAABBBCCC".to_vec()]);
     }
 
@@ -304,7 +344,7 @@ mod tests {
         let mut d = ack(5);
         d.extend_from_slice(&push(30, 0, b"payload"));
 
-        let m = kcp.receive(&d, Direction::Incoming);
+        let m = kcp.receive_payloads(&d, Direction::Incoming);
         assert_eq!(m, vec![b"payload".to_vec()]);
     }
 
@@ -315,8 +355,8 @@ mod tests {
         let in1 = push(40, 1, b"XX");
         let out1 = push(9, 0, b"done");
 
-        assert!(kcp.receive(&in1, Direction::Incoming).is_empty());
-        let m = kcp.receive(&out1, Direction::Outgoing);
+        assert!(kcp.receive_payloads(&in1, Direction::Incoming).is_empty());
+        let m = kcp.receive_payloads(&out1, Direction::Outgoing);
         assert_eq!(m, vec![b"done".to_vec()]);
         // Incoming still holds its lone fragment, waiting for the partner.
         assert_eq!(kcp.incoming[&(1, 2)].rcv_queue.len(), 1);
@@ -329,7 +369,7 @@ mod tests {
         let mut d = push(50, 0, b"1234");
         d[24..28].copy_from_slice(&10u32.to_le_bytes());
 
-        assert!(kcp.receive(&d, Direction::Incoming).is_empty());
+        assert!(kcp.receive_payloads(&d, Direction::Incoming).is_empty());
     }
 
     #[test]
@@ -337,7 +377,10 @@ mod tests {
         let mut kcp = KcpStreams::new();
         // 20-byte connect/disconnect control datagrams have no push cmd.
         let control = vec![0u8; 20];
-        assert!(kcp.receive(&control, Direction::Incoming).is_empty());
+        assert!(
+            kcp.receive_payloads(&control, Direction::Incoming)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -346,14 +389,14 @@ mod tests {
         // Fill the buffer past MAX_RCV_BUF with non-contiguous segments.
         for i in 0..(MAX_RCV_BUF as u32 + 10) {
             let d = push(1000 + i * 2, 0, &[i as u8]);
-            kcp.receive(&d, Direction::Incoming);
+            kcp.receive_payloads(&d, Direction::Incoming);
         }
         // After resync, rcv_nxt points into a gap. Pushing exactly the next
         // expected sn must be accepted and emitted (the buffer already holds
         // the following segment, which is promoted alongside it).
         let next_sn = kcp.incoming[&(1, 2)].rcv_nxt;
         let d = push(next_sn, 0, b"next");
-        let m = kcp.receive(&d, Direction::Incoming);
+        let m = kcp.receive_payloads(&d, Direction::Incoming);
         assert!(m.iter().any(|x| x == b"next"));
     }
 }

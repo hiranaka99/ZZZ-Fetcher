@@ -11,14 +11,14 @@
 //!    time; a body that parses as strict protobuf under a candidate pad is the
 //!    correct one.
 
-use crate::assets::{Datamine, IdMaps};
+use crate::assets::Datamine;
 use crate::crypto::session::Session;
-use crate::data::{AgentInfo, DiscInfo, WeaponInfo};
 use crate::frame::Direction;
-use crate::kcp::KcpStreams;
+use crate::inventory::{Inventory, InventoryEvent};
+use crate::kcp::{ConnectionId, KcpStreams};
 use crate::proto::Protocol;
 use crate::wire::{self, Message};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Default brute-force window around the anchor time (seconds).
 pub const DEFAULT_BRUTE_WINDOW: i64 = 10;
@@ -42,15 +42,10 @@ pub struct Pipeline {
     datamine: Datamine,
     region_filter: Option<String>,
     brute_window: i64,
-    auth_anchor: Option<i64>,
-    pending: VecDeque<wire::RawFrame>,
-    seen_discs: bool,
-    seen_agents: bool,
-    seen_wengines: bool,
-
-    discs: BTreeMap<u32, DiscInfo>,
-    agents: BTreeMap<u32, AgentInfo>,
-    wengines: BTreeMap<u32, WeaponInfo>,
+    active_connection: Option<ConnectionId>,
+    retired_connections: BTreeSet<ConnectionId>,
+    inventory: Inventory,
+    generation: u64,
     pub stats: Stats,
 }
 
@@ -64,14 +59,10 @@ impl Pipeline {
             datamine: Datamine::load(),
             region_filter,
             brute_window,
-            auth_anchor: None,
-            pending: VecDeque::new(),
-            seen_discs: false,
-            seen_agents: false,
-            seen_wengines: false,
-            discs: BTreeMap::new(),
-            agents: BTreeMap::new(),
-            wengines: BTreeMap::new(),
+            active_connection: None,
+            retired_connections: BTreeSet::new(),
+            inventory: Inventory::default(),
+            generation: 0,
             stats: Stats::default(),
         }
     }
@@ -81,11 +72,17 @@ impl Pipeline {
         self.stats.datagrams += 1;
         for message in self.kcp.receive(payload, direction) {
             self.stats.kcp_messages += 1;
-            self.process_message(&message, direction, anchor_unix);
+            self.process_message(message.connection, &message.payload, direction, anchor_unix);
         }
     }
 
-    fn process_message(&mut self, payload: &[u8], direction: Direction, anchor_unix: i64) {
+    fn process_message(
+        &mut self,
+        connection: ConnectionId,
+        payload: &[u8],
+        direction: Direction,
+        anchor_unix: i64,
+    ) {
         let Some(raw) = wire::split_frame(payload) else {
             return;
         };
@@ -94,74 +91,56 @@ impl Pipeline {
             *self.stats.incoming_commands.entry(raw.cmd).or_default() += 1;
         }
 
-        // Validate login responses by their RSA-encrypted key as well as the
-        // vendored command ID. Command IDs can change after a game hotfix.
+        if direction != Direction::Incoming || self.retired_connections.contains(&connection) {
+            return;
+        }
         let expected_token = raw.cmd == self.datamine.cmd_player_get_token_sc_rsp;
-        let mut authenticated = false;
-        if direction == Direction::Incoming
-            && !self.session.authed()
+        let new_connection = self.active_connection != Some(connection);
+        if (expected_token || new_connection || !self.session.authed())
             && (expected_token || (175..=8192).contains(&raw.body.len()))
         {
-            match self.session.try_extract_server_key(
+            let mut candidate = Session::new();
+            if let Some((region, key)) = candidate.try_extract_server_key(
                 &self.datamine,
                 self.region_filter.as_deref(),
                 &raw.body,
+                anchor_unix,
             ) {
-                Some((region, _)) => {
-                    authenticated = true;
-                    self.auth_anchor = Some(anchor_unix);
-                    tracing::info!("auth: region={region}");
-                    if !expected_token {
-                        tracing::warn!(
-                            "login response command {} differs from bundled command {}; inventory protocol assets may need updating",
-                            raw.cmd,
-                            self.datamine.cmd_player_get_token_sc_rsp,
-                        );
+                if new_connection || self.session.server_key() != Some(key) {
+                    if let Some(previous) = self.active_connection.replace(connection)
+                        && previous != connection
+                    {
+                        self.retired_connections.insert(previous);
                     }
+                    self.session = candidate;
+                    self.inventory = Inventory::default();
+                    self.generation += 1;
+                    tracing::info!("auth: region={region}; capture session {}", self.generation);
                 }
-                None if expected_token => {
+                if !expected_token {
                     tracing::warn!(
-                        "login response seen but its server key could not be recovered; check region/protocol compatibility"
+                        "login command {} differs from bundled {}; update protocol assets if inventory is unavailable",
+                        raw.cmd,
+                        self.datamine.cmd_player_get_token_sc_rsp
                     );
                 }
-                None => {}
+                // Handshakes use the region pad, including repeated handshakes
+                // observed after the active session has already become ready.
+                self.stats.decoded_messages += 1;
+                return;
+            }
+            if expected_token {
+                tracing::warn!(
+                    "login response could not be validated; check region/protocol compatibility"
+                );
+                return;
             }
         }
-
-        // Decode the handshake with the initial pad; all later inventory uses
-        // the session pad. Do not mistake a short body for valid initial data.
-        if self.session.ready() || expected_token || authenticated {
+        if self.active_connection != Some(connection) {
+            return;
+        }
+        for raw in self.session.accept(raw, self.brute_window) {
             self.decode(&raw);
-            return;
-        }
-
-        if !self.session.authed() {
-            return;
-        }
-
-        // Keep small responses until a larger body can validate the session key.
-        // A bounded queue avoids losing inventory that arrives before that body.
-        let derived = raw.body.len() >= 32
-            && self
-                .session
-                .try_derive_session_key(
-                    &raw.body,
-                    self.auth_anchor.unwrap_or(anchor_unix),
-                    self.brute_window,
-                )
-                .map(|delta| {
-                    tracing::info!("session key derived at delta={delta}s");
-                })
-                .is_some();
-        if self.pending.len() == 256 {
-            self.pending.pop_front();
-            tracing::warn!("session key still unavailable; dropping oldest buffered message");
-        }
-        self.pending.push_back(raw);
-        if derived {
-            while let Some(raw) = self.pending.pop_front() {
-                self.decode(&raw);
-            }
         }
     }
 
@@ -170,66 +149,40 @@ impl Pipeline {
             match wire::decode_frame(raw, pad, &self.proto) {
                 Ok(Some(msg)) => {
                     self.stats.decoded_messages += 1;
-                    self.extract(&msg);
+                    if let Err(error) = self.extract(&msg) {
+                        self.stats.failed_decodes += 1;
+                        tracing::warn!("inventory rejected: {error}");
+                    }
                 }
                 Ok(None) => self.stats.decoded_messages += 1,
-                Err(_) => self.stats.failed_decodes += 1,
+                Err(error) => {
+                    self.stats.failed_decodes += 1;
+                    tracing::debug!(command = raw.cmd, %error, "message decode failed");
+                }
             }
         }
     }
 
-    fn extract(&mut self, msg: &Message) {
-        let dm = &self.datamine;
-        match msg.cmd {
-            cmd if cmd == dm.cmd_get_equip_data_sc_rsp => {
-                self.seen_discs = true;
-                for d in DiscInfo::from_message(&msg.fields, dm) {
-                    self.discs.insert(d.uid, d);
-                }
-            }
-            cmd if cmd == dm.cmd_get_weapon_data_sc_rsp => {
-                self.seen_wengines = true;
-                for w in WeaponInfo::from_message(&msg.fields, dm) {
-                    self.wengines.insert(w.uid, w);
-                }
-            }
-            cmd if cmd == dm.cmd_get_avatar_data_sc_rsp => {
-                self.seen_agents = true;
-                for a in AgentInfo::from_message(&msg.fields, dm) {
-                    self.agents.insert(a.id, a);
-                }
-            }
-            _ => {}
+    fn extract(&mut self, msg: &Message) -> Result<(), String> {
+        if let Some(event) = InventoryEvent::decode(msg, &self.datamine, &self.proto)? {
+            self.inventory.apply(event);
         }
+        Ok(())
     }
-
-    #[must_use]
     pub fn session(&self) -> &Session {
         &self.session
     }
-
-    /// True once discs, agents and wengines have all been seen at least once.
-    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn inventory(&self) -> &Inventory {
+        &self.inventory
+    }
     pub fn complete(&self) -> bool {
-        self.seen_discs && self.seen_agents && self.seen_wengines
+        self.inventory.complete()
     }
-
-    /// Build the ZOD export from everything collected so far.
-    #[must_use]
-    pub fn build_export(
-        &self,
-        maps: &IdMaps,
-        source: &str,
-    ) -> (crate::export::Zood, crate::export::ExportReport) {
-        let discs: Vec<DiscInfo> = self.discs.values().cloned().collect();
-        let agents: Vec<AgentInfo> = self.agents.values().cloned().collect();
-        let wengines: Vec<WeaponInfo> = self.wengines.values().cloned().collect();
-        crate::export::build_zood(&agents, &discs, &wengines, maps, source)
-    }
-
-    #[must_use]
     pub fn counts(&self) -> (usize, usize, usize) {
-        (self.discs.len(), self.agents.len(), self.wengines.len())
+        self.inventory.counts()
     }
 
     /// Metadata only: no account IDs, payloads, or session keys are logged.
@@ -275,8 +228,93 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::IdMaps;
     use crate::crypto::{mt64, rsa};
     use base64::Engine;
+
+    fn fixture_datagrams() -> (i64, Vec<crate::frame::UdpDatagram>) {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/inventory.json")).unwrap();
+        let datagrams = fixture["packets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|packet| {
+                let hex = packet.as_str().unwrap();
+                let bytes: Vec<u8> = (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                    .collect();
+                crate::frame::to_datagram(&bytes).unwrap()
+            })
+            .collect();
+        (fixture["anchor"].as_i64().unwrap(), datagrams)
+    }
+
+    #[test]
+    fn reconnect_resets_inventory_and_ignores_retired_connection() {
+        let (anchor, mut datagrams) = fixture_datagrams();
+        let mut pipeline = Pipeline::new(None, 10);
+        for d in &datagrams {
+            pipeline.feed_datagram(d.direction, &d.payload, anchor);
+        }
+        assert!(pipeline.complete());
+        let mut old = datagrams[3].payload.clone();
+        old[16..20].copy_from_slice(&12u32.to_le_bytes());
+        for d in &mut datagrams {
+            d.payload[0..4].copy_from_slice(&3u32.to_le_bytes());
+        }
+        pipeline.feed_datagram(datagrams[0].direction, &datagrams[0].payload, anchor);
+        assert_eq!(pipeline.generation(), 2);
+        assert_eq!(pipeline.counts(), (0, 0, 0));
+        assert!(!pipeline.complete());
+        assert!(!pipeline.session().ready());
+        pipeline.feed_datagram(Direction::Incoming, &old, anchor);
+        assert_eq!(pipeline.counts(), (0, 0, 0));
+        for d in &datagrams[1..] {
+            pipeline.feed_datagram(d.direction, &d.payload, anchor);
+        }
+        assert!(pipeline.complete());
+        assert_eq!(pipeline.stats.failed_decodes, 0);
+    }
+
+    #[test]
+    fn changed_login_key_on_same_connection_replaces_ready_session() {
+        let (anchor, datagrams) = fixture_datagrams();
+        let mut pipeline = Pipeline::new(None, 10);
+        for d in &datagrams {
+            pipeline.feed_datagram(d.direction, &d.payload, anchor);
+        }
+        let dm = Datamine::load();
+        let initial = mt64::generate_pad(
+            u64::from_str_radix(&dm.xor_seeds["Europe"], 16).unwrap(),
+            false,
+        );
+        let server = 0x8877665544332211;
+        let mut login = kcp_datagram(
+            dm.cmd_player_get_token_sc_rsp,
+            &token_sc_rsp_body(server),
+            &initial,
+        );
+        login[16..20].copy_from_slice(&12u32.to_le_bytes());
+        pipeline.feed_datagram(Direction::Incoming, &login, anchor);
+        assert_eq!(pipeline.session().server_key(), Some(server));
+        assert_eq!(pipeline.counts(), (0, 0, 0));
+        let client = crate::crypto::crandom::client_rand_key(
+            crate::crypto::crandom::seed_from_unix_seconds(anchor),
+        );
+        let old_pad = mt64::generate_pad(0x1122334455667788 ^ client, true);
+        let new_pad = mt64::generate_pad(server ^ client, true);
+        let raw = wire::split_frame(&datagrams[3].payload[crate::kcp::HEADER_SIZE..]).unwrap();
+        let mut plain = raw.body;
+        mt64::xor_with_pad(&mut plain, &old_pad);
+        let mut inventory = kcp_datagram(raw.cmd, &plain, &new_pad);
+        inventory[16..20].copy_from_slice(&13u32.to_le_bytes());
+        pipeline.feed_datagram(Direction::Incoming, &inventory, anchor);
+        assert!(pipeline.session().ready());
+        assert_eq!(pipeline.counts(), (1, 0, 0));
+        assert!(!pipeline.complete());
+    }
 
     /// Build a full KCP push datagram carrying one framed message.
     fn kcp_datagram(cmd: u16, body: &[u8], pad: &[u8; mt64::PAD_SIZE]) -> Vec<u8> {
@@ -329,12 +367,13 @@ mod tests {
             pipeline.feed_datagram(datagram.direction, &datagram.payload, timestamp);
         }
         assert!(pipeline.session().ready());
-        assert_eq!(pipeline.session().region.as_deref(), Some("Europe"));
+        assert_eq!(pipeline.session().region(), Some("Europe"));
         assert!(pipeline.complete());
         assert_eq!(pipeline.counts(), (1, 1, 1));
         assert_eq!(pipeline.stats.decoded_messages, 4);
         assert_eq!(pipeline.stats.failed_decodes, 0);
-        let (export, report) = pipeline.build_export(&IdMaps::load(), "fixture");
+        let (export, report) =
+            crate::export::build_zood(pipeline.inventory(), &IdMaps::load(), "fixture");
         assert!(report.messages.is_empty(), "{:?}", report.messages);
         assert_eq!(serde_json::to_value(export).unwrap(), fixture["expected"]);
     }
@@ -382,7 +421,7 @@ mod tests {
             fixture["anchor"].as_i64().unwrap(),
         );
         assert!(pipeline.session().authed());
-        assert_eq!(pipeline.session().region.as_deref(), Some("Europe"));
+        assert_eq!(pipeline.session().region(), Some("Europe"));
     }
 
     #[test]
@@ -410,10 +449,12 @@ mod tests {
             dm.cmd_get_avatar_data_sc_rsp,
             dm.cmd_get_weapon_data_sc_rsp,
         ] {
-            pipeline.extract(&Message {
-                cmd,
-                fields: vec![],
-            });
+            pipeline
+                .extract(&Message {
+                    cmd,
+                    fields: vec![],
+                })
+                .unwrap();
         }
         assert!(pipeline.complete());
         assert_eq!(pipeline.counts(), (0, 0, 0));
