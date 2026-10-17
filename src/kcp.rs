@@ -33,11 +33,11 @@ struct Stream {
     last_delivered: Option<u32>,
 }
 
-/// One reassembly state per traffic direction.
+/// Independent reassembly state per (conversation, token, direction).
 #[derive(Debug, Default)]
 pub struct KcpStreams {
-    incoming: Stream,
-    outgoing: Stream,
+    incoming: BTreeMap<(u32, u32), Stream>,
+    outgoing: BTreeMap<(u32, u32), Stream>,
 }
 
 impl KcpStreams {
@@ -49,7 +49,7 @@ impl KcpStreams {
     /// Feed one UDP datagram (raw bytes after the UDP header) and return all
     /// fully reassembled messages in order.
     pub fn receive(&mut self, data: &[u8], direction: Direction) -> Vec<Vec<u8>> {
-        let stream = match direction {
+        let streams = match direction {
             Direction::Incoming => &mut self.incoming,
             Direction::Outgoing => &mut self.outgoing,
         };
@@ -67,6 +67,9 @@ impl KcpStreams {
             }
 
             if cmd == CMD_PUSH && len > 0 {
+                let conv = u32::from_le_bytes(h[0..4].try_into().unwrap());
+                let token = u32::from_le_bytes(h[4..8].try_into().unwrap());
+                let stream = streams.entry((conv, token)).or_default();
                 let payload = data[offset + HEADER_SIZE..offset + HEADER_SIZE + len].to_vec();
                 push_segment(stream, sn, frg, payload);
             }
@@ -74,7 +77,7 @@ impl KcpStreams {
             offset += HEADER_SIZE + len;
         }
 
-        drain_messages(stream)
+        streams.values_mut().flat_map(drain_messages).collect()
     }
 }
 
@@ -212,6 +215,42 @@ mod tests {
     }
 
     #[test]
+    fn new_conversations_can_restart_sequence_numbers() {
+        let mut kcp = KcpStreams::new();
+        assert_eq!(
+            kcp.receive(&push(100, 0, b"old connection"), Direction::Incoming),
+            vec![b"old connection".to_vec()]
+        );
+        let mut login = push(0, 0, b"new login");
+        login[0..4].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(
+            kcp.receive(&login, Direction::Incoming),
+            vec![b"new login".to_vec()]
+        );
+    }
+
+    #[test]
+    fn interleaved_conversations_do_not_share_fragments() {
+        let mut kcp = KcpStreams::new();
+        let first_a = push(0, 1, b"first ");
+        let last_a = push(1, 0, b"connection");
+        let mut first_b = push(0, 1, b"second ");
+        let mut last_b = push(1, 0, b"connection");
+        first_b[4..8].copy_from_slice(&3u32.to_le_bytes());
+        last_b[4..8].copy_from_slice(&3u32.to_le_bytes());
+        assert!(kcp.receive(&first_a, Direction::Incoming).is_empty());
+        assert!(kcp.receive(&first_b, Direction::Incoming).is_empty());
+        assert_eq!(
+            kcp.receive(&last_a, Direction::Incoming),
+            vec![b"first connection".to_vec()]
+        );
+        assert_eq!(
+            kcp.receive(&last_b, Direction::Incoming),
+            vec![b"second connection".to_vec()]
+        );
+    }
+
+    #[test]
     fn sequence_numbers_wrap() {
         let mut kcp = KcpStreams::new();
         assert!(
@@ -280,7 +319,7 @@ mod tests {
         let m = kcp.receive(&out1, Direction::Outgoing);
         assert_eq!(m, vec![b"done".to_vec()]);
         // Incoming still holds its lone fragment, waiting for the partner.
-        assert_eq!(kcp.incoming.rcv_queue.len(), 1);
+        assert_eq!(kcp.incoming[&(1, 2)].rcv_queue.len(), 1);
     }
 
     #[test]
@@ -312,7 +351,7 @@ mod tests {
         // After resync, rcv_nxt points into a gap. Pushing exactly the next
         // expected sn must be accepted and emitted (the buffer already holds
         // the following segment, which is promoted alongside it).
-        let next_sn = kcp.incoming.rcv_nxt;
+        let next_sn = kcp.incoming[&(1, 2)].rcv_nxt;
         let d = push(next_sn, 0, b"next");
         let m = kcp.receive(&d, Direction::Incoming);
         assert!(m.iter().any(|x| x == b"next"));

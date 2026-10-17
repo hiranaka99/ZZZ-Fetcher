@@ -8,7 +8,8 @@
 /// ZZZ game server UDP port (global).
 pub const GAME_PORT: u16 = 20501;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Direction {
     /// Client -> server (dst port is the game port).
     Outgoing,
@@ -140,7 +141,7 @@ pub fn from_pktmon(payload: &pktmon::PacketPayload) -> Option<UdpDatagram> {
     let ports = match payload {
         PacketPayload::Ethernet(bytes) => parse_ethernet(bytes),
         PacketPayload::IP(bytes) => parse_ip_packet(bytes),
-        PacketPayload::UDP(bytes) => parse_udp(bytes),
+        PacketPayload::UDP(bytes) | PacketPayload::L4Payload(bytes) => parse_udp(bytes),
         PacketPayload::Unknown(bytes) => return to_datagram(bytes),
         _ => None,
     }?;
@@ -259,6 +260,7 @@ mod tests {
             pktmon::PacketPayload::Ethernet(ethernet),
             pktmon::PacketPayload::IP(ip.clone()),
             pktmon::PacketPayload::UDP(ip[20..].to_vec()),
+            pktmon::PacketPayload::L4Payload(ip[20..].to_vec()),
             pktmon::PacketPayload::Unknown(ip),
         ] {
             let datagram = from_pktmon(&payload).unwrap();

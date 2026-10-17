@@ -29,6 +29,8 @@ pub struct Stats {
     pub kcp_messages: u64,
     pub decoded_messages: u64,
     pub failed_decodes: u64,
+    pub framed_messages: u64,
+    pub incoming_commands: BTreeMap<u16, u64>,
 }
 
 /// Accumulates everything the capture pipeline has decoded.
@@ -79,35 +81,56 @@ impl Pipeline {
         self.stats.datagrams += 1;
         for message in self.kcp.receive(payload, direction) {
             self.stats.kcp_messages += 1;
-            self.process_message(&message, anchor_unix);
+            self.process_message(&message, direction, anchor_unix);
         }
     }
 
-    fn process_message(&mut self, payload: &[u8], anchor_unix: i64) {
+    fn process_message(&mut self, payload: &[u8], direction: Direction, anchor_unix: i64) {
         let Some(raw) = wire::split_frame(payload) else {
             return;
         };
+        self.stats.framed_messages += 1;
+        if direction == Direction::Incoming {
+            *self.stats.incoming_commands.entry(raw.cmd).or_default() += 1;
+        }
 
-        // 1. Token response: extract the server random key (pre-auth only).
-        if raw.cmd == self.datamine.cmd_player_get_token_sc_rsp && !self.session.authed() {
+        // Validate login responses by their RSA-encrypted key as well as the
+        // vendored command ID. Command IDs can change after a game hotfix.
+        let expected_token = raw.cmd == self.datamine.cmd_player_get_token_sc_rsp;
+        let mut authenticated = false;
+        if direction == Direction::Incoming
+            && !self.session.authed()
+            && (expected_token || (175..=8192).contains(&raw.body.len()))
+        {
             match self.session.try_extract_server_key(
                 &self.datamine,
                 self.region_filter.as_deref(),
                 &raw.body,
             ) {
                 Some((region, _)) => {
+                    authenticated = true;
                     self.auth_anchor = Some(anchor_unix);
                     tracing::info!("auth: region={region}");
+                    if !expected_token {
+                        tracing::warn!(
+                            "login response command {} differs from bundled command {}; inventory protocol assets may need updating",
+                            raw.cmd,
+                            self.datamine.cmd_player_get_token_sc_rsp,
+                        );
+                    }
                 }
-                None => {
-                    tracing::warn!("token response seen but no region seed matched (try --region)");
+                None if expected_token => {
+                    tracing::warn!(
+                        "login response seen but its server key could not be recovered; check region/protocol compatibility"
+                    );
                 }
+                None => {}
             }
         }
 
         // Decode the handshake with the initial pad; all later inventory uses
         // the session pad. Do not mistake a short body for valid initial data.
-        if self.session.ready() || raw.cmd == self.datamine.cmd_player_get_token_sc_rsp {
+        if self.session.ready() || expected_token || authenticated {
             self.decode(&raw);
             return;
         }
@@ -149,7 +172,7 @@ impl Pipeline {
                     self.stats.decoded_messages += 1;
                     self.extract(&msg);
                 }
-                Ok(None) => {} // unknown command, body validated
+                Ok(None) => self.stats.decoded_messages += 1,
                 Err(_) => self.stats.failed_decodes += 1,
             }
         }
@@ -207,6 +230,45 @@ impl Pipeline {
     #[must_use]
     pub fn counts(&self) -> (usize, usize, usize) {
         (self.discs.len(), self.agents.len(), self.wengines.len())
+    }
+
+    /// Metadata only: no account IDs, payloads, or session keys are logged.
+    pub fn command_summary(&self) -> String {
+        let mut commands: Vec<_> = self.stats.incoming_commands.iter().collect();
+        commands.sort_by_key(|(cmd, count)| (std::cmp::Reverse(**count), **cmd));
+        commands
+            .into_iter()
+            .take(12)
+            .map(|(cmd, count)| format!("{cmd}:{count}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub fn progress(&self) -> String {
+        let (discs, agents, wengines) = self.counts();
+        let stage = if self.stats.datagrams == 0 {
+            "waiting for game traffic"
+        } else if self.stats.kcp_messages == 0 {
+            "waiting for complete game messages"
+        } else if self.stats.framed_messages == 0 {
+            "game messages received but framing is not recognized"
+        } else if !self.session.authed() {
+            "login not decoded; waiting for handshake or checking protocol compatibility"
+        } else if !self.session.ready() {
+            "login received; recovering session key"
+        } else {
+            "session ready; collecting inventory"
+        };
+        format!(
+            "{} game datagrams / {} KCP messages / {} frames / {} decoded; {} discs / {} agents / {} wengines; {stage}",
+            self.stats.datagrams,
+            self.stats.kcp_messages,
+            self.stats.framed_messages,
+            self.stats.decoded_messages,
+            discs,
+            agents,
+            wengines
+        )
     }
 }
 
@@ -275,6 +337,52 @@ mod tests {
         let (export, report) = pipeline.build_export(&IdMaps::load(), "fixture");
         assert!(report.messages.is_empty(), "{:?}", report.messages);
         assert_eq!(serde_json::to_value(export).unwrap(), fixture["expected"]);
+    }
+
+    #[test]
+    fn earlier_connection_does_not_hide_login() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/inventory.json")).unwrap();
+        let anchor = fixture["anchor"].as_i64().unwrap();
+        let mut pipeline = Pipeline::new(None, DEFAULT_BRUTE_WINDOW);
+        let mut earlier = kcp_datagram(60000, &[8, 0], &mt64::generate_pad(1, false));
+        earlier[0..4].copy_from_slice(&3u32.to_le_bytes());
+        earlier[16..20].copy_from_slice(&100u32.to_le_bytes());
+        pipeline.feed_datagram(Direction::Incoming, &earlier, anchor - 5);
+        for hex in fixture["packets"].as_array().unwrap() {
+            let hex = hex.as_str().unwrap();
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            let datagram = crate::frame::to_datagram(&bytes).unwrap();
+            pipeline.feed_datagram(datagram.direction, &datagram.payload, anchor);
+        }
+        assert!(pipeline.session().ready());
+        assert!(pipeline.complete());
+        assert_eq!(pipeline.counts(), (1, 1, 1));
+    }
+
+    #[test]
+    fn recognizes_login_key_after_command_id_changes() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/inventory.json")).unwrap();
+        let hex = fixture["packets"][0].as_str().unwrap();
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let mut datagram = crate::frame::to_datagram(&bytes).unwrap();
+        let start = crate::kcp::HEADER_SIZE + 4;
+        datagram.payload[start..start + 2].copy_from_slice(&60000u16.to_be_bytes());
+        let mut pipeline = Pipeline::new(None, DEFAULT_BRUTE_WINDOW);
+        pipeline.feed_datagram(
+            datagram.direction,
+            &datagram.payload,
+            fixture["anchor"].as_i64().unwrap(),
+        );
+        assert!(pipeline.session().authed());
+        assert_eq!(pipeline.session().region.as_deref(), Some("Europe"));
     }
 
     #[test]
