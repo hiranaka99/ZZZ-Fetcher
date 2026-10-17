@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-17T00:00:00Z",
+  "title": "Design System: ZZZ-Fetcher",
+  "extensions": {
+    "typographyMeta": {
+      "title": {"displayName": "App title", "purpose": "ZZZ-Fetcher title; local Segoe UI Semibold selected with FontId, with regular Segoe UI and bundled proportional fallback. Native logical points scale with Windows DPI; preview px is approximate."},
+      "heading": {"displayName": "Section heading", "purpose": "Setup and live output headings in the named UI Semibold family; native font-metric leading."},
+      "button": {"displayName": "Action", "purpose": "Semibold button text; result counts use this size with label tracking. Native font-metric leading."},
+      "label": {"displayName": "Field and status label", "purpose": "Semibold field and text-status labels with explicit tracking and native font-metric leading."},
+      "body": {"displayName": "Prose", "purpose": "Regular Segoe UI prose with explicit leading and tracking, wrapping to the available column width. Default body and ordinary controls use this size; controls retain native font-metric leading."},
+      "helper": {"displayName": "Helper and metadata", "purpose": "Regular instructions, elapsed time, version, and paths with explicit leading and tracking. Filenames wrap within parent field width, not a fixed character measure."},
+      "log": {"displayName": "Transcript", "purpose": "Local consola.ttf with bundled monospace fallback for actual timestamped diagnostic output only. Native rows use font-measured height with a 20-point minimum and a separate 3-point gap; long lines scroll horizontally."}
+    },
+    "breakpoints": [{"name": "compact", "value": "900px", "purpose": "Logical points; native client width below this stacks setup above output."}],
+    "motion": [{"name": "state-only", "value": "none", "purpose": "No authored decorative motion; live output repaints on incoming worker events."}],
+    "shadows": []
+  },
+  "components": [
+    {
+      "name": "Primary action", "kind": "button", "refersTo": "button-primary",
+      "description": "Illustrative HTML/CSS approximation of the native capture action, not shipping UI. Native Semibold uses local seguisb.ttf through FontId, falling back to segoeui.ttf and bundled coverage, not egui strong. Browser font metrics and states approximate egui.",
+      "html": "<button class=\"ds-primary\">Start capture</button>",
+      "css": ".ds-primary{background:#285b91;color:#e1e7ef;border:0;border-radius:4px;height:38px;padding:6px 10px;font:600 14px 'Segoe UI',sans-serif}.ds-primary:hover{background:#294454}.ds-primary:focus-visible{outline:2px solid #82a7d0;outline-offset:2px}.ds-primary:disabled{opacity:.8}"
+    },
+    {
+      "name": "Secondary action", "kind": "button",
+      "description": "Illustrative HTML/CSS preview, not shipping UI; native Stop is disabled when idle or already stopping. Browser states approximate egui.",
+      "html": "<button class=\"ds-secondary\">Stop</button>",
+      "css": ".ds-secondary{background:#151a21;color:#e1e7ef;border:1px solid #424f61;border-radius:4px;padding:6px 10px;font:600 14px 'Segoe UI',sans-serif}.ds-secondary:hover{background:#293544}.ds-secondary:focus-visible{outline:2px solid #82a7d0;outline-offset:2px}.ds-secondary:disabled{opacity:.8}"
+    },
+    {
+      "name": "Path field", "kind": "input", "refersTo": "path-input",
+      "description": "Illustrative HTML/CSS approximation, not shipping UI; native label uses Semibold, editable path uses regular text, and helper filename wraps within parent width. Native Browse width uses current button font metrics plus padding. Browser borders, focus, font metrics, and wrapping approximate egui.",
+      "html": "<label class=\"ds-path\">Export JSON<input value=\"C:\\Exports\\zzz_export.json\" title=\"C:\\Exports\\zzz_export.json\"><span>zzz_export.json</span></label>",
+      "css": ".ds-path{display:grid;gap:7px;min-width:0;color:#e1e7ef;font:600 13px 'Segoe UI',sans-serif;letter-spacing:.1px}.ds-path input{min-width:0;height:30px;background:#151a21;color:#e1e7ef;border:1px solid #424f61;border-radius:4px;padding:0 8px;font:400 14px 'Segoe UI',sans-serif;letter-spacing:normal}.ds-path input:focus-visible{outline:2px solid #82a7d0}.ds-path span{min-width:0;color:#a6b2c2;font:400 13px/18px 'Segoe UI',sans-serif;letter-spacing:.08px;overflow-wrap:anywhere}"
+    },
+    {
+      "name": "Text status", "kind": "custom",
+      "description": "Illustrative HTML/CSS approximation, not shipping UI; native section heading and status label use distinct Semibold roles. Status uses words plus semantic color, never color alone. Browser metrics approximate native leading.",
+      "html": "<div class=\"ds-status\">Live output <span>Ready</span></div>",
+      "css": ".ds-status{background:#11151b;color:#e1e7ef;padding:18px;font:600 18px 'Segoe UI',sans-serif}.ds-status span{font:600 13px 'Segoe UI',sans-serif;letter-spacing:.1px;margin-left:8px}"
+    },
+    {
+      "name": "Session transcript", "kind": "custom", "refersTo": "transcript",
+      "description": "Illustrative HTML/CSS approximation, not shipping UI or capture evidence; 13 logical-point native Consolas logs have a font-measured row height of at least 20 points plus a 3-point gap, not a fixed CSS line-height. Browser 23px leading only approximates that row rhythm.",
+      "html": "<pre class=\"ds-transcript\">Illustrative log preview\nINFO Session started\nWARN Partial inventory</pre>",
+      "css": ".ds-transcript{background:#11151b;color:#e1e7ef;padding:18px;font:400 13px Consolas,monospace;line-height:23px;overflow:auto}.ds-transcript:focus-visible{outline:2px solid #82a7d0}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Dark capture workspace",
+    "overview": "A live-capture-only native Windows workspace. Graphite setup surfaces and a darker transcript keep every app-owned region dark. Familiar controls, consistent alignment, and text-labeled states take precedence over decoration. The user explicitly rejects bright panels and fields.",
+    "keyCharacteristics": ["Dark task controls, fields, menus, and diagnostic output.", "Sans-serif interface text; monospace reserved for actual logs.", "Flat tonal layering and modest control corners.", "Persistent actions and honest capture/export states."],
+    "rules": [{"name": "The Two Voices Rule", "body": "Sans serves tasks and states; monospace serves the real chronological transcript.", "section": "typography"}],
+    "dos": ["Do preserve native keyboard focus, file pickers, DPI scaling, and window controls.", "Do keep the transcript clipped between its header and footer.", "Do expose selected filenames and text-labeled status.", "Do keep all app-owned surfaces dark; use pale text for contrast, not light backgrounds."],
+    "donts": ["Don't replace actual output with synthetic terminal decoration.", "Don't let a previous export imply that a failed current run succeeded.", "Don't make color the only indication of warnings or failure."]
+  }
+}

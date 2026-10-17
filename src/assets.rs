@@ -7,6 +7,22 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+/// Game version targeted by the protocol assets embedded in this executable.
+#[cfg(windows)]
+pub fn game_version() -> &'static str {
+    #[derive(Deserialize)]
+    struct VersionMetadata<'a> {
+        #[serde(rename = "gameVersion")]
+        game_version: &'a str,
+    }
+    static VERSION: std::sync::LazyLock<&str> = std::sync::LazyLock::new(|| {
+        serde_json::from_str::<VersionMetadata<'_>>(include_str!("../assets/lock.json"))
+            .expect("invalid game version in assets/lock.json")
+            .game_version
+    });
+    *VERSION
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Datamine {
     #[serde(rename = "xorSeeds")]
@@ -124,45 +140,37 @@ impl Datamine {
 /// that repo when new content ships.
 #[derive(Debug)]
 pub struct IdMaps {
-    pub characters: BTreeMap<u32, String>,
-    pub character_specialties: BTreeMap<u32, String>,
+    pub characters: BTreeMap<u32, CharacterMetadata>,
     pub disc_sets: BTreeMap<u32, String>,
     pub wengines: BTreeMap<u32, String>,
 }
 
-impl IdMaps {
-    #[must_use]
-    pub fn load() -> Self {
-        let chars: BTreeMap<String, String> =
-            serde_json::from_str(include_str!("../assets/characterIdMap.json"))
-                .expect("invalid characterIdMap.json");
-        let discs: BTreeMap<String, String> =
-            serde_json::from_str(include_str!("../assets/discIdMap.json"))
-                .expect("invalid discIdMap.json");
-        let specialties: BTreeMap<String, String> =
-            serde_json::from_str(include_str!("../assets/characterSpecialtyMap.json"))
-                .expect("invalid characterSpecialtyMap.json");
-        let wengines: BTreeMap<String, String> =
-            serde_json::from_str(include_str!("../assets/wengineIdMap.json"))
-                .expect("invalid wengineIdMap.json");
+#[derive(Debug, serde::Deserialize)]
+pub struct CharacterMetadata {
+    pub key: String,
+    pub specialty: Specialty,
+}
+#[derive(Debug, Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Specialty {
+    Attack,
+    Stun,
+    Anomaly,
+    Support,
+    Defense,
+    Rupture,
+    Armorer,
+}
 
+impl IdMaps {
+    pub fn load() -> Self {
         Self {
-            characters: chars
-                .into_iter()
-                .map(|(k, v)| (k.parse().expect("bad character id"), v))
-                .collect(),
-            character_specialties: specialties
-                .into_iter()
-                .map(|(k, v)| (k.parse().expect("bad character specialty id"), v))
-                .collect(),
-            disc_sets: discs
-                .into_iter()
-                .map(|(k, v)| (k.parse().expect("bad disc set id"), v))
-                .collect(),
-            wengines: wengines
-                .into_iter()
-                .map(|(k, v)| (k.parse().expect("bad wengine id"), v))
-                .collect(),
+            characters: serde_json::from_str(include_str!("../assets/characterMap.json"))
+                .expect("invalid character metadata"),
+            disc_sets: serde_json::from_str(include_str!("../assets/discIdMap.json"))
+                .expect("invalid disc IDs"),
+            wengines: serde_json::from_str(include_str!("../assets/wengineIdMap.json"))
+                .expect("invalid W-Engine IDs"),
         }
     }
 }

@@ -1,58 +1,16 @@
-//! ZOD (zenless-optimizer) JSON export.
-//!
-//! Output shape (accepted by zenless-optimizer's upload/import):
-//! ```json
-//! { "format": "ZOD", "version": 1, "source": "...",
-//!   "characters": [...], "discs": [...], "wengines": [...] }
-//! ```
-
+//! Validated Zenless Optimizer export. Protocol extraction has no optimizer dependencies.
+mod contract;
 use crate::assets::IdMaps;
-use crate::data::{AgentInfo, DiscInfo, KeyKind, WeaponInfo, zod_key};
+use crate::data::{AgentInfo, DiscInfo, WeaponInfo};
+use crate::inventory::Inventory;
+use contract::{Rarity, Skill, Slot, Stat, bounded, disc_stats, level_and_promotion};
 use serde::Serialize;
 use std::collections::HashMap;
 
-/// Game stat id -> ZOD stat key (port of the reference scanner's statMap).
-const STAT_KEYS: &[(u32, &str)] = &[
-    (11102, "hp_"),
-    (11103, "hp"),
-    (12102, "atk_"),
-    (12103, "atk"),
-    (12202, "impact_"),
-    (13102, "def_"),
-    (13103, "def"),
-    (20103, "crit_"),
-    (21103, "crit_dmg_"),
-    (23103, "pen_"),
-    (23203, "pen"),
-    (30502, "enerRegen_"),
-    (31203, "anomProf"),
-    (31402, "anomMas_"),
-    (31503, "physical_dmg_"),
-    (31603, "fire_dmg_"),
-    (31703, "ice_dmg_"),
-    (31803, "electric_dmg_"),
-    (31903, "ether_dmg_"),
-    (32303, "wind_dmg_"),
-];
-
-fn stat_key(id: u32) -> Option<&'static str> {
-    STAT_KEYS.iter().find(|(n, _)| *n == id).map(|(_, k)| *k)
-}
-
-/// Rarity tier (from `DiscInfo::rarity`) to ZOD rarity key.
-fn rarity_key(rarity: u32) -> Option<&'static str> {
-    match rarity {
-        3 => Some("B"),
-        4 => Some("A"),
-        5 => Some("S"),
-        _ => None,
-    }
-}
-
 #[derive(Debug, Serialize)]
 pub struct Substat {
-    pub key: String,
-    pub upgrades: u32,
+    pub key: Stat,
+    pub upgrades: u8,
 }
 
 #[derive(Debug, Serialize)]
@@ -60,11 +18,11 @@ pub struct ZodDisc {
     #[serde(rename = "setKey")]
     pub set_key: String,
     #[serde(rename = "slotKey")]
-    pub slot_key: String,
+    pub slot_key: Slot,
     pub level: u8,
-    pub rarity: &'static str,
+    pub rarity: Rarity,
     #[serde(rename = "mainStatKey")]
-    pub main_stat_key: String,
+    pub main_stat_key: Stat,
     pub location: String,
     // Always serialized: the optimizer's schema requires these booleans.
     pub lock: bool,
@@ -78,7 +36,7 @@ pub struct ZodCharacter {
     #[serde(rename = "equippedEngine")]
     pub equipped_engine: String,
     pub key: String,
-    pub specialty: String,
+    pub specialty: crate::assets::Specialty,
     pub level: u8,
     pub mindscape: u8,
     pub promotion: u8,
@@ -108,12 +66,9 @@ pub struct Zood {
     pub format: &'static str,
     pub version: u8,
     pub source: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub characters: Option<Vec<ZodCharacter>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub discs: Option<Vec<ZodDisc>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wengines: Option<Vec<ZodWengine>>,
+    pub characters: Vec<ZodCharacter>,
+    pub discs: Vec<ZodDisc>,
+    pub wengines: Vec<ZodWengine>,
 }
 
 /// Warnings collected while building the export (unknown ids, bad stats...).
@@ -125,191 +80,165 @@ pub struct ExportReport {
     pub messages: Vec<String>,
 }
 
-impl ExportReport {
-    fn warn(&mut self, msg: String) {
-        self.messages.push(msg);
-    }
-}
-
-/// Build the ZOD export from extracted game objects.
-#[must_use]
-pub fn build_zood(
-    agents: &[AgentInfo],
-    discs: &[DiscInfo],
-    wengines: &[WeaponInfo],
-    maps: &IdMaps,
-    source: &str,
-) -> (Zood, ExportReport) {
+pub fn build_zood(inventory: &Inventory, maps: &IdMaps, source: &str) -> (Zood, ExportReport) {
     let mut report = ExportReport::default();
-
-    // Equipment lookups: disc uid / wengine uid -> character ZOD key.
-    let mut disc_location: HashMap<u32, String> = HashMap::new();
-    let mut wengine_location: HashMap<u32, String> = HashMap::new();
-    for agent in agents {
-        let Some(key) = zod_key(maps, KeyKind::Character, agent.id) else {
-            continue;
-        };
-        for equip in &agent.dressed_equips {
-            disc_location.insert(equip.uid, key.to_string());
-        }
-        if agent.weapon_uid != 0 {
-            wengine_location.insert(agent.weapon_uid, key.to_string());
-        }
-    }
-
-    // --- characters -----------------------------------------------------
-    let mut characters: Vec<ZodCharacter> = Vec::new();
-    for agent in agents {
-        let Some(key) = zod_key(maps, KeyKind::Character, agent.id) else {
-            report.skipped_characters += 1;
-            report.warn(format!("unknown agent id {} — character skipped", agent.id));
-            continue;
-        };
-        let Some(specialty) = maps.character_specialties.get(&agent.id) else {
-            report.skipped_characters += 1;
-            report.warn(format!(
-                "unknown specialty for agent id {} — character skipped",
-                agent.id
-            ));
-            continue;
-        };
-
-        // Server sends skills in fixed order: [basic, special, dodge, chain, core, assist].
-        let skill = |idx: usize| -> u8 {
-            agent
-                .skills
-                .get(idx)
-                .map(|s| s.level.min(255) as u8)
-                .unwrap_or(1)
-        };
-
-        characters.push(ZodCharacter {
-            equipped_engine: String::new(),
-            key: key.to_string(),
-            specialty: specialty.clone(),
-            level: agent.level.clamp(1, 60) as u8,
-            mindscape: agent.mindscape.min(6) as u8,
-            // Game promotion is 1-based; ZOD expects 0-based.
-            promotion: agent.promotion.saturating_sub(1).min(5) as u8,
-            core: skill(4).saturating_sub(1),
-            dodge: skill(2),
-            basic: skill(0),
-            chain: skill(3),
-            special: skill(1),
-            assist: skill(5),
-            potential: 0,
-            id: key.to_string(),
-        });
-    }
-
-    // --- discs ----------------------------------------------------------
-    let mut out_discs: Vec<ZodDisc> = Vec::new();
-    for disc in discs {
-        let Some(set_key) = zod_key(maps, KeyKind::DiscSet, disc.set_id()) else {
-            report.skipped_discs += 1;
-            report.warn(format!(
-                "unknown disc set id {} (disc uid {}) — skipped",
-                disc.set_id(),
-                disc.uid
-            ));
-            continue;
-        };
-        let Some(rarity) = rarity_key(disc.rarity()) else {
-            report.skipped_discs += 1;
-            report.warn(format!(
-                "disc id {} has no valid rarity tier — skipped",
-                disc.id
-            ));
-            continue;
-        };
-        let Some(main_stat) = stat_key(disc.main_stat.key) else {
-            report.skipped_discs += 1;
-            report.warn(format!(
-                "disc uid {} has unknown main stat {} — skipped",
-                disc.uid, disc.main_stat.key
-            ));
-            continue;
-        };
-
-        let mut substats = Vec::new();
-        for sub in &disc.sub_stats {
-            match stat_key(sub.key) {
-                Some(k) if k != main_stat => substats.push(Substat {
-                    key: k.to_string(),
-                    upgrades: sub.add_value.min(6),
-                }),
-                Some(_) => {
-                    // Same as the main stat — the optimizer rejects such discs.
+    let mut characters = Vec::new();
+    let mut disc_locations = HashMap::new();
+    let mut engine_locations = HashMap::new();
+    for agent in inventory.agents.iter().flat_map(|m| m.values()) {
+        match character(agent, maps) {
+            Ok(character) => {
+                for equip in &agent.dressed_equips {
+                    disc_locations.insert(equip.uid, character.key.clone());
                 }
-                None => report.warn(format!(
-                    "disc uid {} has unknown substat {} — dropped",
-                    disc.uid, sub.key
-                )),
+                if agent.weapon_uid != 0 {
+                    engine_locations.insert(agent.weapon_uid, character.key.clone());
+                }
+                characters.push(character);
+            }
+            Err(error) => {
+                report.skipped_characters += 1;
+                report
+                    .messages
+                    .push(format!("agent {} skipped: {error}", agent.id));
             }
         }
-
-        out_discs.push(ZodDisc {
-            set_key: set_key.to_string(),
-            slot_key: disc.slot().to_string(),
-            level: disc.level.min(15) as u8,
-            rarity,
-            main_stat_key: main_stat.to_string(),
-            location: disc_location.get(&disc.uid).cloned().unwrap_or_default(),
-            lock: false,
-            trash: false,
-            substats,
-        });
     }
-
-    // --- wengines -------------------------------------------------------
-    let mut out_wengines: Vec<ZodWengine> = Vec::new();
-    for w in wengines {
-        let Some(key) = zod_key(maps, KeyKind::Wengine, w.id) else {
-            report.skipped_wengines += 1;
-            report.warn(format!("unknown wengine id {} — skipped", w.id));
-            continue;
-        };
-        out_wengines.push(ZodWengine {
-            key: key.to_string(),
-            // Unleveled weapons can omit the protobuf level field (zero).
-            // The optimizer represents these as level 1, and requires phase 1..5.
-            level: w.level.clamp(1, 60) as u8,
-            modification: w.modification.min(5) as u8,
-            phase: w.phase.clamp(1, 5) as u8,
-            location: wengine_location.get(&w.uid).cloned().unwrap_or_default(),
-            lock: false,
-            id: format!("zzz_wengine_{}", w.uid),
-        });
+    let mut discs = Vec::new();
+    for disc in inventory.discs.iter().flat_map(|m| m.values()) {
+        match drive_disc(
+            disc,
+            maps,
+            disc_locations.get(&disc.uid).cloned().unwrap_or_default(),
+        ) {
+            Ok(disc) => discs.push(disc),
+            Err(error) => {
+                report.skipped_discs += 1;
+                report
+                    .messages
+                    .push(format!("disc {} skipped: {error}", disc.uid));
+            }
+        }
     }
-
+    let mut wengines = Vec::new();
+    for engine in inventory.wengines.iter().flat_map(|m| m.values()) {
+        match wengine(
+            engine,
+            maps,
+            engine_locations
+                .get(&engine.uid)
+                .cloned()
+                .unwrap_or_default(),
+        ) {
+            Ok(engine) => wengines.push(engine),
+            Err(error) => {
+                report.skipped_wengines += 1;
+                report
+                    .messages
+                    .push(format!("W-Engine {} skipped: {error}", engine.uid));
+            }
+        }
+    }
     (
         Zood {
             format: "ZOD",
             version: 1,
-            source: source.to_string(),
-            characters: Some(characters),
-            discs: Some(out_discs),
-            wengines: Some(out_wengines),
+            source: source.into(),
+            characters,
+            discs,
+            wengines,
         },
         report,
     )
+}
+
+fn character(agent: &AgentInfo, maps: &IdMaps) -> Result<ZodCharacter, String> {
+    let metadata = maps
+        .characters
+        .get(&agent.id)
+        .ok_or("unknown character metadata")?;
+    let (level, promotion) = level_and_promotion(agent.level, agent.promotion.max(1) - 1)?;
+    Ok(ZodCharacter {
+        equipped_engine: String::new(),
+        key: metadata.key.clone(),
+        specialty: metadata.specialty,
+        level,
+        promotion,
+        mindscape: bounded("mindscape", agent.mindscape, 0, 6)?,
+        core: Skill::Core.level(agent)?,
+        dodge: Skill::Dodge.level(agent)?,
+        basic: Skill::Basic.level(agent)?,
+        chain: Skill::Chain.level(agent)?,
+        special: Skill::Special.level(agent)?,
+        assist: Skill::Assist.level(agent)?,
+        potential: 0,
+        id: metadata.key.clone(),
+    })
+}
+fn drive_disc(disc: &DiscInfo, maps: &IdMaps, location: String) -> Result<ZodDisc, String> {
+    let set_key = maps
+        .disc_sets
+        .get(&disc.set_id())
+        .ok_or("unknown disc set")?;
+    let rarity = Rarity::from_game(disc.rarity())?;
+    let slot_key = Slot::from_game(disc.slot())?;
+    let (main_stat_key, substats) = disc_stats(disc, rarity, slot_key)?;
+    Ok(ZodDisc {
+        set_key: set_key.clone(),
+        slot_key,
+        level: disc.level as u8,
+        rarity,
+        main_stat_key,
+        location,
+        lock: false,
+        trash: false,
+        substats,
+    })
+}
+fn wengine(engine: &WeaponInfo, maps: &IdMaps, location: String) -> Result<ZodWengine, String> {
+    let key = maps.wengines.get(&engine.id).ok_or("unknown W-Engine")?;
+    let (level, modification) = level_and_promotion(engine.level, engine.modification)?;
+    Ok(ZodWengine {
+        key: key.clone(),
+        level,
+        modification,
+        phase: bounded("phase", engine.phase.max(1), 1, 5)?,
+        location,
+        lock: false,
+        id: format!("zzz_wengine_{}", engine.uid),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::data::{AgentSkill, DiscStat, DressedEquip};
+    fn build_zood(
+        agents: &[AgentInfo],
+        discs: &[DiscInfo],
+        wengines: &[WeaponInfo],
+        maps: &IdMaps,
+        source: &str,
+    ) -> (Zood, ExportReport) {
+        let mut inventory = Inventory::default();
+        inventory.apply(crate::inventory::InventoryEvent::Agents(agents.to_vec()));
+        inventory.apply(crate::inventory::InventoryEvent::Discs(discs.to_vec()));
+        inventory.apply(crate::inventory::InventoryEvent::Wengines(
+            wengines.to_vec(),
+        ));
+        super::build_zood(&inventory, maps, source)
+    }
 
     fn agent(id: u32, weapon_uid: u32, disc_uids: &[u32]) -> AgentInfo {
         AgentInfo {
             id,
             level: 60,
-            promotion: 5,
+            promotion: 6,
             weapon_uid,
             mindscape: 3,
             skills: (0..6)
                 .map(|i| AgentSkill {
-                    skill_type: i,
+                    skill_type: [0, 1, 2, 3, 5, 6][i as usize],
                     level: i + 1,
                 })
                 .collect(),
@@ -349,35 +278,40 @@ mod tests {
     fn builds_full_export() {
         let maps = IdMaps::load();
         let agents = vec![agent(1021, 55, &[100, 101])];
-        let discs = vec![disc(100, 31041, 12103, &[(20103, 2), (12102, 1)])];
+        let discs = vec![disc(
+            100,
+            31041,
+            11103,
+            &[(20103, 2), (12102, 1), (13103, 2), (13102, 3)],
+        )];
         let wengines = vec![WeaponInfo {
             id: 12001,
             uid: 55,
             level: 60,
             phase: 5,
-            modification: 3,
+            modification: 5,
         }];
 
         let (zood, report) = build_zood(&agents, &discs, &wengines, &maps, "zzz-fetcher");
         assert!(report.messages.is_empty(), "{:?}", report.messages);
 
-        let char_ = zood.characters.as_ref().unwrap();
+        let char_ = &zood.characters;
         assert_eq!(char_.len(), 1);
         assert_eq!(char_[0].key, "Nekomata");
-        assert_eq!(char_[0].specialty, "attack");
-        assert_eq!(char_[0].promotion, 4); // 5 - 1
+        assert_eq!(serde_json::to_value(char_[0].specialty).unwrap(), "attack");
+        assert_eq!(char_[0].promotion, 5); // game 6 -> optimizer 5
         assert_eq!(char_[0].core, 4); // skill(4)=5 -> 5-1
 
-        let d = zood.discs.as_ref().unwrap();
+        let d = &zood.discs;
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].set_key, "WoodpeckerElectro");
-        assert_eq!(d[0].slot_key, "1");
-        assert_eq!(d[0].rarity, "S");
-        assert_eq!(d[0].main_stat_key, "atk");
+        assert!(matches!(d[0].slot_key, Slot::One));
+        assert_eq!(d[0].rarity, Rarity::S);
+        assert_eq!(d[0].main_stat_key, Stat::Hp);
         assert_eq!(d[0].location, "Nekomata");
-        assert_eq!(d[0].substats.len(), 2);
+        assert_eq!(d[0].substats.len(), 4);
 
-        let w = zood.wengines.as_ref().unwrap();
+        let w = &zood.wengines;
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].key, "LunarPleniluna");
         assert_eq!(w[0].location, "Nekomata");
@@ -406,20 +340,23 @@ mod tests {
         assert_eq!(report.skipped_discs, 2); // unknown set + unknown main stat
         assert_eq!(report.skipped_wengines, 1);
         assert!(!report.messages.is_empty());
-        assert!(zood.characters.as_ref().unwrap().is_empty());
-        assert!(zood.discs.as_ref().unwrap().is_empty());
-        assert!(zood.wengines.as_ref().unwrap().is_empty());
+        assert!(zood.characters.is_empty());
+        assert!(zood.discs.is_empty());
+        assert!(zood.wengines.is_empty());
     }
 
     #[test]
-    fn substat_matching_main_stat_is_dropped() {
+    fn invalid_disc_is_reported_without_silently_repairing_stats() {
         let maps = IdMaps::load();
-        // atk main stat with an atk substat -> substat must be dropped.
-        let discs = vec![disc(1, 31041, 12103, &[(12103, 3), (20103, 1)])];
-        let (zood, _) = build_zood(&[], &discs, &[], &maps, "test");
-        let d = zood.discs.as_ref().unwrap();
-        assert_eq!(d[0].substats.len(), 1);
-        assert_eq!(d[0].substats[0].key, "crit_");
+        let (export, report) = build_zood(
+            &[],
+            &[disc(1, 31041, 12103, &[(12103, 3)])],
+            &[],
+            &maps,
+            "test",
+        );
+        assert!(export.discs.is_empty());
+        assert_eq!(report.skipped_discs, 1);
     }
 
     #[test]
@@ -445,19 +382,39 @@ mod tests {
         };
         let (zod, report) = build_zood(&[], &[], &[weapon], &maps, "test");
         assert!(report.messages.is_empty());
-        let weapon = &zod.wengines.as_ref().unwrap()[0];
+        let weapon = &zod.wengines[0];
         assert_eq!(weapon.level, 1);
         assert_eq!(weapon.phase, 1);
         assert_eq!(weapon.modification, 0);
     }
 
     #[test]
-    fn missing_specialty_is_reported_instead_of_exporting_invalid_character() {
+    fn missing_character_metadata_is_reported() {
         let mut maps = IdMaps::load();
-        maps.character_specialties.remove(&1021);
+        maps.characters.remove(&1021);
         let (zod, report) = build_zood(&[agent(1021, 0, &[])], &[], &[], &maps, "test");
-        assert!(zod.characters.unwrap().is_empty());
+        assert!(zod.characters.is_empty());
         assert_eq!(report.skipped_characters, 1);
-        assert!(report.messages[0].contains("specialty"));
+        assert!(report.messages[0].contains("metadata"));
+    }
+
+    #[test]
+    fn skill_mapping_uses_identifiers_and_rejects_missing_skills() {
+        let mut agent = agent(1021, 0, &[]);
+        agent.skills.reverse();
+        let expected = character(&agent, &IdMaps::load()).unwrap();
+        assert_eq!(
+            (
+                expected.basic,
+                expected.special,
+                expected.dodge,
+                expected.chain,
+                expected.core,
+                expected.assist
+            ),
+            (1, 2, 3, 4, 4, 6)
+        );
+        agent.skills.pop();
+        assert!(character(&agent, &IdMaps::load()).is_err());
     }
 }

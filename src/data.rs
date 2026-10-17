@@ -1,21 +1,13 @@
-//! Extraction of discs, agents and wengines from decoded game messages.
-//!
-//! Field numbers come from the datamine; nested messages are already de-XORed
-//! by the time we see them (the protocol transform recurses into them).
-
-use crate::assets::{Datamine, IdMaps};
-use crate::proto::{UfsField, get_repeated_bytes, parse_strict};
-
-// ---------------------------------------------------------------------------
-// Game objects
-// ---------------------------------------------------------------------------
+//! Validated extraction of game objects from schema-decoded message trees.
+use crate::assets::Datamine;
+use crate::proto::UfsField;
 
 #[derive(Debug, Clone, Default)]
 pub struct DiscStat {
     pub key: u32,
     #[allow(dead_code)]
     pub base_value: u32,
-    /// Number of upgrades rolled on this substat (0 for the main stat).
+    /// Roll count including the initial roll (0 for the main stat).
     pub add_value: u32,
 }
 
@@ -69,8 +61,7 @@ pub struct AgentInfo {
     pub promotion: u32,
     pub weapon_uid: u32,
     pub mindscape: u32,
-    /// Fixed order as sent by the server:
-    /// `[basic, special, dodge, chain, core, assist]`.
+    /// Identified by game skill type; ordering does not affect export.
     pub skills: Vec<AgentSkill>,
     pub dressed_equips: Vec<DressedEquip>,
 }
@@ -84,184 +75,172 @@ pub struct WeaponInfo {
     pub modification: u32,
 }
 
-// ---------------------------------------------------------------------------
-// Extraction
-// ---------------------------------------------------------------------------
+#[derive(Debug, thiserror::Error)]
+#[error("{context}: {detail}")]
+pub struct ExtractionError {
+    context: &'static str,
+    detail: String,
+}
 
-fn parse_nested(bytes: &[u8]) -> Vec<UfsField> {
-    parse_strict(bytes).unwrap_or_default()
+/// Protobuf scalar omission means zero; wrong wire types and overflow are errors.
+struct Fields<'a> {
+    fields: &'a [UfsField],
+    context: &'static str,
+}
+impl<'a> Fields<'a> {
+    fn new(fields: &'a [UfsField], context: &'static str) -> Self {
+        Self { fields, context }
+    }
+    fn error(&self, detail: impl Into<String>) -> ExtractionError {
+        ExtractionError {
+            context: self.context,
+            detail: detail.into(),
+        }
+    }
+    fn scalar(&self, number: u32) -> Result<u32, ExtractionError> {
+        match self.fields.iter().rev().find(|f| f.number == number) {
+            None => Ok(0),
+            Some(field) => field
+                .as_u32()
+                .ok_or_else(|| self.error(format!("field {number}: expected uint32"))),
+        }
+    }
+    fn identity(&self, number: u32) -> Result<u32, ExtractionError> {
+        let value = self.scalar(number)?;
+        if value == 0 {
+            return Err(self.error(format!("field {number}: missing nonzero identity")));
+        }
+        Ok(value)
+    }
+    fn messages(&self, number: u32) -> Result<Vec<&'a [UfsField]>, ExtractionError> {
+        self.fields
+            .iter()
+            .filter(|f| f.number == number)
+            .map(|f| {
+                f.as_message()
+                    .ok_or_else(|| self.error(format!("field {number}: expected decoded message")))
+            })
+            .collect()
+    }
 }
 
 impl DiscStat {
-    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Self {
-        let mut s = DiscStat::default();
-        for f in fields {
-            match f.number {
-                n if n == dm.disc_stat.key => s.key = f.as_u32().unwrap_or(0),
-                n if n == dm.disc_stat.base_value => s.base_value = f.as_u32().unwrap_or(0),
-                n if n == dm.disc_stat.add_value => s.add_value = f.as_u32().unwrap_or(0),
-                _ => {}
-            }
-        }
-        s
+    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Result<Self, ExtractionError> {
+        let f = Fields::new(fields, "disc stat");
+        Ok(Self {
+            key: f.identity(dm.disc_stat.key)?,
+            base_value: f.scalar(dm.disc_stat.base_value)?,
+            add_value: f.scalar(dm.disc_stat.add_value)?,
+        })
     }
 }
-
 impl DiscInfo {
-    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Self {
-        let mut d = DiscInfo {
-            main_stat: DiscStat::default(),
-            ..Default::default()
-        };
-        for f in fields {
-            match f.number {
-                n if n == dm.disc_info.uid => d.uid = f.as_u32().unwrap_or(0),
-                n if n == dm.disc_info.id => d.id = f.as_u32().unwrap_or(0),
-                n if n == dm.disc_info.level => d.level = f.as_u32().unwrap_or(0),
-                n if n == dm.disc_info.main_stat => {
-                    if let Some(bytes) = f.as_bytes() {
-                        d.main_stat = DiscStat::from_fields(&parse_nested(bytes), dm);
-                    }
-                }
-                n if n == dm.disc_info.sub_stats => {
-                    if let Some(bytes) = f.as_bytes() {
-                        d.sub_stats
-                            .push(DiscStat::from_fields(&parse_nested(bytes), dm));
-                    }
-                }
-                _ => {}
-            }
+    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Result<Self, ExtractionError> {
+        let f = Fields::new(fields, "disc");
+        let mains = f.messages(dm.disc_info.main_stat)?;
+        if mains.len() != 1 {
+            return Err(f.error("expected one main stat"));
         }
-        d
+        Ok(Self {
+            uid: f.identity(dm.disc_info.uid)?,
+            id: f.identity(dm.disc_info.id)?,
+            level: f.scalar(dm.disc_info.level)?,
+            main_stat: DiscStat::from_fields(mains[0], dm)?,
+            sub_stats: f
+                .messages(dm.disc_info.sub_stats)?
+                .into_iter()
+                .map(|s| DiscStat::from_fields(s, dm))
+                .collect::<Result<_, _>>()?,
+        })
     }
-
-    /// Extract all discs from a `GetEquipDataScRsp` message body.
-    #[must_use]
-    pub fn from_message(fields: &[UfsField], dm: &Datamine) -> Vec<Self> {
-        get_repeated_bytes(fields, dm.equip_data.discs)
-            .map(|b| Self::from_fields(&parse_nested(b), dm))
-            .filter(|d| d.id != 0)
+    pub fn from_message(fields: &[UfsField], dm: &Datamine) -> Result<Vec<Self>, ExtractionError> {
+        Fields::new(fields, "disc response")
+            .messages(dm.equip_data.discs)?
+            .into_iter()
+            .map(|f| Self::from_fields(f, dm))
             .collect()
     }
 }
-
 impl AgentSkill {
-    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Self {
-        let mut s = AgentSkill::default();
-        for f in fields {
-            match f.number {
-                n if n == dm.agent_skill.skill_type => s.skill_type = f.as_u32().unwrap_or(0),
-                n if n == dm.agent_skill.level => s.level = f.as_u32().unwrap_or(0),
-                _ => {}
-            }
-        }
-        s
+    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Result<Self, ExtractionError> {
+        let f = Fields::new(fields, "agent skill");
+        Ok(Self {
+            skill_type: f.scalar(dm.agent_skill.skill_type)?,
+            level: f.scalar(dm.agent_skill.level)?,
+        })
     }
 }
-
 impl DressedEquip {
-    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Self {
-        let mut e = DressedEquip::default();
-        for f in fields {
-            match f.number {
-                n if n == dm.agent_equip.uid => e.uid = f.as_u32().unwrap_or(0),
-                n if n == dm.agent_equip.slot => e.slot = f.as_u32().unwrap_or(0),
-                _ => {}
-            }
-        }
-        e
+    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Result<Self, ExtractionError> {
+        let f = Fields::new(fields, "equipped disc");
+        Ok(Self {
+            uid: f.identity(dm.agent_equip.uid)?,
+            slot: f.scalar(dm.agent_equip.slot)?,
+        })
     }
 }
-
 impl AgentInfo {
-    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Self {
-        let mut a = AgentInfo {
-            skills: Vec::new(),
-            dressed_equips: Vec::new(),
-            ..Default::default()
-        };
-        for f in fields {
-            match f.number {
-                n if n == dm.agent_info.id => a.id = f.as_u32().unwrap_or(0),
-                n if n == dm.agent_info.level => a.level = f.as_u32().unwrap_or(0),
-                n if n == dm.agent_info.promotion => a.promotion = f.as_u32().unwrap_or(0),
-                n if n == dm.agent_info.weapon_uid => a.weapon_uid = f.as_u32().unwrap_or(0),
-                n if n == dm.agent_info.mindscape => a.mindscape = f.as_u32().unwrap_or(0),
-                n if n == dm.agent_info.skills => {
-                    if let Some(bytes) = f.as_bytes() {
-                        a.skills
-                            .push(AgentSkill::from_fields(&parse_nested(bytes), dm));
-                    }
-                }
-                n if n == dm.agent_info.dressed_equips => {
-                    if let Some(bytes) = f.as_bytes() {
-                        a.dressed_equips
-                            .push(DressedEquip::from_fields(&parse_nested(bytes), dm));
-                    }
-                }
-                _ => {}
-            }
-        }
-        a
+    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Result<Self, ExtractionError> {
+        let f = Fields::new(fields, "agent");
+        Ok(Self {
+            id: f.identity(dm.agent_info.id)?,
+            level: f.scalar(dm.agent_info.level)?,
+            promotion: f.scalar(dm.agent_info.promotion)?,
+            weapon_uid: f.scalar(dm.agent_info.weapon_uid)?,
+            mindscape: f.scalar(dm.agent_info.mindscape)?,
+            skills: f
+                .messages(dm.agent_info.skills)?
+                .into_iter()
+                .map(|s| AgentSkill::from_fields(s, dm))
+                .collect::<Result<_, _>>()?,
+            dressed_equips: f
+                .messages(dm.agent_info.dressed_equips)?
+                .into_iter()
+                .map(|s| DressedEquip::from_fields(s, dm))
+                .collect::<Result<_, _>>()?,
+        })
     }
-
-    /// Extract all agents from a `GetAvatarDataScRsp` message body.
-    #[must_use]
-    pub fn from_message(fields: &[UfsField], dm: &Datamine) -> Vec<Self> {
-        get_repeated_bytes(fields, dm.agent_data.agents)
-            .map(|b| Self::from_fields(&parse_nested(b), dm))
-            .filter(|a| a.id != 0)
+    pub fn from_message(fields: &[UfsField], dm: &Datamine) -> Result<Vec<Self>, ExtractionError> {
+        Fields::new(fields, "agent response")
+            .messages(dm.agent_data.agents)?
+            .into_iter()
+            .map(|f| Self::from_fields(f, dm))
             .collect()
     }
 }
-
 impl WeaponInfo {
-    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Self {
-        let mut w = WeaponInfo::default();
-        for f in fields {
-            match f.number {
-                n if n == dm.weapon_info.id => w.id = f.as_u32().unwrap_or(0),
-                n if n == dm.weapon_info.uid => w.uid = f.as_u32().unwrap_or(0),
-                n if n == dm.weapon_info.level => w.level = f.as_u32().unwrap_or(0),
-                n if n == dm.weapon_info.phase => w.phase = f.as_u32().unwrap_or(0),
-                n if n == dm.weapon_info.modification => w.modification = f.as_u32().unwrap_or(0),
-                _ => {}
-            }
-        }
-        w
+    fn from_fields(fields: &[UfsField], dm: &Datamine) -> Result<Self, ExtractionError> {
+        let f = Fields::new(fields, "W-Engine");
+        Ok(Self {
+            id: f.identity(dm.weapon_info.id)?,
+            uid: f.identity(dm.weapon_info.uid)?,
+            level: f.scalar(dm.weapon_info.level)?,
+            phase: f.scalar(dm.weapon_info.phase)?,
+            modification: f.scalar(dm.weapon_info.modification)?,
+        })
     }
-
-    /// Extract all wengines from a `GetWeaponDataScRsp` message body.
-    #[must_use]
-    pub fn from_message(fields: &[UfsField], dm: &Datamine) -> Vec<Self> {
-        get_repeated_bytes(fields, dm.weapon_data.weapons)
-            .map(|b| Self::from_fields(&parse_nested(b), dm))
-            .filter(|w| w.id != 0)
+    pub fn from_message(fields: &[UfsField], dm: &Datamine) -> Result<Vec<Self>, ExtractionError> {
+        Fields::new(fields, "W-Engine response")
+            .messages(dm.weapon_data.weapons)?
+            .into_iter()
+            .map(|f| Self::from_fields(f, dm))
             .collect()
     }
-}
-
-/// Resolve a game id to its ZOD key via the vendored datamine maps.
-#[must_use]
-pub fn zod_key(maps: &IdMaps, kind: KeyKind, id: u32) -> Option<&str> {
-    match kind {
-        KeyKind::Character => maps.characters.get(&id).map(String::as_str),
-        KeyKind::DiscSet => maps.disc_sets.get(&id).map(String::as_str),
-        KeyKind::Wengine => maps.wengines.get(&id).map(String::as_str),
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum KeyKind {
-    Character,
-    DiscSet,
-    Wengine,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::{write_tag, write_varint};
+    use crate::proto::{FieldValue, parse_strict, write_tag, write_varint};
+    fn decoded(bytes: &[u8]) -> Vec<UfsField> {
+        let mut fields = parse_strict(bytes).unwrap();
+        for field in &mut fields {
+            if let FieldValue::Bytes(bytes) = &field.value {
+                field.value = FieldValue::Message(decoded(bytes));
+            }
+        }
+        fields
+    }
 
     fn varint_field(number: u32, value: u64) -> Vec<u8> {
         let mut v = Vec::new();
@@ -309,8 +288,8 @@ mod tests {
         let mut body = Vec::new();
         body.extend(bytes_field(dm.equip_data.discs, &disc));
 
-        let fields = parse_strict(&body).unwrap();
-        let discs = DiscInfo::from_message(&fields, &dm);
+        let fields = decoded(&body);
+        let discs = DiscInfo::from_message(&fields, &dm).unwrap();
         assert_eq!(discs.len(), 1);
         let d = &discs[0];
         assert_eq!(d.uid, 100);
@@ -353,8 +332,8 @@ mod tests {
         let mut body = Vec::new();
         body.extend(bytes_field(dm.agent_data.agents, &agent));
 
-        let fields = parse_strict(&body).unwrap();
-        let agents = AgentInfo::from_message(&fields, &dm);
+        let fields = decoded(&body);
+        let agents = AgentInfo::from_message(&fields, &dm).unwrap();
         assert_eq!(agents.len(), 1);
         let a = &agents[0];
         assert_eq!(a.id, 1021);
@@ -382,8 +361,8 @@ mod tests {
         let mut body = Vec::new();
         body.extend(bytes_field(dm.weapon_data.weapons, &w));
 
-        let fields = parse_strict(&body).unwrap();
-        let weapons = WeaponInfo::from_message(&fields, &dm);
+        let fields = decoded(&body);
+        let weapons = WeaponInfo::from_message(&fields, &dm).unwrap();
         assert_eq!(weapons.len(), 1);
         assert_eq!(weapons[0].id, 12001);
         assert_eq!(weapons[0].uid, 55);
@@ -393,26 +372,33 @@ mod tests {
     }
 
     #[test]
-    fn id_maps_resolve_known_ids() {
-        let maps = IdMaps::load();
-        assert_eq!(zod_key(&maps, KeyKind::Character, 1021), Some("Nekomata"));
-        assert_eq!(
-            zod_key(&maps, KeyKind::DiscSet, 31000),
-            Some("WoodpeckerElectro")
-        );
-        assert_eq!(
-            zod_key(&maps, KeyKind::Wengine, 12001),
-            Some("LunarPleniluna")
-        );
-        assert_eq!(zod_key(&maps, KeyKind::Character, 9999), None);
-    }
-
-    #[test]
     fn empty_message_yields_nothing() {
         let dm = Datamine::load();
         let fields: Vec<UfsField> = vec![];
-        assert!(DiscInfo::from_message(&fields, &dm).is_empty());
-        assert!(AgentInfo::from_message(&fields, &dm).is_empty());
-        assert!(WeaponInfo::from_message(&fields, &dm).is_empty());
+        assert!(DiscInfo::from_message(&fields, &dm).unwrap().is_empty());
+        assert!(AgentInfo::from_message(&fields, &dm).unwrap().is_empty());
+        assert!(WeaponInfo::from_message(&fields, &dm).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_wrong_wire_types_missing_identity_and_overflow() {
+        let dm = Datamine::load();
+        let response = |fields| {
+            vec![UfsField {
+                number: dm.weapon_data.weapons,
+                value: FieldValue::Message(fields),
+            }]
+        };
+        assert!(WeaponInfo::from_message(&response(vec![]), &dm).is_err());
+        let body = vec![UfsField {
+            number: dm.weapon_info.id,
+            value: FieldValue::Bytes(vec![]),
+        }];
+        assert!(WeaponInfo::from_message(&response(body), &dm).is_err());
+        let body = vec![UfsField {
+            number: dm.weapon_info.id,
+            value: FieldValue::Varint(u64::from(u32::MAX) + 1),
+        }];
+        assert!(WeaponInfo::from_message(&response(body), &dm).is_err());
     }
 }

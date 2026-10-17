@@ -1,6 +1,11 @@
 # Build output (the Windows executable is attached to GitHub releases).
 /target/
+/scripts/node_modules/
+/scripts/__pycache__/
 /zzz-fetcher.exe
+/ZZZ-Fetcher.exe
+/.impeccable/review/
+/.impeccable/questions/
 
 # Local game captures and exported account inventory.
 *.etl

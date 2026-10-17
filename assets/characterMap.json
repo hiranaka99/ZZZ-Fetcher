@@ -1,0 +1,242 @@
+{
+  "1011": {
+    "key": "Anby",
+    "specialty": "stun"
+  },
+  "1021": {
+    "key": "Nekomata",
+    "specialty": "attack"
+  },
+  "1031": {
+    "key": "Nicole",
+    "specialty": "support"
+  },
+  "1041": {
+    "key": "Soldier11",
+    "specialty": "attack"
+  },
+  "1051": {
+    "key": "Yidhari",
+    "specialty": "rupture"
+  },
+  "1061": {
+    "key": "Corin",
+    "specialty": "attack"
+  },
+  "1071": {
+    "key": "Caesar",
+    "specialty": "defense"
+  },
+  "1081": {
+    "key": "Billy",
+    "specialty": "attack"
+  },
+  "1091": {
+    "key": "Miyabi",
+    "specialty": "anomaly"
+  },
+  "1101": {
+    "key": "Koleda",
+    "specialty": "stun"
+  },
+  "1111": {
+    "key": "Anton",
+    "specialty": "attack"
+  },
+  "1121": {
+    "key": "Ben",
+    "specialty": "defense"
+  },
+  "1131": {
+    "key": "Soukaku",
+    "specialty": "support"
+  },
+  "1141": {
+    "key": "Lycaon",
+    "specialty": "stun"
+  },
+  "1151": {
+    "key": "Lucy",
+    "specialty": "support"
+  },
+  "1161": {
+    "key": "Lighter",
+    "specialty": "stun"
+  },
+  "1171": {
+    "key": "Burnice",
+    "specialty": "anomaly"
+  },
+  "1181": {
+    "key": "Grace",
+    "specialty": "anomaly"
+  },
+  "1191": {
+    "key": "Ellen",
+    "specialty": "attack"
+  },
+  "1201": {
+    "key": "Harumasa",
+    "specialty": "attack"
+  },
+  "1211": {
+    "key": "Rina",
+    "specialty": "support"
+  },
+  "1221": {
+    "key": "Yanagi",
+    "specialty": "anomaly"
+  },
+  "1241": {
+    "key": "ZhuYuan",
+    "specialty": "attack"
+  },
+  "1251": {
+    "key": "Qingyi",
+    "specialty": "stun"
+  },
+  "1261": {
+    "key": "Jane",
+    "specialty": "anomaly"
+  },
+  "1271": {
+    "key": "Seth",
+    "specialty": "defense"
+  },
+  "1281": {
+    "key": "Piper",
+    "specialty": "anomaly"
+  },
+  "1291": {
+    "key": "Hugo",
+    "specialty": "attack"
+  },
+  "1301": {
+    "key": "OrphieMagus",
+    "specialty": "attack"
+  },
+  "1311": {
+    "key": "AstraYao",
+    "specialty": "support"
+  },
+  "1321": {
+    "key": "Evelyn",
+    "specialty": "attack"
+  },
+  "1331": {
+    "key": "Vivian",
+    "specialty": "anomaly"
+  },
+  "1341": {
+    "key": "Zhao",
+    "specialty": "defense"
+  },
+  "1351": {
+    "key": "Pulchra",
+    "specialty": "stun"
+  },
+  "1361": {
+    "key": "Trigger",
+    "specialty": "stun"
+  },
+  "1371": {
+    "key": "Yixuan",
+    "specialty": "rupture"
+  },
+  "1381": {
+    "key": "Soldier0Anby",
+    "specialty": "attack"
+  },
+  "1391": {
+    "key": "JuFufu",
+    "specialty": "stun"
+  },
+  "1401": {
+    "key": "Alice",
+    "specialty": "anomaly"
+  },
+  "1411": {
+    "key": "Yuzuha",
+    "specialty": "support"
+  },
+  "1421": {
+    "key": "PanYinhu",
+    "specialty": "defense"
+  },
+  "1431": {
+    "key": "YeShunguang",
+    "specialty": "attack"
+  },
+  "1441": {
+    "key": "Manato",
+    "specialty": "rupture"
+  },
+  "1451": {
+    "key": "Lucia",
+    "specialty": "support"
+  },
+  "1461": {
+    "key": "Seed",
+    "specialty": "attack"
+  },
+  "1471": {
+    "key": "Banyue",
+    "specialty": "rupture"
+  },
+  "1481": {
+    "key": "Dialyn",
+    "specialty": "stun"
+  },
+  "1491": {
+    "key": "Sunna",
+    "specialty": "support"
+  },
+  "1501": {
+    "key": "Aria",
+    "specialty": "anomaly"
+  },
+  "1511": {
+    "key": "NangongYu",
+    "specialty": "stun"
+  },
+  "1521": {
+    "key": "Cissia",
+    "specialty": "attack"
+  },
+  "1531": {
+    "key": "StarlightBilly",
+    "specialty": "rupture"
+  },
+  "1541": {
+    "key": "Promeia",
+    "specialty": "anomaly"
+  },
+  "1551": {
+    "key": "Pyrois",
+    "specialty": "attack"
+  },
+  "1561": {
+    "key": "Velina",
+    "specialty": "anomaly"
+  },
+  "1571": {
+    "key": "Norma",
+    "specialty": "stun"
+  },
+  "1581": {
+    "key": "Remielle",
+    "specialty": "anomaly"
+  },
+  "1591": {
+    "key": "Sigrid",
+    "specialty": "attack"
+  },
+  "1611": {
+    "key": "Claret",
+    "specialty": "armorer"
+  },
+  "1621": {
+    "key": "Roxy",
+    "specialty": "stun"
+  }
+}

@@ -1,8 +1,10 @@
-//! zzz-fetcher: drive disc / agent / wengine fetcher for Zenless Zone Zero.
+//! ZZZ-Fetcher: drive disc / agent / wengine fetcher for Zenless Zone Zero.
 //!
-//! Captures game traffic via PktMon (live) or an ETL file, decrypts it with the
+//! Captures live game traffic via PktMon, decrypts it with the
 //! protocol's session crypto, and exports a ZOD JSON importable by
 //! <https://frzyc.github.io/zenless-optimizer/>.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod assets;
 mod capture;
@@ -10,32 +12,35 @@ mod crypto;
 mod data;
 mod export;
 mod frame;
+#[cfg(windows)]
+mod gui;
+mod inventory;
 mod kcp;
+mod persist;
 mod pipeline;
+#[cfg(windows)]
+mod platform;
 mod proto;
+mod session;
 mod wire;
 
 use clap::Parser;
-use pipeline::Pipeline;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_subscriber::prelude::*;
 
+const APP_NAME: &str = "ZZZ-Fetcher";
+
 /// Drive disc / agent / wengine fetcher for Zenless Zone Zero via pktmon.
-#[derive(Parser, Debug)]
-#[command(version, about, long_about = None)]
+#[derive(Parser, Debug, Clone)]
+#[command(name = APP_NAME, version, about, long_about = None)]
 struct Args {
-    /// Process an existing PktMon ETL file instead of capturing live.
-    #[arg(long, value_name = "FILE")]
-    etl: Option<std::path::PathBuf>,
+    /// Open the desktop UI with these options prefilled (default without arguments).
+    #[arg(long)]
+    gui: bool,
 
     /// Save game UDP datagrams locally for troubleshooting (file must not exist).
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["etl", "replay"])]
+    #[arg(long, value_name = "FILE")]
     record: Option<std::path::PathBuf>,
-
-    /// Replay a local --record JSONL capture using its original timestamps.
-    #[arg(long, value_name = "FILE", conflicts_with = "etl")]
-    replay: Option<std::path::PathBuf>,
 
     /// Append progress and errors to this log file.
     #[arg(long, value_name = "FILE", default_value = "zzz-fetcher.log")]
@@ -73,7 +78,40 @@ struct Args {
 }
 
 fn main() -> std::process::ExitCode {
-    let args = Args::parse();
+    let desktop = std::env::args_os().len() == 1 || std::env::args_os().any(|arg| arg == "--gui");
+    #[cfg(windows)]
+    if !desktop {
+        platform::attach_console();
+    }
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) => {
+            #[cfg(windows)]
+            if desktop {
+                platform::show_error(&error.to_string());
+                return std::process::ExitCode::FAILURE;
+            }
+            let _ = error.print();
+            return std::process::ExitCode::from(error.exit_code() as u8);
+        }
+    };
+    #[cfg(windows)]
+    if desktop {
+        return match gui::launch(args) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                platform::show_error(&error);
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(not(windows))]
+    if args.gui {
+        eprintln!("The desktop UI requires Windows 10/11.");
+        return std::process::ExitCode::FAILURE;
+    }
+    #[cfg(not(windows))]
+    let _ = desktop;
     let log_file = match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -103,14 +141,19 @@ fn main() -> std::process::ExitCode {
         )
         .init();
     tracing::info!(
-        "zzz-fetcher {}; log: {}",
+        "{APP_NAME} {}; log: {}",
         env!("CARGO_PKG_VERSION"),
         std::path::absolute(&args.log)
             .unwrap_or(args.log.clone())
             .display()
     );
-    match run(args) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    if let Err(error) = install_ctrl_c(&stop) {
+        tracing::error!("Cannot install Ctrl+C handler: {error}");
+        return std::process::ExitCode::FAILURE;
+    }
+    match session::run(args, stop) {
+        Ok(_) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("{e}");
             std::process::ExitCode::FAILURE
@@ -118,89 +161,6 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
-    let anchor = match &args.anchor {
-        Some(s) => Some(capture::parse_anchor(s)?),
-        None => None, // resolved per-mode (packet receipt for live, file mtime for ETL)
-    };
-
-    let mut pipeline = Pipeline::new(args.region.clone(), args.brute_window);
-
-    if let Some(path) = &args.replay {
-        capture::run_replay(&mut pipeline, path, anchor)?;
-    } else if let Some(etl_path) = &args.etl {
-        capture::run_etl(&mut pipeline, etl_path, anchor)?;
-    } else {
-        // Live capture with Ctrl+C handling.
-        let stop = std::sync::Arc::new(AtomicBool::new(false));
-        install_ctrl_c(&stop)?;
-
-        eprintln!("\n=== zzz-fetcher: live capture (Ctrl+C to stop) ===\n");
-        capture::run_live(
-            &mut pipeline,
-            anchor,
-            args.timeout,
-            args.grace,
-            args.record.as_deref(),
-            &|| stop.load(Ordering::Relaxed),
-        )?;
-    }
-
-    let (discs, agents, wengines) = pipeline.counts();
-    tracing::info!("capture: {}", pipeline.progress());
-    tracing::info!(
-        "received command IDs (id:count): {}",
-        pipeline.command_summary()
-    );
-    tracing::info!(
-        "processed {} game datagrams / {} KCP messages / {} decoded messages / {} decode failures",
-        pipeline.stats.datagrams,
-        pipeline.stats.kcp_messages,
-        pipeline.stats.decoded_messages,
-        pipeline.stats.failed_decodes,
-    );
-    tracing::info!(
-        "captured: {} discs, {} agents, {} wengines",
-        discs,
-        agents,
-        wengines
-    );
-    if pipeline.session().region.is_some() {
-        tracing::info!(
-            "region: {}",
-            pipeline.session().region.as_deref().unwrap_or("?")
-        );
-    } else {
-        tracing::warn!(
-            "no login handshake could be decoded; check capture order and protocol compatibility"
-        );
-    }
-
-    let (zood, report) = pipeline.build_export(&assets::IdMaps::load(), &args.source);
-    for msg in &report.messages {
-        tracing::warn!("{msg}");
-    }
-
-    ensure_exportable(&zood)?;
-    if !pipeline.complete() {
-        tracing::warn!("partial capture: at least one inventory response was not received");
-    }
-
-    let json = serde_json::to_string_pretty(&zood)?;
-    let mut file = std::fs::File::create(&args.out)?;
-    file.write_all(json.as_bytes())?;
-    tracing::info!("wrote {}", std::path::absolute(&args.out)?.display());
-
-    eprintln!(
-        "\nExported {} discs / {} agents / {} wengines to {}\nImport it in zenless-optimizer (Settings -> Upload).",
-        zood.discs.as_ref().map(|v| v.len()).unwrap_or(0),
-        zood.characters.as_ref().map(|v| v.len()).unwrap_or(0),
-        zood.wengines.as_ref().map(|v| v.len()).unwrap_or(0),
-        args.out.display()
-    );
-
-    Ok(())
-}
 fn install_ctrl_c(flag: &std::sync::Arc<AtomicBool>) -> Result<(), ctrlc::Error> {
     ctrlc::set_handler({
         let flag = std::sync::Arc::clone(flag);
@@ -220,10 +180,7 @@ fn parse_region(s: &str) -> Result<String, String> {
 }
 
 fn ensure_exportable(zod: &export::Zood) -> Result<(), String> {
-    if zod.discs.as_ref().is_none_or(Vec::is_empty)
-        && zod.characters.as_ref().is_none_or(Vec::is_empty)
-        && zod.wengines.as_ref().is_none_or(Vec::is_empty)
-    {
+    if zod.discs.is_empty() && zod.characters.is_empty() && zod.wengines.is_empty() {
         return Err("No inventory could be exported; the output file was left untouched. See the capture status and log file. If capture started before login, protocol compatibility or session-key recovery needs checking; --record can save a local capture for diagnosis.".into());
     }
     Ok(())
@@ -241,8 +198,19 @@ mod tests {
     }
 
     #[test]
+    fn rejects_removed_file_capture_modes() {
+        for flag in ["--etl", "--replay"] {
+            assert!(Args::try_parse_from(["zzz-fetcher", flag, "capture.file"]).is_err());
+        }
+    }
+
+    #[test]
     fn failed_capture_cannot_write_empty_export() {
-        let (zod, _) = export::build_zood(&[], &[], &[], &assets::IdMaps::load(), "test");
+        let (zod, _) = export::build_zood(
+            &inventory::Inventory::default(),
+            &assets::IdMaps::load(),
+            "test",
+        );
         assert!(ensure_exportable(&zod).is_err());
     }
 }

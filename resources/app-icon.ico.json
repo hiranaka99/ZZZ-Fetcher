@@ -1,0 +1,16 @@
+{
+  "source": "resources/app-icon.svg",
+  "origin": "Original ZZZ-Fetcher Z monogram inside a drive-disc ring, authored as resources/app-icon.svg. No external artwork or font glyphs.",
+  "generator": "scripts/generate_icon.py",
+  "sizes": [
+    16,
+    20,
+    24,
+    32,
+    40,
+    48,
+    64,
+    128,
+    256
+  ]
+}
