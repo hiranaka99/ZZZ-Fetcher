@@ -1,0 +1,17 @@
+# Build output (the Windows executable is attached to GitHub releases).
+/target/
+/zzz-fetcher.exe
+
+# Local game captures and exported account inventory.
+*.etl
+*.pcap
+*.pcapng
+/zzz_export.json
+
+# Local configuration.
+.env
+.env.*
+!.env.example
+.aws/
+.codex/
+.agents/
