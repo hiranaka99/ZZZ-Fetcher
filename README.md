@@ -87,6 +87,29 @@ output file untouched. If only part of the inventory was received, it exports
 the available items and reports a warning. Run from an administrator PowerShell
 window to keep errors and capture statistics visible.
 
+The app prints progress every five seconds and appends plain-text output and
+errors to `zzz-fetcher.log` (override with `--log FILE`). Progress distinguishes
+receiving game packets, reassembling messages, recovering the login/session
+keys, and collecting inventory.
+
+For an idle or failed capture, record game UDP datagrams locally while logging
+in (the recording filename must not already exist):
+
+```powershell
+.\zzz-fetcher.exe --record zzz-login.capture.jsonl --timeout 90 --brute-window 60
+```
+
+The recording can then be replayed without administrator access or another
+game login, preserving the original packet times:
+
+```powershell
+.\zzz-fetcher.exe --replay zzz-login.capture.jsonl
+```
+
+Capture recordings and logs are excluded from Git. A changed login command ID
+can be recognized by validating its RSA-encrypted key; an inventory protocol
+change may still require updating the bundled assets.
+
 ## importing
 
 Open <https://frzyc.github.io/zenless-optimizer/> → Settings → Upload and

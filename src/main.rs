@@ -19,6 +19,7 @@ use clap::Parser;
 use pipeline::Pipeline;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tracing_subscriber::prelude::*;
 
 /// Drive disc / agent / wengine fetcher for Zenless Zone Zero via pktmon.
 #[derive(Parser, Debug)]
@@ -27,6 +28,18 @@ struct Args {
     /// Process an existing PktMon ETL file instead of capturing live.
     #[arg(long, value_name = "FILE")]
     etl: Option<std::path::PathBuf>,
+
+    /// Save game UDP datagrams locally for troubleshooting (file must not exist).
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["etl", "replay"])]
+    record: Option<std::path::PathBuf>,
+
+    /// Replay a local --record JSONL capture using its original timestamps.
+    #[arg(long, value_name = "FILE", conflicts_with = "etl")]
+    replay: Option<std::path::PathBuf>,
+
+    /// Append progress and errors to this log file.
+    #[arg(long, value_name = "FILE", default_value = "zzz-fetcher.log")]
+    log: std::path::PathBuf,
 
     /// Only accept this region's initial pad (Europe, America, Asia, TW,HK,MO).
     #[arg(long, value_name = "REGION", value_parser = parse_region)]
@@ -59,15 +72,53 @@ struct Args {
     source: String,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
+fn main() -> std::process::ExitCode {
+    let args = Args::parse();
+    let log_file = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&args.log)
+    {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("Cannot open log file {}: {e}", args.log.display());
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    tracing_subscriber::registry()
+        .with(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_target(false)
+                .with_writer(std::io::stderr),
+        )
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_target(false)
+                .with_writer(std::sync::Mutex::new(log_file)),
+        )
         .init();
+    tracing::info!(
+        "zzz-fetcher {}; log: {}",
+        env!("CARGO_PKG_VERSION"),
+        std::path::absolute(&args.log)
+            .unwrap_or(args.log.clone())
+            .display()
+    );
+    match run(args) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
 
-    let args = Args::parse();
-
+fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let anchor = match &args.anchor {
         Some(s) => Some(capture::parse_anchor(s)?),
         None => None, // resolved per-mode (packet receipt for live, file mtime for ETL)
@@ -75,7 +126,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut pipeline = Pipeline::new(args.region.clone(), args.brute_window);
 
-    if let Some(etl_path) = &args.etl {
+    if let Some(path) = &args.replay {
+        capture::run_replay(&mut pipeline, path, anchor)?;
+    } else if let Some(etl_path) = &args.etl {
         capture::run_etl(&mut pipeline, etl_path, anchor)?;
     } else {
         // Live capture with Ctrl+C handling.
@@ -83,12 +136,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         install_ctrl_c(&stop)?;
 
         eprintln!("\n=== zzz-fetcher: live capture (Ctrl+C to stop) ===\n");
-        capture::run_live(&mut pipeline, anchor, args.timeout, args.grace, &|| {
-            stop.load(Ordering::Relaxed)
-        })?;
+        capture::run_live(
+            &mut pipeline,
+            anchor,
+            args.timeout,
+            args.grace,
+            args.record.as_deref(),
+            &|| stop.load(Ordering::Relaxed),
+        )?;
     }
 
     let (discs, agents, wengines) = pipeline.counts();
+    tracing::info!("capture: {}", pipeline.progress());
+    tracing::info!(
+        "received command IDs (id:count): {}",
+        pipeline.command_summary()
+    );
     tracing::info!(
         "processed {} game datagrams / {} KCP messages / {} decoded messages / {} decode failures",
         pipeline.stats.datagrams,
@@ -108,7 +171,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             pipeline.session().region.as_deref().unwrap_or("?")
         );
     } else {
-        tracing::warn!("no region detected — the token response was not seen");
+        tracing::warn!(
+            "no login handshake could be decoded; check capture order and protocol compatibility"
+        );
     }
 
     let (zood, report) = pipeline.build_export(&assets::IdMaps::load(), &args.source);
@@ -124,7 +189,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let json = serde_json::to_string_pretty(&zood)?;
     let mut file = std::fs::File::create(&args.out)?;
     file.write_all(json.as_bytes())?;
-    tracing::info!("wrote {}", args.out.display());
+    tracing::info!("wrote {}", std::path::absolute(&args.out)?.display());
 
     eprintln!(
         "\nExported {} discs / {} agents / {} wengines to {}\nImport it in zenless-optimizer (Settings -> Upload).",
@@ -159,7 +224,7 @@ fn ensure_exportable(zod: &export::Zood) -> Result<(), String> {
         && zod.characters.as_ref().is_none_or(Vec::is_empty)
         && zod.wengines.as_ref().is_none_or(Vec::is_empty)
     {
-        return Err("No inventory could be exported; the output file was left untouched. Start capture BEFORE logging into the game so the login handshake is included. If decryption fails, check the protocol assets and try --anchor / --brute-window.".into());
+        return Err("No inventory could be exported; the output file was left untouched. See the capture status and log file. If capture started before login, protocol compatibility or session-key recovery needs checking; --record can save a local capture for diagnosis.".into());
     }
     Ok(())
 }

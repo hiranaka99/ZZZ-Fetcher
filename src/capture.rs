@@ -5,7 +5,16 @@
 
 use crate::frame;
 use crate::pipeline::Pipeline;
+use std::io::{BufRead, Write};
+use std::path::Path;
 use std::time::Duration;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RecordedDatagram {
+    direction: frame::Direction,
+    timestamp: i64,
+    payload: Vec<u8>,
+}
 
 /// Run a live PktMon capture until completion or cancellation.
 ///
@@ -17,10 +26,19 @@ pub fn run_live(
     anchor: Option<i64>,
     timeout_secs: u64,
     grace_secs: u64,
+    record_path: Option<&Path>,
     stop: &impl Fn() -> bool,
 ) -> Result<(), String> {
     use pktmon::Capture;
     use pktmon::filter::{PktMonFilter, TransportProtocol};
+
+    let mut recording = record_path
+        .map(|path| {
+            std::fs::File::create_new(path)
+                .map(std::io::LineWriter::new)
+                .map_err(|e| format!("cannot create capture recording {}: {e}", path.display()))
+        })
+        .transpose()?;
 
     let mut capture = Capture::new().map_err(|e| {
         format!("pktmon init failed (run from an administrator PowerShell window): {e}")
@@ -44,8 +62,24 @@ pub fn run_live(
 
     let started = std::time::Instant::now();
     let mut complete_since: Option<std::time::Instant> = None;
+    let mut last_progress = started;
+    let mut received_packets = 0u64;
+    if let Some(path) = record_path {
+        tracing::info!("recording game datagrams locally to {}", path.display());
+    }
 
     loop {
+        if last_progress.elapsed() >= Duration::from_secs(5) {
+            tracing::info!(
+                "capture: {received_packets} packets delivered; {}",
+                pipeline.progress()
+            );
+            tracing::info!(
+                "received command IDs (id:count): {}",
+                pipeline.command_summary()
+            );
+            last_progress = std::time::Instant::now();
+        }
         if stop() {
             break;
         }
@@ -66,11 +100,23 @@ pub fn run_live(
 
         match capture.next_packet_timeout(Duration::from_millis(250)) {
             Ok(packet) => {
+                received_packets += 1;
                 if let Some(datagram) = frame::from_pktmon(&packet.payload) {
+                    let timestamp = chrono::Utc::now().timestamp();
+                    if let Some(writer) = &mut recording {
+                        let record = RecordedDatagram {
+                            direction: datagram.direction,
+                            timestamp,
+                            payload: datagram.payload.clone(),
+                        };
+                        serde_json::to_writer(&mut *writer, &record)
+                            .map_err(|e| format!("capture recording failed: {e}"))?;
+                        writeln!(writer).map_err(|e| format!("capture recording failed: {e}"))?;
+                    }
                     pipeline.feed_datagram(
                         datagram.direction,
                         &datagram.payload,
-                        anchor.unwrap_or_else(|| chrono::Utc::now().timestamp()),
+                        anchor.unwrap_or(timestamp),
                     );
                 }
             }
@@ -85,6 +131,34 @@ pub fn run_live(
     capture
         .stop()
         .map_err(|e| format!("pktmon stop failed: {e}"))
+}
+
+/// Replay a local recording with the original packet timestamps.
+pub fn run_replay(pipeline: &mut Pipeline, path: &Path, anchor: Option<i64>) -> Result<(), String> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("cannot open capture recording {}: {e}", path.display()))?;
+    replay_reader(pipeline, std::io::BufReader::new(file), anchor)
+}
+
+fn replay_reader(
+    pipeline: &mut Pipeline,
+    reader: impl BufRead,
+    anchor: Option<i64>,
+) -> Result<(), String> {
+    for (index, line) in reader.lines().enumerate() {
+        let line = line.map_err(|e| format!("capture recording line {}: {e}", index + 1))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let record: RecordedDatagram = serde_json::from_str(&line)
+            .map_err(|e| format!("capture recording line {}: {e}", index + 1))?;
+        pipeline.feed_datagram(
+            record.direction,
+            &record.payload,
+            anchor.unwrap_or(record.timestamp),
+        );
+    }
+    Ok(())
 }
 
 /// Process every packet in an ETL file.
@@ -171,5 +245,36 @@ mod tests {
     #[test]
     fn rejects_garbage_anchor() {
         assert!(parse_anchor("not-a-time").is_err());
+    }
+
+    #[test]
+    fn replays_recording_with_original_login_time() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/inventory.json")).unwrap();
+        let mut recording = Vec::new();
+        for hex in fixture["packets"].as_array().unwrap() {
+            let hex = hex.as_str().unwrap();
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            let datagram = frame::to_datagram(&bytes).unwrap();
+            serde_json::to_writer(
+                &mut recording,
+                &RecordedDatagram {
+                    direction: datagram.direction,
+                    timestamp: fixture["anchor"].as_i64().unwrap(),
+                    payload: datagram.payload,
+                },
+            )
+            .unwrap();
+            writeln!(recording).unwrap();
+        }
+        let mut pipeline = Pipeline::new(None, 10);
+        replay_reader(&mut pipeline, recording.as_slice(), None).unwrap();
+        assert!(pipeline.complete());
+        let (export, report) = pipeline.build_export(&crate::assets::IdMaps::load(), "fixture");
+        assert!(report.messages.is_empty());
+        assert_eq!(serde_json::to_value(export).unwrap(), fixture["expected"]);
     }
 }
