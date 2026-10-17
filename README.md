@@ -116,6 +116,16 @@ Open <https://frzyc.github.io/zenless-optimizer/> → Settings → Upload and
 select the exported JSON. Discs/wengines equipped on an agent get that
 agent's name as their location; unowned items have an empty location.
 
+The export is tested against Zenless Optimizer's live importer (version
+`1.14.0+zo`, checked 2026-10-17). Characters include its required `specialty`
+field, and unlevelled W-Engines are represented as level 1.
+
+This does not preserve every game or optimizer setting: disc/W-Engine locks
+and disc trash flags currently default to `false`, character potential defaults
+to `0`, and optimizer teams, builds, and preferences are not captured. Review
+these values after import. Compatibility with later optimizer versions needs
+rechecking when their import rules change.
+
 ## when the game updates
 
 Protocol field numbers, command ids, region seeds and the RSA key live in

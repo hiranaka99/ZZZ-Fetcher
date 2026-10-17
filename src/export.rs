@@ -78,6 +78,7 @@ pub struct ZodCharacter {
     #[serde(rename = "equippedEngine")]
     pub equipped_engine: String,
     pub key: String,
+    pub specialty: String,
     pub level: u8,
     pub mindscape: u8,
     pub promotion: u8,
@@ -164,6 +165,14 @@ pub fn build_zood(
             report.warn(format!("unknown agent id {} — character skipped", agent.id));
             continue;
         };
+        let Some(specialty) = maps.character_specialties.get(&agent.id) else {
+            report.skipped_characters += 1;
+            report.warn(format!(
+                "unknown specialty for agent id {} — character skipped",
+                agent.id
+            ));
+            continue;
+        };
 
         // Server sends skills in fixed order: [basic, special, dodge, chain, core, assist].
         let skill = |idx: usize| -> u8 {
@@ -177,7 +186,8 @@ pub fn build_zood(
         characters.push(ZodCharacter {
             equipped_engine: String::new(),
             key: key.to_string(),
-            level: agent.level.min(60) as u8,
+            specialty: specialty.clone(),
+            level: agent.level.clamp(1, 60) as u8,
             mindscape: agent.mindscape.min(6) as u8,
             // Game promotion is 1-based; ZOD expects 0-based.
             promotion: agent.promotion.saturating_sub(1).min(5) as u8,
@@ -261,9 +271,11 @@ pub fn build_zood(
         };
         out_wengines.push(ZodWengine {
             key: key.to_string(),
-            level: w.level.min(60) as u8,
+            // Unleveled weapons can omit the protobuf level field (zero).
+            // The optimizer represents these as level 1, and requires phase 1..5.
+            level: w.level.clamp(1, 60) as u8,
             modification: w.modification.min(5) as u8,
-            phase: w.phase.min(5) as u8,
+            phase: w.phase.clamp(1, 5) as u8,
             location: wengine_location.get(&w.uid).cloned().unwrap_or_default(),
             lock: false,
             id: format!("zzz_wengine_{}", w.uid),
@@ -352,6 +364,7 @@ mod tests {
         let char_ = zood.characters.as_ref().unwrap();
         assert_eq!(char_.len(), 1);
         assert_eq!(char_[0].key, "Nekomata");
+        assert_eq!(char_[0].specialty, "attack");
         assert_eq!(char_[0].promotion, 4); // 5 - 1
         assert_eq!(char_[0].core, 4); // skill(4)=5 -> 5-1
 
@@ -420,5 +433,31 @@ mod tests {
         assert!(v["characters"].is_array());
         assert!(v["discs"].is_array());
         assert!(v["wengines"].is_array());
+    }
+
+    #[test]
+    fn new_wengines_use_optimizer_minimum_level_and_phase() {
+        let maps = IdMaps::load();
+        let weapon = WeaponInfo {
+            id: 12001,
+            uid: 55,
+            ..Default::default()
+        };
+        let (zod, report) = build_zood(&[], &[], &[weapon], &maps, "test");
+        assert!(report.messages.is_empty());
+        let weapon = &zod.wengines.as_ref().unwrap()[0];
+        assert_eq!(weapon.level, 1);
+        assert_eq!(weapon.phase, 1);
+        assert_eq!(weapon.modification, 0);
+    }
+
+    #[test]
+    fn missing_specialty_is_reported_instead_of_exporting_invalid_character() {
+        let mut maps = IdMaps::load();
+        maps.character_specialties.remove(&1021);
+        let (zod, report) = build_zood(&[agent(1021, 0, &[])], &[], &[], &maps, "test");
+        assert!(zod.characters.unwrap().is_empty());
+        assert_eq!(report.skipped_characters, 1);
+        assert!(report.messages[0].contains("specialty"));
     }
 }
