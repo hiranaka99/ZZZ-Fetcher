@@ -1,0 +1,320 @@
+//! KCP stream reassembly for the ZZZ game protocol.
+//!
+//! The game uses a custom KCP variant over UDP: 28-byte header
+//! (`conv u32 LE, token u32 LE, cmd u8, frg u8, wnd u16 LE, ts u32 LE,
+//! sn u32 LE, una u32 LE, len u32 LE`) followed by the segment payload.
+//! `cmd == 81` (push) carries data; larger messages are split into segments
+//! with `frg = N-1 .. 0`. Acks/wins and 20-byte control packets carry no data
+//! and are skipped.
+//!
+//! Ported from AleXu224/zzz_packet_capture (`src/kcp/kcp.hpp`).
+
+use crate::frame::Direction;
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
+
+pub const HEADER_SIZE: usize = 28;
+const CMD_PUSH: u8 = 81;
+const MAX_RCV_BUF: usize = 1024;
+
+#[derive(Debug, Clone)]
+struct Segment {
+    sn: u32,
+    frg: u8,
+    data: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+struct Stream {
+    rcv_buf: BTreeMap<u32, Segment>,
+    rcv_queue: VecDeque<Segment>,
+    rcv_nxt: u32,
+    rcv_nxt_known: bool,
+    last_delivered: Option<u32>,
+}
+
+/// One reassembly state per traffic direction.
+#[derive(Debug, Default)]
+pub struct KcpStreams {
+    incoming: Stream,
+    outgoing: Stream,
+}
+
+impl KcpStreams {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed one UDP datagram (raw bytes after the UDP header) and return all
+    /// fully reassembled messages in order.
+    pub fn receive(&mut self, data: &[u8], direction: Direction) -> Vec<Vec<u8>> {
+        let stream = match direction {
+            Direction::Incoming => &mut self.incoming,
+            Direction::Outgoing => &mut self.outgoing,
+        };
+
+        let mut offset = 0;
+        while data.len() - offset >= HEADER_SIZE {
+            let h = &data[offset..offset + HEADER_SIZE];
+            let cmd = h[8];
+            let frg = h[9];
+            let sn = u32::from_le_bytes(h[16..20].try_into().unwrap());
+            let len = u32::from_le_bytes(h[24..28].try_into().unwrap()) as usize;
+
+            if data.len() - offset - HEADER_SIZE < len {
+                break; // incomplete segment at the tail of this datagram
+            }
+
+            if cmd == CMD_PUSH && len > 0 {
+                let payload = data[offset + HEADER_SIZE..offset + HEADER_SIZE + len].to_vec();
+                push_segment(stream, sn, frg, payload);
+            }
+
+            offset += HEADER_SIZE + len;
+        }
+
+        drain_messages(stream)
+    }
+}
+
+fn push_segment(stream: &mut Stream, sn: u32, frg: u8, data: Vec<u8>) {
+    if stream
+        .last_delivered
+        .is_some_and(|last| sn.wrapping_sub(last) as i32 <= 0)
+        || stream.rcv_buf.contains_key(&sn)
+        || stream.rcv_queue.iter().any(|seg| seg.sn == sn)
+    {
+        return;
+    }
+    if !stream.rcv_nxt_known {
+        stream.rcv_nxt = sn;
+        stream.rcv_nxt_known = true;
+    }
+
+    let diff = sn.wrapping_sub(stream.rcv_nxt) as i32;
+    if diff >= 0 && !stream.rcv_buf.contains_key(&sn) {
+        stream.rcv_buf.insert(sn, Segment { sn, frg, data });
+        promote(stream);
+    } else if diff < 0 && !stream.rcv_buf.contains_key(&sn) {
+        // Late segment (UDP reordering or a KCP retransmission of a datagram
+        // we missed): pull the promoted queue back into the buffer so this
+        // segment lands in sn order. Already delivered segments were rejected
+        // above, including duplicate captures from different PktMon components.
+        while let Some(seg) = stream.rcv_queue.pop_front() {
+            stream.rcv_buf.insert(seg.sn, seg);
+        }
+        stream.rcv_buf.insert(sn, Segment { sn, frg, data });
+        stream.rcv_nxt = sn;
+        promote(stream);
+    }
+
+    if stream.rcv_buf.len() > MAX_RCV_BUF {
+        // Desynced (e.g. capture started mid-stream): resync to the oldest
+        // buffered segment.
+        if let Some(&oldest) = stream
+            .rcv_buf
+            .keys()
+            .min_by_key(|&&sn| sn.wrapping_sub(stream.rcv_nxt))
+        {
+            stream.rcv_nxt = oldest;
+            promote(stream);
+        }
+    }
+}
+
+fn promote(stream: &mut Stream) {
+    while let Some(seg) = stream.rcv_buf.remove(&stream.rcv_nxt) {
+        stream.rcv_queue.push_back(seg);
+        stream.rcv_nxt = stream.rcv_nxt.wrapping_add(1);
+    }
+}
+
+/// Pop complete (frg-contiguous) messages from the queue.
+fn drain_messages(stream: &mut Stream) -> Vec<Vec<u8>> {
+    let mut messages = Vec::new();
+
+    while !stream.rcv_queue.is_empty() {
+        let expected_count = stream.rcv_queue.front().unwrap().frg as usize + 1;
+        if stream.rcv_queue.len() < expected_count {
+            break;
+        }
+
+        // Verify the fragment sequence: frg must run N-1, N-2, ..., 0.
+        let complete =
+            (0..expected_count).all(|i| stream.rcv_queue[i].frg == (expected_count - 1 - i) as u8);
+
+        if !complete {
+            // Corrupted sequence — drop the head and resync.
+            stream.last_delivered = stream.rcv_queue.pop_front().map(|seg| seg.sn);
+            continue;
+        }
+
+        let mut payload = Vec::new();
+        for i in 0..expected_count {
+            payload.extend_from_slice(&stream.rcv_queue[i].data);
+        }
+        for _ in 0..expected_count {
+            stream.last_delivered = stream.rcv_queue.pop_front().map(|seg| seg.sn);
+        }
+        messages.push(payload);
+    }
+
+    messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a raw KCP push datagram.
+    fn push(sn: u32, frg: u8, data: &[u8]) -> Vec<u8> {
+        let mut d = vec![0u8; HEADER_SIZE];
+        d[0..4].copy_from_slice(&1u32.to_le_bytes()); // conv
+        d[4..8].copy_from_slice(&2u32.to_le_bytes()); // token
+        d[8] = CMD_PUSH;
+        d[9] = frg;
+        d[10..12].copy_from_slice(&10u16.to_le_bytes()); // wnd
+        d[16..20].copy_from_slice(&sn.to_le_bytes());
+        d[24..28].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        d.extend_from_slice(data);
+        d
+    }
+
+    fn ack(sn: u32) -> Vec<u8> {
+        let mut d = vec![0u8; HEADER_SIZE];
+        d[0..4].copy_from_slice(&1u32.to_le_bytes());
+        d[8] = 82; // ack
+        d[16..20].copy_from_slice(&sn.to_le_bytes());
+        d
+    }
+
+    #[test]
+    fn single_segment_message() {
+        let mut kcp = KcpStreams::new();
+        let datagram = push(7, 0, b"hello world");
+        let msgs = kcp.receive(&datagram, Direction::Incoming);
+        assert_eq!(msgs, vec![b"hello world".to_vec()]);
+    }
+
+    #[test]
+    fn retransmissions_do_not_emit_duplicate_messages() {
+        let mut kcp = KcpStreams::new();
+        let first = push(10, 1, b"hello ");
+        let last = push(11, 0, b"world");
+        assert!(kcp.receive(&first, Direction::Incoming).is_empty());
+        assert_eq!(
+            kcp.receive(&last, Direction::Incoming),
+            vec![b"hello world".to_vec()]
+        );
+        assert!(kcp.receive(&last, Direction::Incoming).is_empty());
+        assert!(kcp.receive(&first, Direction::Incoming).is_empty());
+    }
+
+    #[test]
+    fn sequence_numbers_wrap() {
+        let mut kcp = KcpStreams::new();
+        assert!(
+            kcp.receive(&push(u32::MAX, 1, b"A"), Direction::Incoming)
+                .is_empty()
+        );
+        assert_eq!(
+            kcp.receive(&push(0, 0, b"B"), Direction::Incoming),
+            vec![b"AB".to_vec()]
+        );
+        assert_eq!(
+            kcp.receive(&push(1, 0, b"next"), Direction::Incoming),
+            vec![b"next".to_vec()]
+        );
+    }
+
+    #[test]
+    fn multi_segment_in_order() {
+        let mut kcp = KcpStreams::new();
+        // 3 fragments: frg=2 first, then 1, then 0.
+        let d1 = push(10, 2, b"AAA");
+        let d2 = push(11, 1, b"BBB");
+        let d3 = push(12, 0, b"CCC");
+
+        let m = kcp.receive(&d1, Direction::Incoming);
+        assert!(m.is_empty());
+        let m = kcp.receive(&d2, Direction::Incoming);
+        assert!(m.is_empty());
+        let m = kcp.receive(&d3, Direction::Incoming);
+        assert_eq!(m, vec![b"AAABBBCCC".to_vec()]);
+    }
+
+    #[test]
+    fn out_of_order_segments() {
+        let mut kcp = KcpStreams::new();
+        let d1 = push(20, 2, b"AAA");
+        let d2 = push(21, 1, b"BBB");
+        let d3 = push(22, 0, b"CCC");
+
+        // Deliver in order: middle, first, last.
+        assert!(kcp.receive(&d2, Direction::Incoming).is_empty());
+        assert!(kcp.receive(&d1, Direction::Incoming).is_empty());
+        let m = kcp.receive(&d3, Direction::Incoming);
+        assert_eq!(m, vec![b"AAABBBCCC".to_vec()]);
+    }
+
+    #[test]
+    fn multiple_kcp_headers_per_datagram() {
+        let mut kcp = KcpStreams::new();
+        // One datagram carrying an ack followed by a push (KCP packs these).
+        let mut d = ack(5);
+        d.extend_from_slice(&push(30, 0, b"payload"));
+
+        let m = kcp.receive(&d, Direction::Incoming);
+        assert_eq!(m, vec![b"payload".to_vec()]);
+    }
+
+    #[test]
+    fn directions_are_independent() {
+        let mut kcp = KcpStreams::new();
+        // Fragmented message on incoming; complete one on outgoing.
+        let in1 = push(40, 1, b"XX");
+        let out1 = push(9, 0, b"done");
+
+        assert!(kcp.receive(&in1, Direction::Incoming).is_empty());
+        let m = kcp.receive(&out1, Direction::Outgoing);
+        assert_eq!(m, vec![b"done".to_vec()]);
+        // Incoming still holds its lone fragment, waiting for the partner.
+        assert_eq!(kcp.incoming.rcv_queue.len(), 1);
+    }
+
+    #[test]
+    fn incomplete_tail_segment_is_held() {
+        let mut kcp = KcpStreams::new();
+        // Claims 10 bytes, provides 4.
+        let mut d = push(50, 0, b"1234");
+        d[24..28].copy_from_slice(&10u32.to_le_bytes());
+
+        assert!(kcp.receive(&d, Direction::Incoming).is_empty());
+    }
+
+    #[test]
+    fn control_packets_are_ignored() {
+        let mut kcp = KcpStreams::new();
+        // 20-byte connect/disconnect control datagrams have no push cmd.
+        let control = vec![0u8; 20];
+        assert!(kcp.receive(&control, Direction::Incoming).is_empty());
+    }
+
+    #[test]
+    fn desync_resync_after_overflow() {
+        let mut kcp = KcpStreams::new();
+        // Fill the buffer past MAX_RCV_BUF with non-contiguous segments.
+        for i in 0..(MAX_RCV_BUF as u32 + 10) {
+            let d = push(1000 + i * 2, 0, &[i as u8]);
+            kcp.receive(&d, Direction::Incoming);
+        }
+        // After resync, rcv_nxt points into a gap. Pushing exactly the next
+        // expected sn must be accepted and emitted (the buffer already holds
+        // the following segment, which is promoted alongside it).
+        let next_sn = kcp.incoming.rcv_nxt;
+        let d = push(next_sn, 0, b"next");
+        let m = kcp.receive(&d, Direction::Incoming);
+        assert!(m.iter().any(|x| x == b"next"));
+    }
+}
