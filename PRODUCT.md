@@ -24,7 +24,7 @@ Double-click the standalone executable and approve the Windows administrator pro
 - A desktop UI with capture controls and terminal-like live output is requested. PowerShell is not needed to launch the app.
 - Preserve live-capture command-line options and the existing decode/export pipeline. No saved-file input modes.
 - Cancellation must stop PktMon cleanly. Empty inventory must not replace an existing export. Partial inventory remains exportable with a warning.
-- Protocol snapshot targets game 3.2; real-login compatibility requires the user's game capture.
+- Protocol snapshot targets game 3.3; real-login compatibility requires the user's game capture.
 - Logs and capture recordings contain local diagnostic data and are excluded from version control.
 
 ## Brand Commitments

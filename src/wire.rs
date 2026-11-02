@@ -161,17 +161,20 @@ mod tests {
         let proto = Protocol::load();
         let pad = mt64::generate_pad(1, true);
 
-        // cmd 9999 is not in nap.json; a valid protobuf body passes.
+        // Pick an absent command; IDs can become assigned in later game versions.
+        let unknown_cmd = (0..=u16::MAX)
+            .find(|&cmd| proto.entry_by_cmd(cmd).is_none())
+            .expect("protocol has an unassigned command ID");
         let mut body = Vec::new();
         write_tag(&mut body, 1, 0);
         write_varint(&mut body, 7);
-        let payload = frame(9999, 0, &body, &pad);
+        let payload = frame(unknown_cmd, 0, &body, &pad);
         let raw = split_frame(&payload).unwrap();
         assert!(decode_frame(&raw, &pad, &proto).unwrap().is_none());
 
         // Garbage body fails strict parse.
         let garbage = [0xFFu8; 16];
-        let payload = frame(9999, 0, &garbage, &pad);
+        let payload = frame(unknown_cmd, 0, &garbage, &pad);
         let raw = split_frame(&payload).unwrap();
         assert!(matches!(
             decode_frame(&raw, &pad, &proto),

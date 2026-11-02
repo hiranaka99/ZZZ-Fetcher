@@ -4,8 +4,9 @@
 //! (`conv u32 LE, token u32 LE, cmd u8, frg u8, wnd u16 LE, ts u32 LE,
 //! sn u32 LE, una u32 LE, len u32 LE`) followed by the segment payload.
 //! `cmd == 81` (push) carries data; larger messages are split into segments
-//! with `frg = N-1 .. 0`. Acks/wins and 20-byte control packets carry no data
-//! and are skipped.
+//! with `frg = N-1 .. 0`. Acks/wins carry no message data, but their cumulative
+//! acknowledgements let a passive capture recover from missed segments.
+//! 20-byte connection control packets are skipped.
 //!
 //! Ported from AleXu224/zzz_packet_capture (`src/kcp/kcp.hpp`).
 
@@ -31,6 +32,9 @@ struct Stream {
     rcv_nxt: u32,
     rcv_nxt_known: bool,
     last_delivered: Option<u32>,
+    peer_una: Option<u32>,
+    recovered_gaps: u64,
+    discarded_fragments: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,7 +46,16 @@ pub struct ConnectionId {
 #[derive(Debug)]
 pub struct ReassembledMessage {
     pub connection: ConnectionId,
+    pub direction: Direction,
     pub payload: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+pub struct Diagnostics {
+    pub buffered_incoming: usize,
+    pub buffered_outgoing: usize,
+    pub recovered_gaps: u64,
+    pub discarded_fragments: u64,
 }
 
 /// Independent reassembly state per (conversation, token, direction).
@@ -61,9 +74,9 @@ impl KcpStreams {
     /// Feed one UDP datagram (raw bytes after the UDP header) and return all
     /// fully reassembled messages in order.
     pub fn receive(&mut self, data: &[u8], direction: Direction) -> Vec<ReassembledMessage> {
-        let streams = match direction {
-            Direction::Incoming => &mut self.incoming,
-            Direction::Outgoing => &mut self.outgoing,
+        let (streams, peers) = match direction {
+            Direction::Incoming => (&mut self.incoming, &mut self.outgoing),
+            Direction::Outgoing => (&mut self.outgoing, &mut self.incoming),
         };
 
         let mut offset = 0;
@@ -72,38 +85,85 @@ impl KcpStreams {
             let cmd = h[8];
             let frg = h[9];
             let sn = u32::from_le_bytes(h[16..20].try_into().unwrap());
+            let una = u32::from_le_bytes(h[20..24].try_into().unwrap());
             let len = u32::from_le_bytes(h[24..28].try_into().unwrap()) as usize;
 
             if data.len() - offset - HEADER_SIZE < len {
                 break; // incomplete segment at the tail of this datagram
             }
 
-            if cmd == CMD_PUSH && len > 0 {
+            if (CMD_PUSH..=84).contains(&cmd) {
                 let conv = u32::from_le_bytes(h[0..4].try_into().unwrap());
                 let token = u32::from_le_bytes(h[4..8].try_into().unwrap());
-                let stream = streams.entry((conv, token)).or_default();
-                let payload = data[offset + HEADER_SIZE..offset + HEADER_SIZE + len].to_vec();
-                push_segment(stream, sn, frg, payload);
+                // UNA is the sender's next expected sequence in the opposite
+                // direction. Below it, missing capture segments have already
+                // reached the game and will not be retransmitted by KCP.
+                let peer = peers.entry((conv, token)).or_default();
+                if peer
+                    .peer_una
+                    .is_none_or(|old| una.wrapping_sub(old) as i32 > 0)
+                {
+                    peer.peer_una = Some(una);
+                }
+                if cmd == CMD_PUSH && len > 0 {
+                    let stream = streams.entry((conv, token)).or_default();
+                    let payload = data[offset + HEADER_SIZE..offset + HEADER_SIZE + len].to_vec();
+                    push_segment(stream, sn, frg, payload);
+                }
             }
 
             offset += HEADER_SIZE + len;
         }
 
-        streams
-            .iter_mut()
-            .flat_map(|(&(conversation, token), stream)| {
-                let connection = ConnectionId {
-                    conversation,
-                    token,
-                };
-                drain_messages(stream)
-                    .into_iter()
-                    .map(move |payload| ReassembledMessage {
-                        connection,
-                        payload,
-                    })
-            })
-            .collect()
+        // An outgoing ACK can release incoming messages (and vice versa).
+        // Carry each message's direction rather than using the triggering packet.
+        [
+            (Direction::Incoming, &mut self.incoming),
+            (Direction::Outgoing, &mut self.outgoing),
+        ]
+        .into_iter()
+        .flat_map(|(direction, streams)| {
+            streams
+                .iter_mut()
+                .flat_map(move |(&(conversation, token), stream)| {
+                    drain_available(stream, direction)
+                        .into_iter()
+                        .map(move |payload| ReassembledMessage {
+                            connection: ConnectionId {
+                                conversation,
+                                token,
+                            },
+                            direction,
+                            payload,
+                        })
+                })
+        })
+        .collect()
+    }
+
+    pub fn diagnostics(&self) -> Diagnostics {
+        let buffered = |streams: &BTreeMap<_, Stream>| {
+            streams
+                .values()
+                .map(|s| s.rcv_buf.len() + s.rcv_queue.len())
+                .sum()
+        };
+        Diagnostics {
+            buffered_incoming: buffered(&self.incoming),
+            buffered_outgoing: buffered(&self.outgoing),
+            recovered_gaps: self
+                .incoming
+                .values()
+                .chain(self.outgoing.values())
+                .map(|s| s.recovered_gaps)
+                .sum(),
+            discarded_fragments: self
+                .incoming
+                .values()
+                .chain(self.outgoing.values())
+                .map(|s| s.discarded_fragments)
+                .sum(),
+        }
     }
 }
 
@@ -137,19 +197,61 @@ fn push_segment(stream: &mut Stream, sn: u32, frg: u8, data: Vec<u8>) {
         stream.rcv_nxt = sn;
         promote(stream);
     }
+}
 
-    if stream.rcv_buf.len() > MAX_RCV_BUF {
-        // Desynced (e.g. capture started mid-stream): resync to the oldest
-        // buffered segment.
-        if let Some(&oldest) = stream
+/// A passive capture must not wait forever for a segment that only the
+/// capture missed. Preserve normal reordering/retransmission until the peer's
+/// cumulative acknowledgement proves the gap was received, or the bounded
+/// receive buffer overflows. Never join fragments across that gap.
+fn drain_available(stream: &mut Stream, direction: Direction) -> Vec<Vec<u8>> {
+    let mut messages = Vec::new();
+    loop {
+        messages.extend(drain_messages(stream));
+        let Some(&oldest) = stream
             .rcv_buf
             .keys()
             .min_by_key(|&&sn| sn.wrapping_sub(stream.rcv_nxt))
+        else {
+            break;
+        };
+        let distance = oldest.wrapping_sub(stream.rcv_nxt);
+        let mut next = if let Some(una) = stream
+            .peer_una
+            .filter(|&una| una.wrapping_sub(stream.rcv_nxt) as i32 > 0)
         {
-            stream.rcv_nxt = oldest;
-            promote(stream);
+            stream
+                .rcv_nxt
+                .wrapping_add(distance.min(una.wrapping_sub(stream.rcv_nxt)))
+        } else if stream.rcv_buf.len() > MAX_RCV_BUF {
+            oldest
+        } else {
+            break;
+        };
+
+        // If the gap interrupted a known message, its observed tail belongs
+        // to that damaged message too. Discard it through its final sequence.
+        if let Some(first) = stream.rcv_queue.front() {
+            let after_message = first.sn.wrapping_add(u32::from(first.frg)).wrapping_add(1);
+            if after_message.wrapping_sub(next) as i32 > 0 {
+                next = after_message;
+            }
         }
+        let before = stream.rcv_buf.len() + stream.rcv_queue.len();
+        stream.rcv_queue.clear();
+        stream
+            .rcv_buf
+            .retain(|&sn, _| sn.wrapping_sub(next) as i32 >= 0);
+        let discarded = before - stream.rcv_buf.len();
+        stream.recovered_gaps += 1;
+        stream.discarded_fragments += discarded as u64;
+        tracing::warn!(
+            "KCP capture gap ({direction:?}): continuing past missing segments; discarded {discarded} incomplete fragments"
+        );
+        stream.rcv_nxt = next;
+        stream.last_delivered = Some(next.wrapping_sub(1));
+        promote(stream);
     }
+    messages
 }
 
 fn promote(stream: &mut Stream) {
@@ -346,6 +448,107 @@ mod tests {
 
         let m = kcp.receive_payloads(&d, Direction::Incoming);
         assert_eq!(m, vec![b"payload".to_vec()]);
+    }
+
+    #[test]
+    fn peer_ack_recovers_messages_after_a_capture_gap() {
+        let mut kcp = KcpStreams::new();
+        assert_eq!(
+            kcp.receive_payloads(&push(0, 0, b"login"), Direction::Incoming),
+            vec![b"login".to_vec()]
+        );
+        // Segment 1 reached the game but was missed by the capture.
+        assert!(
+            kcp.receive_payloads(&push(2, 0, b"inventory"), Direction::Incoming)
+                .is_empty()
+        );
+        let mut acknowledgement = ack(2);
+        acknowledgement[4..8].copy_from_slice(&2u32.to_le_bytes());
+        acknowledgement[20..24].copy_from_slice(&3u32.to_le_bytes());
+        let recovered = kcp.receive(&acknowledgement, Direction::Outgoing);
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].payload, b"inventory");
+        assert_eq!(recovered[0].direction, Direction::Incoming);
+        assert_eq!(
+            recovered[0].connection,
+            ConnectionId {
+                conversation: 1,
+                token: 2
+            }
+        );
+        assert_eq!(
+            kcp.receive_payloads(&push(3, 0, b"next"), Direction::Incoming),
+            vec![b"next".to_vec()]
+        );
+        assert!(
+            kcp.receive_payloads(&push(1, 0, b"late duplicate"), Direction::Incoming)
+                .is_empty()
+        );
+        assert_eq!(kcp.diagnostics().recovered_gaps, 1);
+        assert_eq!(kcp.diagnostics().buffered_incoming, 0);
+    }
+
+    #[test]
+    fn capture_gap_discards_the_damaged_message_without_joining_its_tail() {
+        let mut kcp = KcpStreams::new();
+        kcp.receive(&push(0, 0, b"login"), Direction::Incoming);
+        kcp.receive(&push(1, 2, b"damaged first"), Direction::Incoming);
+        // Missing sn=2, frg=1. The final fragment cannot form a message alone.
+        kcp.receive(&push(3, 0, b"damaged tail"), Direction::Incoming);
+        kcp.receive(&push(4, 1, b"whole "), Direction::Incoming);
+        kcp.receive(&push(5, 0, b"inventory"), Direction::Incoming);
+        let mut acknowledgement = ack(5);
+        acknowledgement[4..8].copy_from_slice(&2u32.to_le_bytes());
+        acknowledgement[20..24].copy_from_slice(&6u32.to_le_bytes());
+        assert_eq!(
+            kcp.receive_payloads(&acknowledgement, Direction::Outgoing),
+            vec![b"whole inventory".to_vec()]
+        );
+        assert_eq!(kcp.diagnostics().discarded_fragments, 2);
+    }
+
+    #[test]
+    fn selective_ack_or_another_connection_does_not_skip_a_retransmittable_gap() {
+        let mut kcp = KcpStreams::new();
+        kcp.receive(&push(0, 0, b"login"), Direction::Incoming);
+        kcp.receive(&push(2, 0, b"second"), Direction::Incoming);
+        let mut acknowledgement = ack(2);
+        acknowledgement[4..8].copy_from_slice(&2u32.to_le_bytes());
+        acknowledgement[20..24].copy_from_slice(&1u32.to_le_bytes());
+        // ACKing sn=2 alone does not acknowledge the gap at sn=1.
+        assert!(
+            kcp.receive(&acknowledgement, Direction::Outgoing)
+                .is_empty()
+        );
+        acknowledgement[4..8].copy_from_slice(&99u32.to_le_bytes());
+        acknowledgement[20..24].copy_from_slice(&3u32.to_le_bytes());
+        assert!(
+            kcp.receive(&acknowledgement, Direction::Outgoing)
+                .is_empty()
+        );
+        assert_eq!(
+            kcp.receive_payloads(&push(1, 0, b"first"), Direction::Incoming),
+            vec![b"first".to_vec(), b"second".to_vec()]
+        );
+        assert_eq!(kcp.diagnostics().recovered_gaps, 0);
+    }
+
+    #[test]
+    fn capture_gap_recovery_handles_sequence_wrap_and_early_ack() {
+        let mut kcp = KcpStreams::new();
+        kcp.receive(&push(u32::MAX - 1, 0, b"login"), Direction::Incoming);
+        let mut acknowledgement = ack(0);
+        acknowledgement[4..8].copy_from_slice(&2u32.to_le_bytes());
+        acknowledgement[20..24].copy_from_slice(&1u32.to_le_bytes());
+        assert!(
+            kcp.receive(&acknowledgement, Direction::Outgoing)
+                .is_empty()
+        );
+        assert_eq!(
+            kcp.receive_payloads(&push(0, 0, b"inventory"), Direction::Incoming),
+            vec![b"inventory".to_vec()]
+        );
+        assert_eq!(kcp.diagnostics().recovered_gaps, 1);
     }
 
     #[test]

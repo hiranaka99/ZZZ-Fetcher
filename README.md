@@ -9,6 +9,31 @@ importable by [zenless-optimizer](https://frzyc.github.io/zenless-optimizer/)
 Modeled after [reliquary-archiver](https://github.com/IceDynamix/reliquary-archiver)
 (HSR equivalent) and [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture).
 
+## version 1.2.3
+
+- Prefer network-interface capture to reduce duplicate packets and prevent
+  login-burst loss seen in real desktop captures. Compatibility capture remains
+  available automatically when interface selection is unsupported.
+- Report native capture-buffer losses directly in the log.
+- Verified all three inventory responses with a real desktop login on
+  2026-11-02, with zero reported buffer loss and no reassembly gaps.
+- The local `pktmon` patch and its Windows API references are documented in
+  [vendor/pktmon/ZZZ-FETCHER-PATCHES.md](vendor/pktmon/ZZZ-FETCHER-PATCHES.md).
+
+## version 1.2.2
+
+- Fixed a capture reassembly stall: a missed KCP segment no longer blocks all
+  later inventory responses once the game has acknowledged receiving it.
+- Discards damaged fragmented messages during recovery, preserves message
+  direction, and reports buffered fragments and recovered capture gaps.
+- Bundled 3.3 protocol files match upstream revision
+  `296ab5723cbe552d16388e1da1abfd239f6603b2` (checked 2026-11-02).
+
+## version 1.2.1
+
+- Updated protocol commands, field layouts, and XOR data for game version 3.3.
+- Refreshed the synthetic capture regression and verified imports with Zenless Optimizer 1.14.2+zo.
+
 ## version 1.2
 
 - Standalone, double-click Windows app with administrator prompt and a dark UI.
@@ -136,6 +161,13 @@ in command-line mode) and appends plain-text output and errors to
 receiving game packets, reassembling messages, recovering the login/session
 keys, and collecting inventory.
 
+The `KCP:` log line separates incoming/outgoing messages and buffered fragments.
+If the capture misses a segment that the game has already received, the peer's
+cumulative acknowledgement allows reassembly to continue beyond the gap.
+Incomplete messages affected by a gap are discarded, not reconstructed with
+missing bytes. If an inventory response was damaged, a fresh login capture may
+still be necessary. Live compatibility needs confirmation with a real login.
+
 For an idle or failed capture, record game UDP datagrams locally while logging
 in (the recording filename must not already exist):
 
@@ -158,8 +190,11 @@ select the exported JSON. Discs/wengines equipped on an agent get that
 agent's name as their location; unowned items have an empty location.
 
 The export is tested against Zenless Optimizer's live importer (version
-`1.14.0+zo`, checked 2026-10-17). Characters include its required `specialty`
-field, and unlevelled W-Engines are represented as level 1.
+`1.14.2+zo`, checked 2026-10-24). Characters retain the `specialty` field for
+earlier importers; the current optimizer derives it from the character key.
+Unlevelled W-Engines are represented as level 1. Items absent from the bundled
+optimizer maps are skipped with warnings; new game content may need a later
+optimizer metadata update before it can be imported.
 
 This does not preserve every game or optimizer setting: disc/W-Engine locks
 and disc trash flags currently default to `false`, character potential defaults
@@ -175,10 +210,11 @@ The static RSA key is in `src/crypto/rsa.rs`. Optimizer metadata lives in
 `characterMap.json`, `discIdMap.json`, and `wengineIdMap.json`.
 `assets/lock.json` pins their sources and checksums. See
 [asset maintenance](assets/README.md) for reproducible refresh commands.
-The bundled protocol snapshot targets game version 3.2; see
-[asset sources](assets/README.md) for its upstream revision. A synthetic test
-capture verifies the decode/export path; a real game login capture is needed
-to confirm compatibility with your installed game version.
+The bundled protocol snapshot targets game version 3.3; see
+[asset sources](assets/README.md) for its upstream revision. Synthetic captures
+verify the decode/export path. A real desktop login on 2026-11-02 confirmed all
+three inventory responses with no reported capture-buffer loss. Later game
+updates still need compatibility checks.
 
 ## build
 

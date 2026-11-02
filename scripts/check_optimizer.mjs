@@ -33,7 +33,8 @@ try {
   const pick = (value, keys) => Object.fromEntries(keys.map(key => [key, value[key]]));
   const canonical = (values, keys) => values.map(value => JSON.stringify(pick(value, keys))).sort();
   const comparisons = [
-    ['characters', 'zzz_character_', ['key', 'specialty', 'level', 'promotion', 'mindscape', 'core', 'basic', 'special', 'dodge', 'chain', 'assist', 'potential']],
+    // The current optimizer derives specialty from the character key.
+    ['characters', 'zzz_character_', ['key', 'level', 'promotion', 'mindscape', 'core', 'basic', 'special', 'dodge', 'chain', 'assist', 'potential']],
     ['discs', 'zzz_disc_', ['setKey', 'slotKey', 'rarity', 'level', 'mainStatKey', 'location', 'lock', 'trash', 'substats']],
     ['wengines', 'zzz_wengine_', ['key', 'level', 'modification', 'phase', 'location', 'lock']],
   ];

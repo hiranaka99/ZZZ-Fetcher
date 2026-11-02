@@ -61,7 +61,7 @@ def contract(disc_source, char_source, common_source):
 
     return {"discMaxLevel": levels, "discRolls": rolls, "mainStatsBySlot": slots,
             "substats": array(disc_source, "allDiscSubStatKeys"),
-            "specialties": array(char_source, "allSpecialityKeys"),
+            "specialties": array(char_source, "allSpecialtyKeys"),
             "milestoneMaxLevel": milestones, "skillCapsByLevel": caps("skillByLevel"), "coreCapsByLevel": caps("coreByLevel")}
 
 
