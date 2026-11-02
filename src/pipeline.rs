@@ -23,6 +23,25 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Default brute-force window around the anchor time (seconds).
 pub const DEFAULT_BRUTE_WINDOW: i64 = 10;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CaptureStage {
+    #[default]
+    Starting,
+    WaitingForTraffic,
+    WaitingForLogin,
+    RecoveringKey,
+    CollectingInventory,
+    Complete,
+}
+
+/// A small, account-free snapshot for the desktop status. No log parsing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CaptureSnapshot {
+    pub stage: CaptureStage,
+    pub counts: [usize; 3],
+    pub received: [bool; 3],
+}
+
 #[derive(Debug, Default)]
 pub struct Stats {
     pub datagrams: u64,
@@ -194,6 +213,29 @@ impl Pipeline {
     }
     pub fn counts(&self) -> (usize, usize, usize) {
         self.inventory.counts()
+    }
+
+    pub fn snapshot(&self) -> CaptureSnapshot {
+        let (discs, agents, wengines) = self.counts();
+        CaptureSnapshot {
+            stage: if self.complete() {
+                CaptureStage::Complete
+            } else if self.session.ready() {
+                CaptureStage::CollectingInventory
+            } else if self.session.authed() {
+                CaptureStage::RecoveringKey
+            } else if self.stats.datagrams > 0 {
+                CaptureStage::WaitingForLogin
+            } else {
+                CaptureStage::WaitingForTraffic
+            },
+            counts: [discs, agents, wengines],
+            received: [
+                self.inventory.discs.is_some(),
+                self.inventory.agents.is_some(),
+                self.inventory.wengines.is_some(),
+            ],
+        }
     }
 
     /// Metadata only: no account IDs, payloads, or session keys are logged.

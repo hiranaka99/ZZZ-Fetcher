@@ -9,6 +9,20 @@ importable by [zenless-optimizer](https://frzyc.github.io/zenless-optimizer/)
 Modeled after [reliquary-archiver](https://github.com/IceDynamix/reliquary-archiver)
 (HSR equivalent) and [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture).
 
+## version 1.3.0
+
+- Keep **Live output** prominent, with one stable **Start capture** / **Stop
+  capture** action and optional controls in **More settings…**.
+- Show plain-language live status and actual received inventory counts, then the
+  saved export's counts and any partial, stopped, or skipped-item notices.
+- Simplify compact windows to region, export filename, and capture actions.
+  Editing the compact filename preserves its folder; **Browse…** changes the
+  destination.
+- Keep previous diagnostic recordings by automatically numbering repeated
+  desktop captures. The visible recording-on note includes **Turn off**.
+- Rename transcript controls to **Copy log** and **Auto-scroll**, and keep the
+  log folder accessible in the footer.
+
 ## version 1.2.3
 
 - Prefer network-interface capture to reduce duplicate packets and prevent
@@ -94,22 +108,40 @@ Double-click `ZZZ-Fetcher.exe` and approve the Windows administrator prompt.
 2. Choose your region (or Auto-detect) and an export destination.
 3. Click **Start capture**, then log into the game and open the inventory screens.
 4. Watch the terminal-like **Live output** pane. Capture stops automatically after
-   all inventory sections arrive, or use **Stop** to finish early.
+   all inventory sections arrive, or use the same action's **Stop capture** state
+   to finish early. It becomes **Start new capture** after the run.
 5. After an export is saved, use **Open export folder** and import the JSON in
    Zenless Optimizer → Settings → Upload.
 
 The app supports **live capture only**. Saved ETL processing and recording replay
 have been removed; there is no mode selector. The interface is dark throughout.
-**Advanced settings** exposes anchor time, brute-force window, timeout, completion
-grace, export source, diagnostic log, and optional live datagram recording.
-**Copy output**, **Follow tail**, and **Clear view** affect only the transcript;
-clearing the view does not erase saved logs. Errors stay visible in the window.
+**More settings…** opens a scrollable popup for the capture time limit, completion
+wait, and optional diagnostic recording. **Session key recovery** contains the
+login time override and search window; **Log and export details** contains the
+log destination and export source. **Restore defaults** resets the capture time
+limit, completion wait, login-time override, search window, and export source,
+and turns diagnostic recording off. Region and all file destinations are kept.
+**Done** closes the popup. Capture settings disable while capturing.
+
+Live status tells you when to log in, when the login is being read, and when
+inventory is arriving. Received sections show actual counts; missing sections
+say **waiting**. Saved results show the exported counts, filename, and any
+partial, stopped, or skipped-item notices. **Open export folder** appears after
+the current run confirms a saved export. Errors stay visible in the window.
 Closing during capture requests a stop and waits for capture cleanup.
+
+**Copy log** copies the retained transcript, **Auto-scroll** follows new lines,
+and **Clear view** clears the displayed lines while keeping saved files. The
+view retains up to 2000 lines and reports hidden lines or skipped display events;
+the saved log is independent. **Log folder** opens its location from the footer.
 
 The UI uses Segoe UI Regular/Semibold for readable native hierarchy and Consolas
 for the live transcript, with bundled fallbacks if Windows fonts are unavailable.
 Text follows Windows DPI scaling; Ctrl + `+` / `-` zooms the UI and Ctrl + `0`
-resets it. Long filenames remain visible below editable paths.
+resets it. Wide windows show editable paths with filename helpers. Compact
+windows show an editable export filename that preserves the selected folder;
+hover for the full path or use **Browse…** to change folders. Long filenames and
+footer paths truncate to fit their available space.
 
 The header shows the app name and distinguishes the app version from the game
 version targeted by the bundled protocol assets (`assets/lock.json`). It does not
@@ -157,7 +189,8 @@ buffered messages, inventory, and the completion grace period together.
 
 The app reports progress every five seconds in the live-output pane (or terminal
 in command-line mode) and appends plain-text output and errors to
-`zzz-fetcher.log` (override in Advanced settings or with `--log FILE`). Progress distinguishes
+`zzz-fetcher.log` (override in More settings → Log and export details, or with
+`--log FILE`). Progress distinguishes
 receiving game packets, reassembling messages, recovering the login/session
 keys, and collecting inventory.
 
@@ -168,8 +201,13 @@ Incomplete messages affected by a gap are discarded, not reconstructed with
 missing bytes. If an inventory response was damaged, a fresh login capture may
 still be necessary. Live compatibility needs confirmation with a real login.
 
-For an idle or failed capture, record game UDP datagrams locally while logging
-in (the recording filename must not already exist):
+For an idle or failed capture, enable **Save diagnostic recording** in **More
+settings…** before starting. The desktop app keeps existing recordings and
+chooses a free numbered filename, such as `zzz-capture-2.jsonl`. A recording-on
+note beside the capture controls offers **Turn off** without reopening settings.
+Choose a filename in an existing folder; folder-only destinations are rejected.
+
+Console use requires a recording filename that does not already exist:
 
 ```powershell
 .\ZZZ-Fetcher.exe --record zzz-login.capture.jsonl --timeout 90 --brute-window 60
@@ -239,6 +277,21 @@ install developer-only `Pillow` and `resvg-py`, then run
 The internal Cargo package, default log filename, and export `source` identifier
 remain `zzz-fetcher`; the visible application name and copied executable use
 `ZZZ-Fetcher`.
+
+Developer-only native UI previews use the actual renderer with synthetic status,
+inventory, paths, and log lines; they do not start a game capture. With Cargo
+dependencies cached and developer-only `Pillow` installed, run:
+
+```powershell
+.\scripts\preview_ui.ps1
+```
+
+The script builds the optional `ui-review` feature and writes seven PNGs to
+`.impeccable/review/usability`: desktop idle and saved-with-notes states, compact
+idle/capturing/settings/error states, and a 150% zoom case with a long invalid
+destination. Use `-NoBuild` to reuse a preview build. Normal release builds
+exclude this feature and its synthetic data. These previews verify layout and
+states, not live protocol compatibility.
 
 The Windows CI workflow runs formatting, strict Clippy, tests, and asset/fixture
 checks. Export rules have regression coverage against the pinned optimizer's
