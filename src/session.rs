@@ -13,12 +13,24 @@ pub struct RunReport {
     pub wengines: usize,
     pub partial: bool,
     pub cancelled: bool,
+    pub omitted: usize,
 }
 
 pub fn run(args: Args, stop: Arc<AtomicBool>) -> Result<RunReport, String> {
-    run_inner(args, stop).map_err(|error| error.to_string())
+    run_observed(args, stop, |_| {})
 }
-fn run_inner(args: Args, stop: Arc<AtomicBool>) -> Result<RunReport, Box<dyn std::error::Error>> {
+pub fn run_observed(
+    args: Args,
+    stop: Arc<AtomicBool>,
+    progress: impl FnMut(crate::pipeline::CaptureSnapshot),
+) -> Result<RunReport, String> {
+    run_inner(args, stop, progress).map_err(|error| error.to_string())
+}
+fn run_inner(
+    args: Args,
+    stop: Arc<AtomicBool>,
+    progress: impl FnMut(crate::pipeline::CaptureSnapshot),
+) -> Result<RunReport, Box<dyn std::error::Error>> {
     let anchor = match &args.anchor {
         Some(s) => Some(capture::parse_anchor(s)?),
         None => None, // use each live packet's receipt timestamp
@@ -40,12 +52,13 @@ fn run_inner(args: Args, stop: Arc<AtomicBool>) -> Result<RunReport, Box<dyn std
             grace: std::time::Duration::from_secs(args.grace),
         }),
     };
-    let end = capture::run(
+    let end = capture::run_observed(
         &mut pipeline,
         &mut source,
         options,
         recording.as_mut().map(|w| w as &mut dyn std::io::Write),
         || stop.load(Ordering::Relaxed),
+        progress,
     );
     let cancelled = matches!(end, capture::CaptureEnd::Cancelled);
     tracing::info!("capture ended: {end:?}");
@@ -116,5 +129,6 @@ fn run_inner(args: Args, stop: Arc<AtomicBool>) -> Result<RunReport, Box<dyn std
         wengines: zood.wengines.len(),
         partial,
         cancelled,
+        omitted: report.skipped_discs + report.skipped_characters + report.skipped_wengines,
     })
 }

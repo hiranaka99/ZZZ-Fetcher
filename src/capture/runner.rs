@@ -53,18 +53,36 @@ impl StopPolicy {
     }
 }
 
+#[cfg(test)]
 pub fn run(
+    pipeline: &mut Pipeline,
+    source: &mut dyn DatagramSource,
+    options: RunOptions,
+    recording: Option<&mut dyn Write>,
+    cancelled: impl Fn() -> bool,
+) -> CaptureEnd {
+    run_observed(pipeline, source, options, recording, cancelled, |_| {})
+}
+
+pub fn run_observed(
     pipeline: &mut Pipeline,
     source: &mut dyn DatagramSource,
     options: RunOptions,
     mut recording: Option<&mut dyn Write>,
     cancelled: impl Fn() -> bool,
+    mut progress: impl FnMut(crate::pipeline::CaptureSnapshot),
 ) -> CaptureEnd {
     let started = Instant::now();
     let mut policy = StopPolicy::default();
     let mut progress_at = Duration::ZERO;
+    let mut snapshot_at = Duration::ZERO;
+    progress(pipeline.snapshot());
     let mut end = loop {
         let elapsed = started.elapsed();
+        if elapsed.saturating_sub(snapshot_at) >= Duration::from_millis(250) {
+            progress(pipeline.snapshot());
+            snapshot_at = elapsed;
+        }
         if cancelled() {
             break CaptureEnd::Cancelled;
         }
@@ -105,6 +123,7 @@ pub fn run(
             Err(error) => break CaptureEnd::Failed(error),
         }
     };
+    progress(pipeline.snapshot());
     // Always finish the source, including recording failures and cancellation.
     let finished = source.finish();
     let flushed = recording.map_or(Ok(()), |writer| {
@@ -179,17 +198,30 @@ mod tests {
             packets: packets.into_iter(),
         };
         let mut pipeline = Pipeline::new(None, 10);
+        let mut snapshots = Vec::new();
         assert!(matches!(
-            run(
+            run_observed(
                 &mut pipeline,
                 &mut source,
                 RunOptions::default(),
                 None,
-                || false
+                || false,
+                |snapshot| snapshots.push(snapshot),
             ),
             CaptureEnd::EndOfInput
         ));
         assert!(pipeline.complete());
+        assert_eq!(
+            snapshots.first().unwrap().stage,
+            crate::pipeline::CaptureStage::WaitingForTraffic
+        );
+        let final_snapshot = snapshots.last().unwrap();
+        assert_eq!(
+            final_snapshot.stage,
+            crate::pipeline::CaptureStage::Complete
+        );
+        assert_eq!(final_snapshot.counts, [1; 3]);
+        assert_eq!(final_snapshot.received, [true; 3]);
         let (export, report) = crate::export::build_zood(
             pipeline.inventory(),
             &crate::assets::IdMaps::load(),

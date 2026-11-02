@@ -1,5 +1,9 @@
 //! Native capture workspace. Each run owns its worker, stop signal and subscriber.
 
+#[cfg(feature = "ui-review")]
+mod review;
+
+use crate::pipeline::{CaptureSnapshot, CaptureStage};
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText};
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -20,6 +24,7 @@ const ACCENT: Color32 = Color32::from_rgb(40, 91, 145);
 const TERMINAL: Color32 = Color32::from_rgb(17, 21, 27);
 const ERROR: Color32 = Color32::from_rgb(255, 167, 171);
 const WARNING: Color32 = Color32::from_rgb(245, 204, 133);
+const SUCCESS: Color32 = Color32::from_rgb(166, 216, 187);
 const MAX_LINES: usize = 2000;
 const LOG_CHANNEL_SIZE: usize = 512;
 const MAX_EVENT_BYTES: usize = 64 * 1024;
@@ -74,7 +79,7 @@ pub fn launch(mut args: crate::Args) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(crate::APP_NAME)
-            .with_inner_size([1120.0, 760.0])
+            .with_inner_size(review_window_size())
             .with_min_inner_size([760.0, 640.0])
             .with_icon(icon),
         ..Default::default()
@@ -84,10 +89,26 @@ pub fn launch(mut args: crate::Args) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             configure_style(&cc.egui_ctx);
-            Ok(Box::new(Desktop::new(args, cwd)))
+            let desktop = Desktop::new(args, cwd);
+            #[cfg(feature = "ui-review")]
+            let desktop = review::prepare(desktop, &cc.egui_ctx);
+            Ok(Box::new(desktop))
         }),
     )
     .map_err(|e| format!("Cannot open the desktop window: {e}"))
+}
+
+fn review_window_size() -> [f32; 2] {
+    #[cfg(feature = "ui-review")]
+    if let Ok(value) = std::env::var("ZZZ_FETCHER_REVIEW_SIZE")
+        && let Some((width, height)) = value.split_once('x')
+        && let (Ok(width), Ok(height)) = (width.parse::<f32>(), height.parse::<f32>())
+        && width.is_finite()
+        && height.is_finite()
+    {
+        return [width.max(760.0), height.max(640.0)];
+    }
+    [1120.0, 760.0]
 }
 
 fn absolute_from(base: &Path, path: &Path) -> PathBuf {
@@ -230,8 +251,20 @@ impl PathField {
         absolute_from(cwd, &self.path)
     }
     fn edit(&mut self, ui: &mut egui::Ui, label: &str, kind: Picker) {
+        self.edit_path(ui, label, kind, false);
+    }
+    fn compact_edit(&mut self, ui: &mut egui::Ui, label: &str, kind: Picker) {
+        self.edit_path(ui, label, kind, true);
+    }
+    fn edit_path(&mut self, ui: &mut egui::Ui, label: &str, kind: Picker, basename_only: bool) {
         let label_id = ui.label(field_label(label)).id;
         let field_width = ui.available_width();
+        let mut basename = self
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         ui.horizontal(|ui| {
             let button_width = ui
                 .painter()
@@ -246,11 +279,21 @@ impl PathField {
             let width = (field_width - button_width - ui.spacing().item_spacing.x).max(40.0);
             let response = ui.add_sized(
                 [width, 30.0],
-                egui::TextEdit::singleline(&mut self.text).desired_width(width),
+                egui::TextEdit::singleline(if basename_only {
+                    &mut basename
+                } else {
+                    &mut self.text
+                })
+                .desired_width(width),
             );
             let response = response.labelled_by(label_id).on_hover_text(&self.text);
             if response.changed() {
-                self.path = PathBuf::from(&self.text);
+                if basename_only {
+                    self.path.set_file_name(&basename);
+                    self.text = self.path.to_string_lossy().into_owned();
+                } else {
+                    self.path = PathBuf::from(&self.text);
+                }
             }
             if ui.button("Browse…").clicked() {
                 let mut dialog = rfd::FileDialog::new().set_title(label);
@@ -276,10 +319,10 @@ impl PathField {
                 }
             }
         });
-        if let Some(name) = self.path.file_name() {
+        if !basename_only && let Some(name) = self.path.file_name() {
             ui.scope(|ui| {
                 ui.set_max_width(field_width);
-                ui.add(egui::Label::new(helper_text(name.to_string_lossy())).wrap())
+                ui.add(egui::Label::new(helper_text(name.to_string_lossy())).truncate())
                     .on_hover_text(&self.text);
             });
         }
@@ -324,14 +367,40 @@ impl Settings {
             advanced,
         }
     }
-    fn run_args(&self, cwd: &Path) -> crate::Args {
+    fn run_args(&self, cwd: &Path) -> Result<crate::Args, String> {
         let mut args = self.args.clone();
         args.gui = false;
-        args.record = self.record.then(|| self.recording.resolved(cwd));
+        args.record = self
+            .record
+            .then(|| self.recording_destination(cwd))
+            .transpose()?;
         args.anchor = (!self.anchor.trim().is_empty()).then(|| self.anchor.clone());
         args.out = self.out.resolved(cwd);
         args.log = self.log.resolved(cwd);
-        args
+        Ok(args)
+    }
+    fn recording_destination(&self, cwd: &Path) -> Result<PathBuf, String> {
+        if self.recording.path.as_os_str().is_empty() {
+            return Err("Choose a recording filename.".into());
+        }
+        let configured = self.recording.resolved(cwd);
+        if configured.is_dir() || configured.file_name().is_none() {
+            return Err("Choose a recording filename, not a folder.".into());
+        }
+        let out = self.out.resolved(cwd);
+        let log = self.log.resolved(cwd);
+        if paths_match(&configured, &out) || paths_match(&configured, &log) {
+            return Err("Choose a recording name different from the export and log.".into());
+        }
+        fresh_recording_path(&configured, &[&out, &log])
+    }
+    fn reset_advanced(&mut self) {
+        self.anchor.clear();
+        self.args.brute_window = crate::pipeline::DEFAULT_BRUTE_WINDOW;
+        self.args.timeout = 600;
+        self.args.grace = 5;
+        self.args.source = env!("CARGO_PKG_NAME").into();
+        self.record = false;
     }
     fn problem(&self, cwd: &Path) -> Option<String> {
         if let Some(problem) = destination_problem(&self.out, cwd, "Export") {
@@ -351,19 +420,36 @@ impl Settings {
             return Some("Export and log must use different files.".into());
         }
         if self.record {
-            let recording = self.recording.resolved(cwd);
-            if let Some(problem) = destination_problem(&self.recording, cwd, "Recording") {
+            let recording = match self.recording_destination(cwd) {
+                Ok(path) => PathField::new(path),
+                Err(error) => return Some(error),
+            };
+            if let Some(problem) = destination_problem(&recording, cwd, "Recording") {
                 return Some(problem);
-            }
-            if recording.exists() {
-                return Some("Recording file already exists. Choose a new filename.".into());
-            }
-            if paths_match(&recording, &out) || paths_match(&recording, &log) {
-                return Some("Recording, export and log must use different files.".into());
             }
         }
         None
     }
+}
+
+fn fresh_recording_path(base: &Path, reserved: &[&Path]) -> Result<PathBuf, String> {
+    if !base.exists() && !reserved.iter().any(|path| paths_match(base, path)) {
+        return Ok(base.to_owned());
+    }
+    let stem = base.file_stem().ok_or("Choose a recording filename.")?;
+    for number in 2..=9999 {
+        let mut name = stem.to_os_string();
+        name.push(format!("-{number}"));
+        if let Some(extension) = base.extension() {
+            name.push(".");
+            name.push(extension);
+        }
+        let candidate = base.with_file_name(name);
+        if !candidate.exists() && !reserved.iter().any(|path| paths_match(&candidate, path)) {
+            return Ok(candidate);
+        }
+    }
+    Err("Choose another recording name; this name has too many saved recordings.".into())
 }
 
 fn destination_problem(field: &PathField, cwd: &Path, name: &str) -> Option<String> {
@@ -535,6 +621,7 @@ fn run_worker(
     stop: Arc<AtomicBool>,
     ui_log: UiLog,
     run_number: usize,
+    progress: Arc<Mutex<CaptureSnapshot>>,
 ) -> Completion {
     let file = match std::fs::OpenOptions::new()
         .create(true)
@@ -582,7 +669,9 @@ fn run_worker(
             args.out.display()
         );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::session::run(args, stop)
+            crate::session::run_observed(args, stop, |snapshot| {
+                *progress.lock().unwrap_or_else(|error| error.into_inner()) = snapshot;
+            })
         }));
         let result = match result {
             Ok(result) => result,
@@ -639,6 +728,7 @@ struct Worker {
     disconnected: bool,
     dropped: Arc<AtomicUsize>,
     started: Instant,
+    progress: Arc<Mutex<CaptureSnapshot>>,
 }
 
 struct LogLine {
@@ -666,6 +756,7 @@ struct Desktop {
     log_path: Option<PathBuf>,
     elapsed: Duration,
     close_pending: bool,
+    progress: CaptureSnapshot,
 }
 
 impl Desktop {
@@ -693,6 +784,7 @@ impl Desktop {
             log_path: None,
             elapsed: Duration::ZERO,
             close_pending: false,
+            progress: CaptureSnapshot::default(),
         }
     }
     fn append(&mut self, ctx: &egui::Context, text: String, color: Color32) {
@@ -726,15 +818,23 @@ impl Desktop {
         if self.worker.is_some() || self.close_pending {
             return;
         }
+        if let Some(problem) = self.settings.problem(&self.cwd) {
+            self.notice = Some(problem);
+            return;
+        }
+        let args = match self.settings.run_args(&self.cwd) {
+            Ok(args) => args,
+            Err(error) => {
+                self.notice = Some(error);
+                return;
+            }
+        };
         // Clear only the previous result, not the transcript. File existence is
         // never treated as proof that this run wrote a successful export.
         self.report = None;
         self.failure = None;
         self.notice = None;
-        if let Some(problem) = self.settings.problem(&self.cwd) {
-            self.failure = Some(problem);
-            return;
-        }
+        self.progress = CaptureSnapshot::default();
         self.run_number += 1;
         self.elapsed = Duration::ZERO;
         self.log_path = Some(self.settings.log.resolved(&self.cwd));
@@ -749,7 +849,6 @@ impl Desktop {
         );
         self.follow = true;
         self.jump_tail = true;
-        let args = self.settings.run_args(&self.cwd);
         let stop = Arc::new(AtomicBool::new(false));
         let dropped = Arc::new(AtomicUsize::new(0));
         let (log_tx, logs) = mpsc::sync_channel(LOG_CHANNEL_SIZE);
@@ -763,11 +862,13 @@ impl Desktop {
         let worker_stop = stop.clone();
         let repaint = ctx.clone();
         let run_number = self.run_number;
+        let progress = Arc::new(Mutex::new(CaptureSnapshot::default()));
+        let worker_progress = progress.clone();
         match thread::Builder::new()
             .name("zzz-fetcher-session".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_worker(args, worker_stop, ui_log, run_number)
+                    run_worker(args, worker_stop, ui_log, run_number, worker_progress)
                 }));
                 let completion = match result {
                     Ok(completion) => completion,
@@ -789,6 +890,7 @@ impl Desktop {
                     disconnected: false,
                     dropped,
                     started: Instant::now(),
+                    progress,
                 })
             }
             Err(e) => self.fail(ctx, format!("Cannot start the worker: {e}")),
@@ -806,6 +908,10 @@ impl Desktop {
     }
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(mut worker) = self.worker.take() {
+            self.progress = *worker
+                .progress
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             self.elapsed = worker.started.elapsed();
             // A bounded batch prevents a hot producer monopolizing the UI frame.
             let drain_started = Instant::now();
@@ -905,29 +1011,68 @@ impl Desktop {
     }
     fn state(&self) -> (&'static str, Color32) {
         if let Some(worker) = &self.worker {
-            if self.close_pending {
-                ("Stopping before closing", WARNING)
-            } else if worker.stop.load(Ordering::Relaxed) {
-                ("Stopping · cleaning up capture", WARNING)
+            if self.close_pending || worker.stop.load(Ordering::Relaxed) {
+                ("Stopping safely…", WARNING)
             } else {
-                ("Capturing", TEXT)
+                match self.progress.stage {
+                    CaptureStage::Starting => ("Starting capture…", TEXT),
+                    CaptureStage::WaitingForTraffic | CaptureStage::WaitingForLogin => {
+                        ("Ready for game login", TEXT)
+                    }
+                    CaptureStage::RecoveringKey => ("Reading game login…", TEXT),
+                    CaptureStage::CollectingInventory => ("Collecting inventory…", TEXT),
+                    CaptureStage::Complete => ("Finishing export…", SUCCESS),
+                }
             }
         } else if self.failure.is_some() {
-            ("Failed · no new export confirmed", ERROR)
+            ("Capture could not finish", ERROR)
         } else if let Some(report) = &self.report {
-            if report.cancelled {
-                ("Stopped · export saved", WARNING)
-            } else if report.partial {
+            if report.partial {
                 ("Partial export saved", WARNING)
+            } else if report.omitted > 0 || report.cancelled {
+                ("Export saved with notes", WARNING)
             } else {
-                ("Export saved", TEXT)
+                ("Export saved", SUCCESS)
             }
         } else {
-            ("Ready", TEXT)
+            if self.settings.problem(&self.cwd).is_some() {
+                ("Check capture settings", WARNING)
+            } else {
+                ("Ready to capture", TEXT)
+            }
         }
     }
+
+    fn next_step(&self) -> &'static str {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.stop.load(Ordering::Relaxed))
+        {
+            "Finishing capture cleanup. Inventory received so far will be saved."
+        } else if self.worker.is_some() {
+            match self.progress.stage {
+                CaptureStage::Starting => "Wait for capture to start before entering the game.",
+                CaptureStage::WaitingForTraffic | CaptureStage::WaitingForLogin => {
+                    "Log into the game now, then open your inventory screens."
+                }
+                CaptureStage::RecoveringKey => "Keep the game open while the login is read.",
+                CaptureStage::CollectingInventory => {
+                    "Open Drive Discs, Agents and W-Engines. Capture stops when all three arrive."
+                }
+                CaptureStage::Complete => "All inventory sections received. Saving your export…",
+            }
+        } else if self.report.is_some() {
+            "Import the JSON in Zenless Optimizer → Settings → Upload."
+        } else if self.failure.is_some() {
+            "Check the message below, then start a new capture from the game's login screen."
+        } else {
+            "Leave the game at its login screen, then choose Start capture."
+        }
+    }
+
     fn region_field(&mut self, ui: &mut egui::Ui) {
-        ui.label(field_label("Region"));
+        let label = ui.label(field_label("Region")).id;
         egui::ComboBox::from_id_salt("region")
             .selected_text(
                 self.settings
@@ -946,179 +1091,189 @@ impl Desktop {
                         region,
                     );
                 }
-            });
+            })
+            .response
+            .labelled_by(label)
+            .on_hover_text("Auto-detect selects your region from the game login.");
     }
-    fn setup(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-        let compact = ui.available_width() > 400.0;
-        if compact {
-            ui.spacing_mut().item_spacing.y = 3.0;
-        }
+
+    fn capture_button(&mut self, ui: &mut egui::Ui, width: f32) {
         let busy = self.worker.is_some();
-        let problem = if busy {
-            None
+        let stopping = self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.stop.load(Ordering::Relaxed));
+        let problem = (!busy).then(|| self.settings.problem(&self.cwd)).flatten();
+        let label = if stopping {
+            "Stopping…"
+        } else if busy {
+            "Stop capture"
+        } else if self.run_number > 0 {
+            "Start new capture"
         } else {
-            self.settings.problem(&self.cwd)
+            "Start capture"
         };
-        let valid = problem.is_none();
-        // Actions stay outside the scrolling settings, and remain reachable
-        // with advanced options open or at the minimum window height.
-        let mut action_panel = egui::Panel::bottom(if compact {
+        let button = egui::Button::new(RichText::new(label).font(semibold_font(14.0)).color(TEXT))
+            .min_size(egui::vec2(width.max(80.0), 40.0))
+            .fill(if busy { FIELD } else { ACCENT });
+        let response = ui
+            .add_enabled_ui(
+                !stopping && !self.close_pending && (busy || problem.is_none()),
+                |ui| ui.add_sized([width.max(80.0), 40.0], button),
+            )
+            .inner;
+        if let Some(problem) = problem {
+            response.clone().on_disabled_hover_text(problem);
+        }
+        if response.clicked() {
+            if busy {
+                self.request_stop();
+            } else {
+                self.start(&ui.ctx().clone());
+            }
+        }
+    }
+
+    fn settings_button(&mut self, ui: &mut egui::Ui) {
+        let response = ui.add_enabled(
+            self.worker.is_none() && !self.close_pending,
+            egui::Button::new("More settings…").min_size(egui::vec2(116.0, 32.0)),
+        );
+        if response.clicked() {
+            self.settings.advanced = !self.settings.advanced;
+        }
+        let mut open = self.settings.advanced;
+        egui::Popup::from_response(&response).open_bool(&mut open)
+            .width(360.0_f32.min(ui.ctx().content_rect().width() - 32.0))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.heading("Capture settings");
+                ui.label(helper_text("The defaults work for normal captures."));
+                ui.add_space(8.0);
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() * 0.42).max(140.0))
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
+                    ui.add_enabled_ui(self.worker.is_none(), |ui| {
+                        numeric(ui, "Stop after", &mut self.settings.args.timeout);
+                        ui.label(helper_text("Maximum capture time. Set 0 for no time limit."));
+                        numeric(ui, "Wait after inventory arrives", &mut self.settings.args.grace);
+                        ui.add_space(12.0);
+                        ui.checkbox(&mut self.settings.record, "Save diagnostic recording");
+                        ui.label(helper_text("Only needed for troubleshooting."));
+                        if self.settings.record {
+                            self.settings.recording.edit(ui, "Recording filename", Picker::Recording);
+                            ui.label(helper_text("Previous recordings are kept. A new numbered filename is chosen automatically."));
+                            if let Err(error) = self.settings.recording_destination(&self.cwd) {
+                                ui.label(helper_text(error).color(ERROR));
+                            }
+                        }
+                        ui.add_space(12.0);
+                        ui.collapsing("Session key recovery", |ui| {
+                            let label = ui.label(field_label("Login time override (optional)")).id;
+                            ui.add(egui::TextEdit::singleline(&mut self.settings.anchor).desired_width(ui.available_width()).hint_text("Use capture time")).labelled_by(label);
+                            ui.label(helper_text("Unix seconds, RFC3339, or YYYY-MM-DD HH:MM:SS."));
+                            numeric(ui, "Search around login time", &mut self.settings.args.brute_window);
+                        });
+                        ui.collapsing("Log and export details", |ui| {
+                            self.settings.log.edit(ui, "Log file", Picker::Log);
+                            let label = ui.label(field_label("Export source name")).id;
+                            ui.add(egui::TextEdit::singleline(&mut self.settings.args.source).desired_width(ui.available_width())).labelled_by(label);
+                        });
+                    });
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Restore defaults").clicked() { self.settings.reset_advanced(); }
+                    if ui.button("Done").clicked() { ui.close(); }
+                });
+            });
+        self.settings.advanced = open;
+    }
+
+    fn setup(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let busy = self.worker.is_some();
+        egui::Panel::bottom(if compact {
             "compact_capture_actions"
         } else {
             "capture_actions"
         })
-        .resizable(false);
-        if compact {
-            action_panel = action_panel.exact_size(50.0);
-        }
-        action_panel
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                left: 0,
-                right: 0,
-                top: 12,
-                bottom: 0,
-            }))
-            .show(ui, |ui| {
-                if !compact && let Some(problem) = &problem {
-                    ui.label(helper_text(problem).color(ERROR));
+        .resizable(false)
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            left: 0,
+            right: 0,
+            top: 12,
+            bottom: 0,
+        }))
+        .show(ui, |ui| {
+            if compact {
+                ui.horizontal(|ui| {
+                    self.capture_button(ui, (ui.available_width() - 128.0).max(80.0));
+                    self.settings_button(ui);
+                });
+            } else {
+                self.capture_button(ui, ui.available_width());
+                ui.add_space(4.0);
+                self.settings_button(ui);
+            }
+            if !busy
+                && !compact
+                && let Some(problem) = self.settings.problem(&self.cwd)
+            {
+                ui.label(helper_text(problem).color(ERROR));
+                if ui.link("Review settings").clicked() {
+                    self.settings.advanced = true;
                 }
-                ui.with_layout(
-                    if compact {
-                        egui::Layout::left_to_right(egui::Align::Center)
-                    } else {
-                        egui::Layout::top_down(egui::Align::Min)
-                    },
-                    |ui| {
-                        ui.add_enabled_ui(!busy && valid && !self.close_pending, |ui| {
-                            if ui
-                                .add_sized(
-                                    [
-                                        if compact {
-                                            ui.available_width() - 108.0
-                                        } else {
-                                            ui.available_width()
-                                        },
-                                        38.0,
-                                    ],
-                                    egui::Button::new(
-                                        RichText::new("Start capture")
-                                            .font(semibold_font(14.0))
-                                            .color(TEXT),
-                                    )
-                                    .fill(ACCENT)
-                                    .corner_radius(4),
-                                )
-                                .clicked()
-                            {
-                                self.start(&ui.ctx().clone());
-                            }
-                        });
-                        let stopping = self
-                            .worker
-                            .as_ref()
-                            .is_some_and(|worker| worker.stop.load(Ordering::Relaxed));
-                        if ui
-                            .add_enabled(
-                                busy && !stopping,
-                                egui::Button::new(if stopping { "Stopping…" } else { "Stop" })
-                                    .min_size(egui::vec2(
-                                        if compact { 100.0 } else { ui.available_width() },
-                                        32.0,
-                                    )),
-                            )
-                            .clicked()
-                        {
-                            self.request_stop();
-                        }
-                    },
-                );
-            });
+            }
+            if self.settings.record && !busy {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(helper_text("Diagnostic recording is on."));
+                    if ui.link("Turn off").clicked() {
+                        self.settings.record = false;
+                    }
+                });
+            }
+        });
         if compact {
-            egui::Panel::top("compact_capture_essentials")
-                .resizable(false)
-                .exact_size(94.0)
-                .frame(egui::Frame::NONE)
+            egui::ScrollArea::vertical()
+                .id_salt("compact_essentials")
+                .auto_shrink([false, false])
+                .min_scrolled_height(0.0)
                 .show(ui, |ui| {
                     ui.add_enabled_ui(!busy && !self.close_pending, |ui| {
                         ui.columns(2, |columns| {
                             self.region_field(&mut columns[0]);
-                            columns[0].label(helper_text(
-                                "Start before game login, then open your inventory.",
-                            ));
-                            self.settings
-                                .out
-                                .edit(&mut columns[1], "Export JSON", Picker::Export);
+                            self.settings.out.compact_edit(
+                                &mut columns[1],
+                                "Export filename",
+                                Picker::Export,
+                            );
                         });
                     });
                 });
-        }
-        egui::ScrollArea::vertical()
-            .id_salt("setup_scroll")
-            .auto_shrink([false, false])
-            .min_scrolled_height(0.0)
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-            .show(ui, |ui| {
-                if !compact {
-                    ui.heading("Capture setup");
+        } else {
+            egui::ScrollArea::vertical().id_salt("setup_scroll").auto_shrink([false, false]).min_scrolled_height(0.0)
+                .show(ui, |ui| {
+                    ui.heading("Capture");
                     ui.add_space(10.0);
-                }
-                ui.add_enabled_ui(!busy && !self.close_pending, |ui| {
-                    if !compact {
+                    ui.label(body_text("Start at the game's login screen."));
+                    ui.label(helper_text("Then log in and open Drive Discs, Agents and W-Engines."));
+                    ui.add_space(22.0);
+                    ui.add_enabled_ui(!busy && !self.close_pending, |ui| {
                         self.region_field(ui);
-                        ui.add_space(8.0);
-                        self.settings.out.edit(ui, "Export JSON", Picker::Export);
-                    }
-                    let destination_note = if self.settings.out.resolved(&self.cwd).exists() {
-                        "Existing export is replaced only when this run has inventory to save."
-                    } else {
-                        "Import this JSON in Zenless Optimizer → Settings → Upload."
-                    };
-                    ui.label(helper_text(destination_note));
-                    ui.add_space(10.0);
-                    if compact && let Some(problem) = &problem {
-                        ui.label(helper_text(problem).color(ERROR));
-                    }
-                    egui::CollapsingHeader::new("Advanced settings")
-                        .default_open(self.settings.advanced)
-                        .show(ui, |ui| {
-                            let label = ui.label(field_label("Anchor time (optional)")).id;
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.settings.anchor)
-                                    .desired_width(ui.available_width())
-                                    .hint_text("Use capture time"),
-                            )
-                            .labelled_by(label);
-                            ui.label(helper_text("Unix seconds, RFC3339, or YYYY-MM-DD HH:MM:SS."));
-                            numeric(ui, "Brute-force window", &mut self.settings.args.brute_window);
-                            numeric(ui, "Timeout", &mut self.settings.args.timeout);
-                            ui.label(helper_text("0 seconds = no time limit."));
-                            numeric(ui, "Completion grace", &mut self.settings.args.grace);
-                            let label = ui.label(field_label("Export source")).id;
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.settings.args.source)
-                                    .desired_width(ui.available_width()),
-                            )
-                            .labelled_by(label);
-                            ui.add_space(6.0);
-                            self.settings.log.edit(ui, "Diagnostic log (append)", Picker::Log);
-                            ui.checkbox(&mut self.settings.record, "Save datagram recording");
-                            if self.settings.record {
-                                self.settings.recording.edit(ui, "New recording", Picker::Recording);
-                                ui.label(helper_text("Must be a new file. Recordings may contain sensitive session data."));
-                            }
-                        });
+                        ui.add_space(14.0);
+                        self.settings.out.edit(ui, "Save export to", Picker::Export);
+                        ui.label(helper_text("Saved only when inventory is available."));
+                    });
+                    ui.add_space(20.0);
+                    ui.collapsing("Already logged in?", |ui| {
+                        ui.label(helper_text("Return to the game's login screen before starting a new capture. The login is needed to read inventory."));
+                    });
                 });
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(4.0);
-                ui.label(field_label("Before game login"));
-                ui.label(body_text("Leave the game at its login screen. Start capture here, then log in and open Drive Discs, Agents and W-Engines."));
-                ui.label(helper_text("Already logged in? Return to login before starting so the session key can be recovered. Windows administrator access is required for live capture."));
-            });
+        }
     }
-    fn transcript(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("transcript_header").resizable(false).frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 0, right: 0, top: 0, bottom: 10 }))
+    fn transcript(&mut self, ui: &mut egui::Ui, compact: bool) {
+        egui::Panel::top("transcript_header").resizable(false).show_separator_line(false)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 0, right: 0, top: 0, bottom: 10 }))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.heading("Live output");
@@ -1126,42 +1281,73 @@ impl Desktop {
                     ui.label(field_label(status).color(color));
                     if self.run_number > 0 {
                         let secs = self.elapsed.as_secs();
-                        ui.label(helper_text(format!("{}:{:02} elapsed", secs / 60, secs % 60)));
+                        ui.label(helper_text(format!("{}:{:02}", secs / 60, secs % 60)));
                     }
                 });
+                ui.label(helper_text(self.next_step()));
+                if self.worker.is_some() && self.progress.stage != CaptureStage::Starting {
+                    ui.horizontal_wrapped(|ui| {
+                        for (index, name) in ["Drive Discs", "Agents", "W-Engines"].into_iter().enumerate() {
+                            let value = if self.progress.received[index] { self.progress.counts[index].to_string() } else { "waiting".into() };
+                            ui.label(field_label(format!("{name}: {value}")).color(if self.progress.received[index] { SUCCESS } else { MUTED }));
+                            ui.add_space(8.0);
+                        }
+                    });
+                }
+                if let Some(error) = &self.failure {
+                    let message = if error.starts_with("No inventory could be exported") {
+                        "No inventory was received. Start a new capture before logging into the game."
+                    } else { error };
+                    ui.add(egui::Label::new(body_text(message).color(ERROR)).wrap());
+                }
+                if let Some(notice) = &self.notice { ui.add(egui::Label::new(helper_text(notice).color(WARNING)).wrap()); }
+                if compact && self.worker.is_none() && let Some(problem) = self.settings.problem(&self.cwd) {
+                    ui.label(helper_text(problem).color(ERROR));
+                }
+                let mut open_error = None;
+                if let Some(report) = &self.report {
+                    ui.add_space(6.0);
+                    ui.label(field_label(format!("{} {}  ·  {} {}  ·  {} {}", report.discs, plural(report.discs, "Drive Disc", "Drive Discs"), report.agents, plural(report.agents, "Agent", "Agents"), report.wengines, plural(report.wengines, "W-Engine", "W-Engines"))).font(semibold_font(14.0)));
+                    if report.partial { ui.label(helper_text("Some inventory sections were missing. A new login capture can collect the rest.").color(WARNING)); }
+                    if report.cancelled { ui.label(helper_text("Capture stopped. The inventory received so far was saved.").color(WARNING)); }
+                    if report.omitted > 0 { ui.label(helper_text(format!("{} {} skipped. See the warnings in the log.", report.omitted, if report.omitted == 1 { "item was" } else { "items were" })).color(WARNING)); }
+                    ui.horizontal_wrapped(|ui| {
+                        let name = report.out.file_name().unwrap_or_default().to_string_lossy();
+                        ui.label(helper_text(format!("Saved: {name}"))).on_hover_text(report.out.display().to_string());
+                        if ui.button("Open export folder").clicked() {
+                            open_error = crate::platform::open_folder(&report.out).err();
+                        }
+                    });
+                }
+                if let Some(error) = open_error { self.notice = Some(error); }
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(!self.lines.is_empty(), egui::Button::new("Copy output")).clicked() {
+                    if ui.add_enabled(!self.lines.is_empty(), egui::Button::new("Copy log")).clicked() {
                         let mut text = String::with_capacity(self.lines.iter().map(|line| line.text.len() + 1).sum());
                         for line in &self.lines { text.push_str(&line.text); text.push('\n'); }
                         ui.ctx().copy_text(text);
                     }
-                    if ui.add_enabled(!self.lines.is_empty(), egui::Button::new("Clear view")).on_hover_text("Clears this view only. Saved logs and exports are unchanged.").clicked() {
+                    if ui.add_enabled(!self.lines.is_empty(), egui::Button::new("Clear view"))
+                        .on_hover_text("Clears the displayed lines. Your log file and exports are kept.").clicked() {
                         self.lines.clear(); self.line_width = 0.0; self.width_dirty = false; self.trimmed = 0;
                     }
-                    if ui.checkbox(&mut self.follow, "Follow tail").changed() && self.follow { self.jump_tail = true; }
+                    if ui.checkbox(&mut self.follow, "Auto-scroll").changed() && self.follow { self.jump_tail = true; }
                 });
-                if let Some(error) = &self.failure { ui.add(egui::Label::new(body_text(error).color(ERROR)).wrap()); }
-                if let Some(notice) = &self.notice { ui.add(egui::Label::new(body_text(notice).color(WARNING)).wrap()); }
-                if let Some(report) = &self.report {
-                    ui.add_space(3.0);
-                    ui.label(field_label(format!("{} Drive Discs · {} Agents · {} W-Engines", report.discs, report.agents, report.wengines)).font(semibold_font(14.0)));
-                    if report.partial { ui.label(body_text("Partial inventory: not every inventory section was received.").color(WARNING)); }
-                    if report.cancelled { ui.label(body_text("Stopped by request. The inventory received before stopping was saved.").color(WARNING)); }
-                    ui.add(egui::Label::new(helper_text(format!("Saved: {}", report.out.display()))).wrap());
-                    if ui.button("Open export folder").clicked()
-                        && let Err(error) = crate::platform::open_folder(&report.out)
-                    {
-                        self.notice = Some(error);
-                    }
-                }
+                ui.add_space(4.0);
+                ui.separator();
             });
-        egui::Panel::bottom("transcript_footer").resizable(false).frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 0, right: 0, top: 9, bottom: 0 }))
+        egui::Panel::bottom("transcript_footer").resizable(false)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 0, right: 0, top: 8, bottom: 0 }))
             .show(ui, |ui| {
                 let path = self.log_path.clone().unwrap_or_else(|| self.settings.log.resolved(&self.cwd));
-                ui.add(egui::Label::new(helper_text(format!("Log: {}", path.display()))).wrap());
+                ui.horizontal(|ui| {
+                    if ui.button("Log folder").on_hover_text(path.display().to_string()).clicked()
+                        && let Err(error) = crate::platform::open_folder(&path) { self.notice = Some(error); }
+                    ui.add(egui::Label::new(helper_text(path.display().to_string())).truncate()).on_hover_text(path.display().to_string());
+                });
                 if self.trimmed > 0 || self.dropped > 0 {
-                    ui.label(helper_text(format!("{} lines retained · {} older lines trimmed · {} events skipped in view", self.lines.len(), self.trimmed, self.dropped)).color(WARNING));
-                } else { ui.label(helper_text("Real session logs · saved log is not cleared with this view")); }
+                    ui.label(helper_text(format!("{} lines shown · {} older lines hidden · {} events skipped in view. Full output is in the log file.", self.lines.len(), self.trimmed, self.dropped)).color(WARNING));
+                }
             });
         if self.lines.is_empty() {
             ui.add_space(18.0);
@@ -1171,12 +1357,12 @@ impl Desktop {
                     body_text(if self.worker.is_some() {
                         "Waiting for session output…"
                     } else {
-                        "The session transcript appears here."
+                        "Your capture log will appear here."
                     })
                     .color(MUTED),
                 );
                 ui.label(helper_text(
-                    "Progress, warnings and errors are written here and to the diagnostic log.",
+                    "Progress and warnings are also saved automatically to the log file.",
                 ));
             });
         } else {
@@ -1247,15 +1433,21 @@ fn numeric<Num: egui::emath::Numeric>(ui: &mut egui::Ui, label: &str, value: &mu
     });
 }
 
+fn plural<'a>(count: usize, singular: &'a str, multiple: &'a str) -> &'a str {
+    if count == 1 { singular } else { multiple }
+}
+
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "ui-review")]
+        review::capture_when_settled(ui.ctx());
         let compact = ui.available_width() < 900.0;
         egui::Panel::top("product_header")
             .resizable(false)
-            .exact_size(59.0)
+            .exact_size(55.0)
             .frame(egui::Frame::NONE.fill(SETTINGS).inner_margin(egui::Margin {
                 left: 20,
                 right: 20,
@@ -1272,12 +1464,11 @@ impl eframe::App for Desktop {
         let setup_frame = egui::Frame::NONE.fill(SETTINGS).inner_margin(16);
         if compact {
             egui::Panel::top("compact_capture_setup")
-                .resizable(true)
-                .default_size(260.0)
-                .size_range(260.0..=300.0)
+                .resizable(false)
+                .exact_size(if self.settings.record { 190.0 } else { 150.0 })
                 .frame(setup_frame)
                 .show(ui, |ui| {
-                    self.setup(ui);
+                    self.setup(ui, true);
                 });
         } else {
             egui::Panel::left("setup_column")
@@ -1285,13 +1476,13 @@ impl eframe::App for Desktop {
                 .exact_size(310.0)
                 .frame(setup_frame)
                 .show(ui, |ui| {
-                    self.setup(ui);
+                    self.setup(ui, false);
                 });
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(TERMINAL).inner_margin(18))
             .show(ui, |ui| {
-                self.transcript(ui);
+                self.transcript(ui, compact);
             });
     }
 }
@@ -1304,5 +1495,60 @@ impl Drop for Desktop {
             worker.stop.store(true, Ordering::Relaxed);
             let _ = worker.thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn diagnostic_recording_rejects_empty_or_folder_destinations() {
+        let directory = std::env::temp_dir();
+        let mut settings = Settings::new(crate::Args::parse_from(["zzz-fetcher"]));
+        settings.record = true;
+        settings.recording.set(PathBuf::new());
+        assert!(settings.recording_destination(&directory).is_err());
+        settings.recording.set(directory.clone());
+        assert!(settings.recording_destination(&directory).is_err());
+        assert!(settings.run_args(&directory).is_err());
+    }
+
+    #[test]
+    fn repeated_recordings_keep_existing_files_and_avoid_export_paths() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("zzz-ui-recording-{}-{unique}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let base = directory.join("diagnostic.capture.jsonl");
+        let second = directory.join("diagnostic.capture-2.jsonl");
+        let reserved = directory.join("diagnostic.capture-3.jsonl");
+        std::fs::write(&base, b"previous recording").unwrap();
+        std::fs::write(&second, b"another previous recording").unwrap();
+        let mut settings = Settings::new(crate::Args::parse_from(["zzz-fetcher"]));
+        settings.record = true;
+        settings.recording.set(base.clone());
+        settings.out.set(reserved.clone());
+        settings.log.set(directory.join("capture.log"));
+        assert!(settings.problem(&directory).is_none());
+        let next = settings.run_args(&directory).unwrap().record.unwrap();
+        assert_eq!(next, directory.join("diagnostic.capture-4.jsonl"));
+        // The same create_new policy used by the capture still rejects races.
+        std::fs::File::create_new(&next).unwrap();
+        assert!(std::fs::File::create_new(&next).is_err());
+        assert_eq!(
+            settings.run_args(&directory).unwrap().record.unwrap(),
+            directory.join("diagnostic.capture-5.jsonl")
+        );
+        assert_eq!(std::fs::read(&base).unwrap(), b"previous recording");
+        assert!(!reserved.exists());
+        for path in [base, second, next] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(directory).unwrap();
     }
 }
