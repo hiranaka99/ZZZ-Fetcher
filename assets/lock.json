@@ -1,53 +1,53 @@
 {
-  "gameVersion": "3.2",
-  "optimizerVersion": "1.14.0+zo",
-  "protocolRevision": "b07b81a172d00644b7173b106ac967545537b84b",
-  "optimizerRevision": "16292c0e2d72983be0e32a0fe50b931b2004640a",
+  "gameVersion": "3.3",
+  "optimizerVersion": "1.14.2+zo",
+  "protocolRevision": "444d2ccf3bae448d6a205e5d35107e85d462875a",
+  "optimizerRevision": "2ce06b88a442531b49d84cbed15204a4a03d078a",
   "sources": {
     "protocol": {
-      "url": "https://raw.githubusercontent.com/AleXu224/zzz_packet_capture/b07b81a172d00644b7173b106ac967545537b84b/assets/nap.json",
-      "sha256": "2dfb176209ceceab5ab53701f12fa3050ad70140004118b7a80ac32a01df982d"
+      "url": "https://raw.githubusercontent.com/AleXu224/zzz_packet_capture/444d2ccf3bae448d6a205e5d35107e85d462875a/assets/nap.json",
+      "sha256": "8ffa529920fe01265a8538be06b821dc9b62247419c2200c837f24f4441f6df6"
     },
     "datamine": {
-      "url": "https://raw.githubusercontent.com/AleXu224/zzz_packet_capture/b07b81a172d00644b7173b106ac967545537b84b/assets/datamine.json",
-      "sha256": "4ce540ce68b08978bfdd2923dcf40ab76317f452cc94344d24ee6bc77f63040b"
+      "url": "https://raw.githubusercontent.com/AleXu224/zzz_packet_capture/444d2ccf3bae448d6a205e5d35107e85d462875a/assets/datamine.json",
+      "sha256": "c7fac8e4cdf0e59cad967aa0c8a21d5db54e746902e484df632e65800f127f04"
     },
     "characterIds": {
-      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/16292c0e2d72983be0e32a0fe50b931b2004640a/libs/zzz/dm/src/dm/character/characterIdMap.json",
+      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/2ce06b88a442531b49d84cbed15204a4a03d078a/libs/zzz/dm/src/dm/character/characterIdMap.json",
       "sha256": "0cc741da3c1ce360e273cfa502df8d802c3e6543626a53ac3f53e2add8f4e306"
     },
     "discIds": {
-      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/16292c0e2d72983be0e32a0fe50b931b2004640a/libs/zzz/dm/src/dm/disc/discIdMap.json",
+      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/2ce06b88a442531b49d84cbed15204a4a03d078a/libs/zzz/dm/src/dm/disc/discIdMap.json",
       "sha256": "752a77be4323053dc579f3461f8e8ccdecae7cb890d4aa222b6374d4697b2604"
     },
     "wengineIds": {
-      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/16292c0e2d72983be0e32a0fe50b931b2004640a/libs/zzz/dm/src/dm/wengine/wengineIdMap.json",
+      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/2ce06b88a442531b49d84cbed15204a4a03d078a/libs/zzz/dm/src/dm/wengine/wengineIdMap.json",
       "sha256": "0ecf698e6665acea429647a6a3f1720470ac0bbb387fb4d9dd9c1969e434be5f"
     },
     "optimizerBundle": {
-      "url": "https://frzyc.github.io/zenless-optimizer/assets/index-CR_mKOHl.js",
-      "sha256": "2c3612675cec0c650c1fa77d7e8b2726a54ef5df0da81ee006b3a1b13981e217"
+      "url": "https://frzyc.github.io/zenless-optimizer/assets/index-PNKCtfVP.js",
+      "sha256": "8c90f551183c8008db6698d3f67788db54898d29ab66d33564cc6cda9ff87f45"
     },
     "discRules": {
-      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/16292c0e2d72983be0e32a0fe50b931b2004640a/libs/zzz/consts/src/disc.ts",
+      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/2ce06b88a442531b49d84cbed15204a4a03d078a/libs/zzz/consts/src/disc.ts",
       "sha256": "9a54442878ea4ea376ae5e3ddeab6959b425ca142b577f8361739b6f0412d05b"
     },
     "characterRules": {
-      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/16292c0e2d72983be0e32a0fe50b931b2004640a/libs/zzz/consts/src/character.ts",
-      "sha256": "23906a9a2e6929202ebf09a5e46d1870b9e37d251f561c8470263ac13bd71c41"
+      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/2ce06b88a442531b49d84cbed15204a4a03d078a/libs/zzz/consts/src/character.ts",
+      "sha256": "1524d1c5988fc5db88e286d42c31267f5a5bdef58279600478417add5dc75b49"
     },
     "commonRules": {
-      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/16292c0e2d72983be0e32a0fe50b931b2004640a/libs/zzz/consts/src/common.ts",
-      "sha256": "b7a365efde80b279b2b0814d28a32aa18f4c5d6177d6eef1c2149eb25a38016a"
+      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/2ce06b88a442531b49d84cbed15204a4a03d078a/libs/zzz/consts/src/common.ts",
+      "sha256": "254105a3fd57879bfcb62b53c9320afc9338c28c99ee13c300f298e161de4922"
     },
     "wengineRules": {
-      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/16292c0e2d72983be0e32a0fe50b931b2004640a/libs/zzz/schema/src/wengine.ts",
+      "url": "https://raw.githubusercontent.com/frzyc/genshin-optimizer/2ce06b88a442531b49d84cbed15204a4a03d078a/libs/zzz/schema/src/wengine.ts",
       "sha256": "b0df13bae4fc8bd0460c0ee90a7008064d35d26ff94042eced565cbce42c965f"
     }
   },
   "files": {
-    "datamine.json": "4ce540ce68b08978bfdd2923dcf40ab76317f452cc94344d24ee6bc77f63040b",
-    "nap.json": "2dfb176209ceceab5ab53701f12fa3050ad70140004118b7a80ac32a01df982d",
+    "datamine.json": "c7fac8e4cdf0e59cad967aa0c8a21d5db54e746902e484df632e65800f127f04",
+    "nap.json": "8ffa529920fe01265a8538be06b821dc9b62247419c2200c837f24f4441f6df6",
     "discIdMap.json": "752a77be4323053dc579f3461f8e8ccdecae7cb890d4aa222b6374d4697b2604",
     "wengineIdMap.json": "0ecf698e6665acea429647a6a3f1720470ac0bbb387fb4d9dd9c1969e434be5f",
     "characterMap.json": "526dd62792c7f6f0008e538a0e6362fb02b90ee9ec2e303ad477c89d7f034f4e",

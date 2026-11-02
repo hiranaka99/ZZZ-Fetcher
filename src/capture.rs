@@ -2,7 +2,7 @@
 mod runner;
 use crate::frame;
 pub use runner::{CaptureEnd, LiveLimits, RunOptions, run};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -41,11 +41,13 @@ pub trait DatagramSource {
 
 pub struct LiveSource {
     capture: pktmon::Capture,
+    reported_loss: pktmon::CaptureLoss,
+    loss_warning_at: Option<Instant>,
 }
 impl LiveSource {
     pub fn open() -> Result<Self, CaptureError> {
         use pktmon::filter::{PktMonFilter, TransportProtocol};
-        let mut capture = pktmon::Capture::new().map_err(|e| {
+        let mut capture = pktmon::Capture::new_network_interfaces().map_err(|e| {
             CaptureError::Backend(format!("PktMon init failed; run as administrator: {e}"))
         })?;
         capture
@@ -63,11 +65,37 @@ impl LiveSource {
             "capturing UDP port {} -- log into the game and open your inventory",
             frame::GAME_PORT
         );
-        Ok(Self { capture })
+        tracing::info!(
+            "PktMon sources: {}",
+            if capture.network_interfaces_only() {
+                "network interfaces only"
+            } else {
+                "all components (compatibility fallback)"
+            }
+        );
+        Ok(Self {
+            capture,
+            reported_loss: pktmon::CaptureLoss::default(),
+            loss_warning_at: None,
+        })
     }
 }
 impl DatagramSource for LiveSource {
     fn poll(&mut self) -> Result<Poll, CaptureError> {
+        if let Some(loss) = self.capture.loss()
+            && loss != self.reported_loss
+            && self
+                .loss_warning_at
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+        {
+            tracing::warn!(
+                "PktMon capture buffer loss: {} missed reads / {} missed writes; a fresh login may be needed",
+                loss.missed_reads,
+                loss.missed_writes
+            );
+            self.reported_loss = loss;
+            self.loss_warning_at = Some(Instant::now());
+        }
         match self.capture.next_packet_timeout(Duration::from_millis(250)) {
             Ok(packet) => Ok(match frame::from_pktmon(&packet.payload) {
                 Some(datagram) => Poll::Datagram(TimedDatagram {
@@ -82,9 +110,20 @@ impl DatagramSource for LiveSource {
         }
     }
     fn finish(&mut self) -> Result<(), CaptureError> {
-        self.capture
+        let stopped = self
+            .capture
             .stop()
-            .map_err(|e| CaptureError::Backend(e.to_string()))
+            .map_err(|e| CaptureError::Backend(e.to_string()));
+        if let Some(loss) = self.capture.loss() {
+            tracing::info!(
+                "PktMon buffer loss total: {} missed reads / {} missed writes",
+                loss.missed_reads,
+                loss.missed_writes
+            );
+        } else {
+            tracing::info!("PktMon buffer loss counters unavailable on the legacy backend");
+        }
+        stopped
     }
 }
 

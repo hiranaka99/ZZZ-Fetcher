@@ -76,6 +76,7 @@ pub fn run(
         }
         if elapsed.saturating_sub(progress_at) >= Duration::from_secs(5) {
             tracing::info!("capture: {}", pipeline.progress());
+            tracing::info!("KCP: {}", pipeline.reassembly_summary());
             tracing::info!(
                 "received command IDs (id:count): {}",
                 pipeline.command_summary()

@@ -27,6 +27,8 @@ pub const DEFAULT_BRUTE_WINDOW: i64 = 10;
 pub struct Stats {
     pub datagrams: u64,
     pub kcp_messages: u64,
+    pub incoming_messages: u64,
+    pub outgoing_messages: u64,
     pub decoded_messages: u64,
     pub failed_decodes: u64,
     pub framed_messages: u64,
@@ -72,7 +74,16 @@ impl Pipeline {
         self.stats.datagrams += 1;
         for message in self.kcp.receive(payload, direction) {
             self.stats.kcp_messages += 1;
-            self.process_message(message.connection, &message.payload, direction, anchor_unix);
+            match message.direction {
+                Direction::Incoming => self.stats.incoming_messages += 1,
+                Direction::Outgoing => self.stats.outgoing_messages += 1,
+            }
+            self.process_message(
+                message.connection,
+                &message.payload,
+                message.direction,
+                anchor_unix,
+            );
         }
     }
 
@@ -209,6 +220,8 @@ impl Pipeline {
             "login not decoded; waiting for handshake or checking protocol compatibility"
         } else if !self.session.ready() {
             "login received; recovering session key"
+        } else if self.kcp.diagnostics().buffered_incoming > 0 {
+            "session ready; waiting for missing incoming KCP fragments"
         } else {
             "session ready; collecting inventory"
         };
@@ -221,6 +234,19 @@ impl Pipeline {
             discs,
             agents,
             wengines
+        )
+    }
+
+    pub fn reassembly_summary(&self) -> String {
+        let diagnostics = self.kcp.diagnostics();
+        format!(
+            "{} incoming / {} outgoing messages; {} incoming / {} outgoing fragments buffered; {} capture gaps recovered / {} incomplete fragments discarded",
+            self.stats.incoming_messages,
+            self.stats.outgoing_messages,
+            diagnostics.buffered_incoming,
+            diagnostics.buffered_outgoing,
+            diagnostics.recovered_gaps,
+            diagnostics.discarded_fragments,
         )
     }
 }
@@ -375,6 +401,39 @@ mod tests {
         let (export, report) =
             crate::export::build_zood(pipeline.inventory(), &IdMaps::load(), "fixture");
         assert!(report.messages.is_empty(), "{:?}", report.messages);
+        assert_eq!(serde_json::to_value(export).unwrap(), fixture["expected"]);
+    }
+
+    #[test]
+    fn lost_non_inventory_segment_does_not_block_the_full_export() {
+        let (anchor, mut datagrams) = fixture_datagrams();
+        let mut pipeline = Pipeline::new(None, DEFAULT_BRUTE_WINDOW);
+        pipeline.feed_datagram(datagrams[0].direction, &datagrams[0].payload, anchor);
+        // Simulate one missed server segment immediately after the login.
+        for datagram in &mut datagrams[1..] {
+            let sn = u32::from_le_bytes(datagram.payload[16..20].try_into().unwrap());
+            datagram.payload[16..20].copy_from_slice(&(sn + 1).to_le_bytes());
+            pipeline.feed_datagram(datagram.direction, &datagram.payload, anchor);
+        }
+        assert_eq!(pipeline.counts(), (0, 0, 0));
+        assert!(!pipeline.complete());
+
+        let mut ack = datagrams[0].payload[..crate::kcp::HEADER_SIZE].to_vec();
+        ack[8] = 82;
+        ack[20..24].copy_from_slice(&13u32.to_le_bytes());
+        ack[24..28].copy_from_slice(&0u32.to_le_bytes());
+        pipeline.feed_datagram(Direction::Outgoing, &ack, anchor);
+        assert!(pipeline.session().ready());
+        assert!(pipeline.complete());
+        assert_eq!(pipeline.counts(), (1, 1, 1));
+        assert_eq!(pipeline.stats.incoming_messages, 4);
+        assert_eq!(pipeline.stats.outgoing_messages, 0);
+        assert_eq!(pipeline.stats.failed_decodes, 0);
+        let (export, report) =
+            crate::export::build_zood(pipeline.inventory(), &IdMaps::load(), "fixture");
+        assert!(report.messages.is_empty());
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/inventory.json")).unwrap();
         assert_eq!(serde_json::to_value(export).unwrap(), fixture["expected"]);
     }
 

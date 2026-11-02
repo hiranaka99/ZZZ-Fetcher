@@ -57,6 +57,7 @@ fn run_inner(args: Args, stop: Arc<AtomicBool>) -> Result<RunReport, Box<dyn std
 
     let (discs, agents, wengines) = pipeline.counts();
     tracing::info!("capture: {}", pipeline.progress());
+    tracing::info!("KCP: {}", pipeline.reassembly_summary());
     tracing::info!(
         "received command IDs (id:count): {}",
         pipeline.command_summary()
