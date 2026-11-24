@@ -197,12 +197,15 @@ pub fn level_and_promotion(level: u32, promotion: u32) -> Result<(u8, u8), Strin
     Ok((level, promotion))
 }
 
-pub fn disc_stats(
-    disc: &DiscInfo,
-    rarity: Rarity,
-    slot: Slot,
-) -> Result<(Stat, Vec<super::Substat>), String> {
-    bounded("disc level", disc.level, 0, rarity.max_level())?;
+/// A disc's level and stats, proven consistent with its rarity and slot.
+pub struct DiscStats {
+    pub level: u8,
+    pub main: Stat,
+    pub substats: Vec<super::Substat>,
+}
+
+pub fn disc_stats(disc: &DiscInfo, rarity: Rarity, slot: Slot) -> Result<DiscStats, String> {
+    let level = bounded("disc level", disc.level, 0, rarity.max_level())?;
     let main = Stat::from_game(disc.main_stat.key)?;
     if !slot.allows(main) {
         return Err("main stat is invalid for this slot".into());
@@ -224,7 +227,7 @@ pub fn disc_stats(
         rolls += u32::from(upgrades);
         subs.push(super::Substat { key, upgrades });
     }
-    let low = rarity.initial_rolls() + disc.level / 3;
+    let low = rarity.initial_rolls() + u32::from(level) / 3;
     if !(low..=low + 1).contains(&rolls) || subs.len() > 4 || subs.len() < (low.min(4) as usize) {
         return Err(format!(
             "substats do not match disc level/rarity: {rolls} rolls, expected {low}..={}",
@@ -234,7 +237,11 @@ pub fn disc_stats(
     if subs.len() < 4 && subs.iter().any(|s| s.upgrades > 1) {
         return Err("substat upgraded before all four were unlocked".into());
     }
-    Ok((main, subs))
+    Ok(DiscStats {
+        level,
+        main,
+        substats: subs,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -345,11 +352,7 @@ mod tests {
                 sub_stats: [20103, 12102, 13103, 13102]
                     .into_iter()
                     .zip(counts)
-                    .map(|(key, add_value)| DiscStat {
-                        key,
-                        add_value,
-                        ..Default::default()
-                    })
+                    .map(|(key, add_value)| DiscStat { key, add_value })
                     .collect(),
                 ..Default::default()
             };
