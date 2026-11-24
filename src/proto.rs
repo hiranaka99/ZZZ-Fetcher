@@ -8,6 +8,7 @@
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::LazyLock;
 
 // ---------------------------------------------------------------------------
 // Wire format
@@ -308,9 +309,6 @@ pub struct ProtoField {
     pub is_native_type: bool,
     #[serde(default)]
     pub is_enum: bool,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub repeated: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -322,6 +320,22 @@ pub struct ProtoEntry {
     pub fields: Vec<ProtoField>,
 }
 
+impl ProtoEntry {
+    /// The field carrying a response's status code: its only `int32`.
+    ///
+    /// The upstream datamine does not name this field, so the rule lives here
+    /// and `scripts/update_assets.py` rejects any asset refresh in which an
+    /// inventory response stops having exactly one `int32`.
+    #[must_use]
+    pub fn status_field(&self) -> Option<u32> {
+        let mut candidates = self.fields.iter().filter(|f| f.ty == "int32");
+        match (candidates.next(), candidates.next()) {
+            (Some(status), None) => Some(status.number),
+            _ => None,
+        }
+    }
+}
+
 /// The full protocol table loaded from `assets/nap.json`.
 #[derive(Debug)]
 pub struct Protocol {
@@ -331,22 +345,27 @@ pub struct Protocol {
 }
 
 impl Protocol {
-    pub fn load() -> Self {
-        let raw = include_str!("../assets/nap.json");
-        let entries: Vec<ProtoEntry> = serde_json::from_str(raw).expect("invalid nap.json");
-        let mut by_cmd = BTreeMap::new();
-        let mut by_name = HashMap::new();
-        for (i, e) in entries.iter().enumerate() {
-            if let Some(cmd) = e.cmd_id {
-                by_cmd.insert(cmd, i);
+    /// The embedded protocol table, parsed once (`nap.json` is about 2 MB).
+    #[must_use]
+    pub fn get() -> &'static Self {
+        static PROTOCOL: LazyLock<Protocol> = LazyLock::new(|| {
+            let entries: Vec<ProtoEntry> =
+                serde_json::from_str(include_str!("../assets/nap.json")).expect("invalid nap.json");
+            let mut by_cmd = BTreeMap::new();
+            let mut by_name = HashMap::new();
+            for (i, e) in entries.iter().enumerate() {
+                if let Some(cmd) = e.cmd_id {
+                    by_cmd.insert(cmd, i);
+                }
+                by_name.insert(e.name.clone(), i);
             }
-            by_name.insert(e.name.clone(), i);
-        }
-        Self {
-            entries,
-            by_cmd,
-            by_name,
-        }
+            Protocol {
+                entries,
+                by_cmd,
+                by_name,
+            }
+        });
+        &PROTOCOL
     }
 
     #[must_use]
@@ -544,9 +563,9 @@ mod tests {
 
     #[test]
     fn xor_transform_scalars_and_nested() {
-        let proto = Protocol::load();
+        let proto = Protocol::get();
 
-        let dm = crate::assets::Datamine::load();
+        let dm = crate::assets::Datamine::get();
         let cmd_entry = proto.entry_by_cmd(dm.cmd_get_avatar_data_sc_rsp).unwrap();
         let agent_type = &cmd_entry
             .fields
@@ -579,7 +598,7 @@ mod tests {
         body.extend_from_slice(&agent_bytes);
 
         let mut fields = parse_strict(&body).unwrap();
-        apply_xor(&mut fields, &proto, cmd_entry).unwrap();
+        apply_xor(&mut fields, proto, cmd_entry).unwrap();
 
         let FieldValue::Message(agent_fields) = &fields
             .iter()
@@ -595,8 +614,8 @@ mod tests {
 
     #[test]
     fn protocol_loads() {
-        let proto = Protocol::load();
-        let dm = crate::assets::Datamine::load();
+        let proto = Protocol::get();
+        let dm = crate::assets::Datamine::get();
         for cmd in [
             dm.cmd_get_equip_data_sc_rsp,
             dm.cmd_get_weapon_data_sc_rsp,
@@ -615,18 +634,18 @@ mod tests {
 
     #[test]
     fn malformed_nested_message_is_an_error() {
-        let proto = Protocol::load();
-        let dm = crate::assets::Datamine::load();
+        let proto = Protocol::get();
+        let dm = crate::assets::Datamine::get();
         let entry = proto.entry_by_cmd(dm.cmd_get_avatar_data_sc_rsp).unwrap();
         let mut fields = vec![UfsField {
             number: dm.agent_data.agents,
             value: FieldValue::Bytes(vec![0xff]),
         }];
-        assert!(apply_xor(&mut fields, &proto, entry).is_err());
+        assert!(apply_xor(&mut fields, proto, entry).is_err());
         let mut fields = vec![UfsField {
             number: dm.agent_data.agents,
             value: FieldValue::Varint(1),
         }];
-        assert!(apply_xor(&mut fields, &proto, entry).is_err());
+        assert!(apply_xor(&mut fields, proto, entry).is_err());
     }
 }
