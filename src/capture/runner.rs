@@ -53,18 +53,9 @@ impl StopPolicy {
     }
 }
 
-#[cfg(test)]
+/// Feed `source` into `pipeline` until a limit, cancellation or failure ends
+/// the capture. `progress` receives a snapshot about four times a second.
 pub fn run(
-    pipeline: &mut Pipeline,
-    source: &mut dyn DatagramSource,
-    options: RunOptions,
-    recording: Option<&mut dyn Write>,
-    cancelled: impl Fn() -> bool,
-) -> CaptureEnd {
-    run_observed(pipeline, source, options, recording, cancelled, |_| {})
-}
-
-pub fn run_observed(
     pipeline: &mut Pipeline,
     source: &mut dyn DatagramSource,
     options: RunOptions,
@@ -93,12 +84,7 @@ pub fn run_observed(
             break reason;
         }
         if elapsed.saturating_sub(progress_at) >= Duration::from_secs(5) {
-            tracing::info!("capture: {}", pipeline.progress());
-            tracing::info!("KCP: {}", pipeline.reassembly_summary());
-            tracing::info!(
-                "received command IDs (id:count): {}",
-                pipeline.command_summary()
-            );
+            pipeline.log_diagnostics();
             progress_at = elapsed;
         }
         match source.poll() {
@@ -177,30 +163,23 @@ mod tests {
                 Ok(self.packets.next().map_or(Poll::End, Poll::Datagram))
             }
         }
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/inventory.json")).unwrap();
-        let mut packets = Vec::new();
-        for hex in fixture["packets"].as_array().unwrap() {
-            let hex = hex.as_str().unwrap();
-            let bytes = (0..hex.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-                .collect::<Vec<_>>();
-            let datagram = crate::frame::to_datagram(&bytes).unwrap();
-            let record = TimedDatagram {
+        let fixture = crate::testutil::fixture();
+        let packets: Vec<_> = fixture
+            .datagrams
+            .into_iter()
+            .map(|datagram| TimedDatagram {
                 direction: datagram.direction,
-                timestamp: fixture["anchor"].as_i64().unwrap(),
+                timestamp: fixture.anchor,
                 payload: datagram.payload,
-            };
-            packets.push(record);
-        }
+            })
+            .collect();
         let mut source = FixtureSource {
             packets: packets.into_iter(),
         };
         let mut pipeline = Pipeline::new(None, 10);
         let mut snapshots = Vec::new();
         assert!(matches!(
-            run_observed(
+            run(
                 &mut pipeline,
                 &mut source,
                 RunOptions::default(),
@@ -220,15 +199,19 @@ mod tests {
             final_snapshot.stage,
             crate::pipeline::CaptureStage::Complete
         );
-        assert_eq!(final_snapshot.counts, [1; 3]);
-        assert_eq!(final_snapshot.received, [true; 3]);
+        assert!(
+            final_snapshot
+                .sections
+                .iter()
+                .all(|(_, count)| *count == Some(1))
+        );
         let (export, report) = crate::export::build_zood(
             pipeline.inventory(),
-            &crate::assets::IdMaps::load(),
+            crate::assets::IdMaps::get(),
             "fixture",
         );
         assert!(report.messages.is_empty());
-        assert_eq!(serde_json::to_value(export).unwrap(), fixture["expected"]);
+        assert_eq!(serde_json::to_value(export).unwrap(), fixture.expected);
     }
 
     struct BrokenSource {
@@ -253,7 +236,8 @@ mod tests {
                 &mut source,
                 RunOptions::default(),
                 None,
-                || false
+                || false,
+                |_| {},
             ),
             CaptureEnd::Failed(_)
         ));
@@ -265,7 +249,8 @@ mod tests {
                 &mut source,
                 RunOptions::default(),
                 None,
-                || true
+                || true,
+                |_| {},
             ),
             CaptureEnd::Cancelled
         ));
@@ -327,6 +312,7 @@ mod tests {
             RunOptions::default(),
             Some(&mut writer),
             || false,
+            |_| {},
         );
         assert!(
             matches!(end, CaptureEnd::Failed(error) if error.to_string().contains("write recording"))

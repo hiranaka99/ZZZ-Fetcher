@@ -6,6 +6,7 @@
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 /// Game version targeted by the protocol assets embedded in this executable.
 #[cfg(windows)]
@@ -15,7 +16,7 @@ pub fn game_version() -> &'static str {
         #[serde(rename = "gameVersion")]
         game_version: &'a str,
     }
-    static VERSION: std::sync::LazyLock<&str> = std::sync::LazyLock::new(|| {
+    static VERSION: LazyLock<&str> = LazyLock::new(|| {
         serde_json::from_str::<VersionMetadata<'_>>(include_str!("../assets/lock.json"))
             .expect("invalid game version in assets/lock.json")
             .game_version
@@ -86,7 +87,6 @@ pub struct AgentSkill {
 #[derive(Debug, Deserialize)]
 pub struct AgentEquip {
     pub uid: u32,
-    pub slot: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,7 +108,6 @@ pub struct DiscInfo {
 #[derive(Debug, Deserialize)]
 pub struct DiscStat {
     pub key: u32,
-    pub base_value: u32,
     pub add_value: u32,
 }
 
@@ -127,10 +126,14 @@ pub struct WeaponInfo {
 }
 
 impl Datamine {
+    /// The embedded datamine, parsed once.
     #[must_use]
-    pub fn load() -> Self {
-        let raw = include_str!("../assets/datamine.json");
-        serde_json::from_str(raw).expect("invalid datamine.json")
+    pub fn get() -> &'static Self {
+        static DATAMINE: LazyLock<Datamine> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../assets/datamine.json"))
+                .expect("invalid datamine.json")
+        });
+        &DATAMINE
     }
 }
 
@@ -163,15 +166,17 @@ pub enum Specialty {
 }
 
 impl IdMaps {
-    pub fn load() -> Self {
-        Self {
+    /// The embedded ID maps, parsed once.
+    pub fn get() -> &'static Self {
+        static MAPS: LazyLock<IdMaps> = LazyLock::new(|| IdMaps {
             characters: serde_json::from_str(include_str!("../assets/characterMap.json"))
                 .expect("invalid character metadata"),
             disc_sets: serde_json::from_str(include_str!("../assets/discIdMap.json"))
                 .expect("invalid disc IDs"),
             wengines: serde_json::from_str(include_str!("../assets/wengineIdMap.json"))
                 .expect("invalid W-Engine IDs"),
-        }
+        });
+        &MAPS
     }
 }
 
@@ -181,8 +186,8 @@ mod tests {
 
     #[test]
     fn loads_embedded_datamine() {
-        let d = Datamine::load();
-        let proto = crate::proto::Protocol::load();
+        let d = Datamine::get();
+        let proto = crate::proto::Protocol::get();
         for cmd in [
             d.cmd_player_get_token_sc_rsp,
             d.cmd_get_equip_data_sc_rsp,

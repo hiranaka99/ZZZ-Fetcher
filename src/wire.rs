@@ -130,25 +130,20 @@ mod tests {
 
     #[test]
     fn decodes_known_command() {
-        let proto = Protocol::load();
+        let proto = Protocol::get();
         let pad = mt64::generate_pad(0xDEAD_BEEF_CAFE_F00Du64, true);
 
-        let dm = crate::assets::Datamine::load();
+        let dm = crate::assets::Datamine::get();
         let entry = proto.entry_by_cmd(dm.cmd_get_avatar_data_sc_rsp).unwrap();
-        let field = entry
-            .fields
-            .iter()
-            .find(|f| f.is_native_type && !f.repeated)
-            .unwrap();
+        let status = entry.status_field().unwrap();
+        let field = entry.fields.iter().find(|f| f.number == status).unwrap();
         let mut body = Vec::new();
         write_tag(&mut body, field.number, 0);
         write_varint(&mut body, 42 ^ u64::from(field.xor_value.unwrap()));
 
         let payload = frame(dm.cmd_get_avatar_data_sc_rsp, 0, &body, &pad);
         let raw = split_frame(&payload).unwrap();
-        let msg = decode_frame(&raw, &pad, &proto)
-            .unwrap()
-            .expect("known cmd");
+        let msg = decode_frame(&raw, &pad, proto).unwrap().expect("known cmd");
         assert_eq!(msg.cmd, dm.cmd_get_avatar_data_sc_rsp);
         assert_eq!(
             crate::proto::get_varint(&msg.fields, field.number),
@@ -158,7 +153,7 @@ mod tests {
 
     #[test]
     fn unknown_command_still_validates() {
-        let proto = Protocol::load();
+        let proto = Protocol::get();
         let pad = mt64::generate_pad(1, true);
 
         // Pick an absent command; IDs can become assigned in later game versions.
@@ -170,21 +165,21 @@ mod tests {
         write_varint(&mut body, 7);
         let payload = frame(unknown_cmd, 0, &body, &pad);
         let raw = split_frame(&payload).unwrap();
-        assert!(decode_frame(&raw, &pad, &proto).unwrap().is_none());
+        assert!(decode_frame(&raw, &pad, proto).unwrap().is_none());
 
         // Garbage body fails strict parse.
         let garbage = [0xFFu8; 16];
         let payload = frame(unknown_cmd, 0, &garbage, &pad);
         let raw = split_frame(&payload).unwrap();
         assert!(matches!(
-            decode_frame(&raw, &pad, &proto),
+            decode_frame(&raw, &pad, proto),
             Err(MessageError::BadProto)
         ));
     }
 
     #[test]
     fn wrong_pad_fails_parse() {
-        let proto = Protocol::load();
+        let proto = Protocol::get();
         let pad_a = mt64::generate_pad(1, true);
         let pad_b = mt64::generate_pad(2, true);
 
@@ -196,7 +191,7 @@ mod tests {
 
         // Decoding with the wrong pad almost certainly breaks the varint
         // stream; assert we do not silently accept it.
-        match decode_frame(&raw, &pad_b, &proto) {
+        match decode_frame(&raw, &pad_b, proto) {
             Ok(Some(m)) => {
                 // If it happened to parse, the field must be garbage.
                 assert_ne!(crate::proto::get_varint(&m.fields, 13), Some(5));

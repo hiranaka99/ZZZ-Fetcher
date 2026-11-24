@@ -16,6 +16,9 @@ use std::collections::VecDeque;
 
 pub const HEADER_SIZE: usize = 28;
 const CMD_PUSH: u8 = 81;
+/// Last KCP command. Push (81), ack (82), window probe (83) and window size
+/// (84) all carry the sender's cumulative acknowledgement.
+const CMD_WINS: u8 = 84;
 const MAX_RCV_BUF: usize = 1024;
 
 #[derive(Debug, Clone)]
@@ -92,7 +95,7 @@ impl KcpStreams {
                 break; // incomplete segment at the tail of this datagram
             }
 
-            if (CMD_PUSH..=84).contains(&cmd) {
+            if (CMD_PUSH..=CMD_WINS).contains(&cmd) {
                 let conv = u32::from_le_bytes(h[0..4].try_into().unwrap());
                 let token = u32::from_le_bytes(h[4..8].try_into().unwrap());
                 // UNA is the sender's next expected sequence in the opposite
@@ -282,11 +285,9 @@ fn drain_messages(stream: &mut Stream) -> Vec<Vec<u8>> {
         }
 
         let mut payload = Vec::new();
-        for i in 0..expected_count {
-            payload.extend_from_slice(&stream.rcv_queue[i].data);
-        }
-        for _ in 0..expected_count {
-            stream.last_delivered = stream.rcv_queue.pop_front().map(|seg| seg.sn);
+        for segment in stream.rcv_queue.drain(..expected_count) {
+            payload.extend_from_slice(&segment.data);
+            stream.last_delivered = Some(segment.sn);
         }
         messages.push(payload);
     }
