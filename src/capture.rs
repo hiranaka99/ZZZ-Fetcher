@@ -1,8 +1,7 @@
 //! Live capture yields timestamped datagrams; deterministic fake sources exercise runner policy.
 mod runner;
 use crate::frame;
-pub use runner::run_observed;
-pub use runner::{CaptureEnd, LiveLimits, RunOptions};
+pub use runner::{CaptureEnd, LiveLimits, RunOptions, run};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, thiserror::Error)]

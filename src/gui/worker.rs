@@ -1,0 +1,284 @@
+//! A job on its own thread, observed by the UI without ever blocking a frame.
+use super::log_sink::{FileLog, LogEvent, UiLog};
+use crate::pipeline::CaptureSnapshot;
+use crate::session::{self, Options, RunError, RunReport};
+use eframe::egui;
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const LOG_CHANNEL_SIZE: usize = 512;
+/// Longest a single frame spends moving log events into the transcript.
+const DRAIN_BUDGET: Duration = Duration::from_millis(8);
+
+/// How a job ended. `result` carries the message for the status line.
+pub struct Completion {
+    pub result: Result<RunReport, String>,
+    pub log_error: Option<String>,
+}
+
+/// A job's side of the connection to the UI.
+pub struct Job {
+    pub stop: Arc<AtomicBool>,
+    pub log: UiLog,
+    pub progress: Arc<Mutex<CaptureSnapshot>>,
+}
+
+pub struct Worker {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Completion>,
+    logs: mpsc::Receiver<LogEvent>,
+    dropped: Arc<AtomicUsize>,
+    progress: Arc<Mutex<CaptureSnapshot>>,
+    started: Instant,
+    ctx: egui::Context,
+}
+
+impl Worker {
+    pub fn spawn(
+        ctx: &egui::Context,
+        job: impl FnOnce(Job) -> Completion + Send + 'static,
+    ) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let progress = Arc::new(Mutex::new(CaptureSnapshot::default()));
+        let (sender, logs) = mpsc::sync_channel(LOG_CHANNEL_SIZE);
+        let connection = Job {
+            stop: stop.clone(),
+            log: UiLog {
+                sender,
+                dropped: dropped.clone(),
+                ctx: ctx.clone(),
+            },
+            progress: progress.clone(),
+        };
+        let repaint = ctx.clone();
+        let thread = thread::Builder::new()
+            .name("zzz-fetcher-session".into())
+            .spawn(move || {
+                let completion = job(connection);
+                repaint.request_repaint();
+                completion
+            })?;
+        Ok(Self {
+            stop,
+            thread,
+            logs,
+            dropped,
+            progress,
+            started: Instant::now(),
+            ctx: ctx.clone(),
+        })
+    }
+
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+    pub fn progress(&self) -> CaptureSnapshot {
+        *self.progress.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Deliver a bounded batch of log events, so a busy job cannot stall a
+    /// frame. Returns `true` once the job has ended and its last event has
+    /// been delivered: the worker can then be joined without waiting.
+    pub fn drain(&mut self, mut deliver: impl FnMut(LogEvent)) -> bool {
+        // Read this first. A job sends every event before it ends, so a queue
+        // found empty after this point has nothing more to come.
+        let ended = self.thread.is_finished();
+        let started = Instant::now();
+        for _ in 0..LOG_CHANNEL_SIZE {
+            match self.logs.try_recv() {
+                Ok(event) => deliver(event),
+                Err(_) => return ended,
+            }
+            if started.elapsed() >= DRAIN_BUDGET {
+                break;
+            }
+        }
+        self.ctx.request_repaint();
+        false
+    }
+
+    /// Events lost to a full queue since the last call.
+    pub fn take_dropped(&self) -> usize {
+        self.dropped.swap(0, Ordering::Relaxed)
+    }
+
+    /// Wait for the job and take its result. Immediate once `drain` returned `true`.
+    pub fn join(self) -> Completion {
+        self.thread.join().unwrap_or_else(|panic| Completion {
+            result: Err(panic_message(panic)),
+            log_error: None,
+        })
+    }
+}
+
+/// The job behind "Start capture": one session with its own log file and
+/// tracing subscriber.
+pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Completion + Send {
+    move |job| {
+        let Job {
+            stop,
+            log,
+            progress,
+        } = job;
+        let file = match crate::logging::open_log(&options.log) {
+            Ok(file) => FileLog::new(file),
+            Err(e) => {
+                return Completion {
+                    result: Err(format!("Cannot open log {}: {e}", options.log.display())),
+                    log_error: None,
+                };
+            }
+        };
+        let subscriber = crate::logging::subscriber(file.clone(), log);
+        let result = tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(
+                "Session {run_number} started · {} {} · {}",
+                crate::APP_NAME,
+                env!("CARGO_PKG_VERSION"),
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+            );
+            tracing::info!(
+                "Log: {}; export: {}",
+                options.log.display(),
+                options.out.display()
+            );
+            // Caught here, while the subscriber is installed, so that a panic
+            // reaches the log file and not only the window.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                session::run(&options, &stop, |snapshot| {
+                    *progress.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
+                })
+            }));
+            match outcome {
+                Ok(Ok(report)) => {
+                    tracing::info!(
+                        "Session {run_number} finished: {}; complete={}, cancelled={}; saved {}",
+                        report.exported,
+                        report.complete,
+                        report.cancelled(),
+                        report.out.display()
+                    );
+                    Ok(report)
+                }
+                Ok(Err(error)) => {
+                    tracing::error!("Session {run_number} failed: {error}");
+                    Err(summary(&error))
+                }
+                Err(panic) => {
+                    let message = panic_message(panic);
+                    tracing::error!("Session {run_number} failed: {message}");
+                    Err(message)
+                }
+            }
+        });
+        Completion {
+            result,
+            log_error: file.finish(),
+        }
+    }
+}
+
+/// What the status line says about a failed run. The transcript and the log
+/// file carry the full error.
+pub fn summary(error: &RunError) -> String {
+    match error {
+        RunError::NothingCaptured => {
+            "No inventory was received. Start a new capture before logging into the game.".into()
+        }
+        other => other.to_string(),
+    }
+}
+
+fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
+    let text = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("unknown panic payload");
+    format!("Worker panicked: {text}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    fn finished(message: &str) -> Completion {
+        Completion {
+            result: Err(message.into()),
+            log_error: None,
+        }
+    }
+
+    /// Drive the worker the way the UI does, one frame at a time.
+    fn drain_to_end(worker: &mut Worker) -> Vec<String> {
+        let mut seen = Vec::new();
+        while !worker.drain(|event| seen.push(event.text)) {
+            thread::yield_now();
+        }
+        seen
+    }
+
+    #[test]
+    fn every_event_is_delivered_in_order_before_the_result() {
+        let events = LOG_CHANNEL_SIZE / 2;
+        let mut worker = Worker::spawn(&egui::Context::default(), move |job| {
+            for n in 0..events {
+                write!(job.log.make_writer(), "event {n}").unwrap();
+            }
+            finished("done")
+        })
+        .unwrap();
+        let seen = drain_to_end(&mut worker);
+        let expected: Vec<_> = (0..events).map(|n| format!("event {n}")).collect();
+        assert_eq!(seen, expected);
+        assert_eq!(worker.take_dropped(), 0);
+        assert_eq!(worker.join().result.unwrap_err(), "done");
+    }
+
+    #[test]
+    fn a_full_queue_counts_what_the_view_missed() {
+        let mut worker = Worker::spawn(&egui::Context::default(), |job| {
+            for n in 0..LOG_CHANNEL_SIZE + 3 {
+                write!(job.log.make_writer(), "event {n}").unwrap();
+            }
+            // Hold the queue full until the UI has seen it that way.
+            while !job.stop.load(Ordering::Relaxed) {
+                thread::yield_now();
+            }
+            finished("done")
+        })
+        .unwrap();
+        let mut dropped = 0;
+        while dropped < 3 {
+            dropped += worker.take_dropped();
+            thread::yield_now();
+        }
+        assert_eq!(dropped, 3);
+        assert!(!worker.stopping());
+        worker.request_stop();
+        assert_eq!(drain_to_end(&mut worker).len(), LOG_CHANNEL_SIZE);
+    }
+
+    #[test]
+    fn a_panicking_job_ends_with_a_message_instead_of_hanging() {
+        let mut worker =
+            Worker::spawn(&egui::Context::default(), |_| panic!("synthetic failure")).unwrap();
+        assert!(drain_to_end(&mut worker).is_empty());
+        assert_eq!(
+            worker.join().result.unwrap_err(),
+            "Worker panicked: synthetic failure"
+        );
+    }
+}

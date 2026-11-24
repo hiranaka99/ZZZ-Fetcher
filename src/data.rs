@@ -5,8 +5,6 @@ use crate::proto::UfsField;
 #[derive(Debug, Clone, Default)]
 pub struct DiscStat {
     pub key: u32,
-    #[allow(dead_code)]
-    pub base_value: u32,
     /// Roll count including the initial roll (0 for the main stat).
     pub add_value: u32,
 }
@@ -49,8 +47,6 @@ pub struct AgentSkill {
 #[derive(Debug, Clone, Default)]
 pub struct DressedEquip {
     pub uid: u32,
-    #[allow(dead_code)]
-    pub slot: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -129,7 +125,6 @@ impl DiscStat {
         let f = Fields::new(fields, "disc stat");
         Ok(Self {
             key: f.identity(dm.disc_stat.key)?,
-            base_value: f.scalar(dm.disc_stat.base_value)?,
             add_value: f.scalar(dm.disc_stat.add_value)?,
         })
     }
@@ -175,7 +170,6 @@ impl DressedEquip {
         let f = Fields::new(fields, "equipped disc");
         Ok(Self {
             uid: f.identity(dm.agent_equip.uid)?,
-            slot: f.scalar(dm.agent_equip.slot)?,
         })
     }
 }
@@ -265,7 +259,7 @@ mod tests {
 
     #[test]
     fn extracts_discs() {
-        let dm = Datamine::load();
+        let dm = Datamine::get();
 
         // discInfo: uid=100, id=31041 (WoodpeckerElectro S slot 1), level=15,
         // mainStat key=12103 (atk), subStats: crit_ x2, atk_ x1
@@ -274,22 +268,22 @@ mod tests {
         disc.extend(varint_field(dm.disc_info.level, 15));
         disc.extend(bytes_field(
             dm.disc_info.main_stat,
-            &disc_stat_bytes(&dm, 12103, 0),
+            &disc_stat_bytes(dm, 12103, 0),
         ));
         disc.extend(bytes_field(
             dm.disc_info.sub_stats,
-            &disc_stat_bytes(&dm, 20103, 2),
+            &disc_stat_bytes(dm, 20103, 2),
         ));
         disc.extend(bytes_field(
             dm.disc_info.sub_stats,
-            &disc_stat_bytes(&dm, 12102, 1),
+            &disc_stat_bytes(dm, 12102, 1),
         ));
 
         let mut body = Vec::new();
         body.extend(bytes_field(dm.equip_data.discs, &disc));
 
         let fields = decoded(&body);
-        let discs = DiscInfo::from_message(&fields, &dm).unwrap();
+        let discs = DiscInfo::from_message(&fields, dm).unwrap();
         assert_eq!(discs.len(), 1);
         let d = &discs[0];
         assert_eq!(d.uid, 100);
@@ -306,7 +300,7 @@ mod tests {
 
     #[test]
     fn extracts_agents() {
-        let dm = Datamine::load();
+        let dm = Datamine::get();
 
         // agentInfo: id=1021 (Nekomata), level=60, promotion=5, weaponUid=77,
         // mindscape=3, skills[6], dressedEquips[1]
@@ -316,8 +310,7 @@ mod tests {
             s.extend(varint_field(dm.agent_skill.level, lvl as u64));
             skills.push(bytes_field(dm.agent_info.skills, &s));
         }
-        let mut equip = varint_field(dm.agent_equip.uid, 100);
-        equip.extend(varint_field(dm.agent_equip.slot, 1));
+        let equip = varint_field(dm.agent_equip.uid, 100);
 
         let mut agent = varint_field(dm.agent_info.id, 1021);
         agent.extend(varint_field(dm.agent_info.level, 60));
@@ -333,7 +326,7 @@ mod tests {
         body.extend(bytes_field(dm.agent_data.agents, &agent));
 
         let fields = decoded(&body);
-        let agents = AgentInfo::from_message(&fields, &dm).unwrap();
+        let agents = AgentInfo::from_message(&fields, dm).unwrap();
         assert_eq!(agents.len(), 1);
         let a = &agents[0];
         assert_eq!(a.id, 1021);
@@ -349,7 +342,7 @@ mod tests {
 
     #[test]
     fn extracts_wengines() {
-        let dm = Datamine::load();
+        let dm = Datamine::get();
 
         // weaponInfo: id=12001, uid=55, level=60, phase=5, modification=3
         let mut w = varint_field(dm.weapon_info.id, 12001);
@@ -362,7 +355,7 @@ mod tests {
         body.extend(bytes_field(dm.weapon_data.weapons, &w));
 
         let fields = decoded(&body);
-        let weapons = WeaponInfo::from_message(&fields, &dm).unwrap();
+        let weapons = WeaponInfo::from_message(&fields, dm).unwrap();
         assert_eq!(weapons.len(), 1);
         assert_eq!(weapons[0].id, 12001);
         assert_eq!(weapons[0].uid, 55);
@@ -373,32 +366,32 @@ mod tests {
 
     #[test]
     fn empty_message_yields_nothing() {
-        let dm = Datamine::load();
+        let dm = Datamine::get();
         let fields: Vec<UfsField> = vec![];
-        assert!(DiscInfo::from_message(&fields, &dm).unwrap().is_empty());
-        assert!(AgentInfo::from_message(&fields, &dm).unwrap().is_empty());
-        assert!(WeaponInfo::from_message(&fields, &dm).unwrap().is_empty());
+        assert!(DiscInfo::from_message(&fields, dm).unwrap().is_empty());
+        assert!(AgentInfo::from_message(&fields, dm).unwrap().is_empty());
+        assert!(WeaponInfo::from_message(&fields, dm).unwrap().is_empty());
     }
 
     #[test]
     fn rejects_wrong_wire_types_missing_identity_and_overflow() {
-        let dm = Datamine::load();
+        let dm = Datamine::get();
         let response = |fields| {
             vec![UfsField {
                 number: dm.weapon_data.weapons,
                 value: FieldValue::Message(fields),
             }]
         };
-        assert!(WeaponInfo::from_message(&response(vec![]), &dm).is_err());
+        assert!(WeaponInfo::from_message(&response(vec![]), dm).is_err());
         let body = vec![UfsField {
             number: dm.weapon_info.id,
             value: FieldValue::Bytes(vec![]),
         }];
-        assert!(WeaponInfo::from_message(&response(body), &dm).is_err());
+        assert!(WeaponInfo::from_message(&response(body), dm).is_err());
         let body = vec![UfsField {
             number: dm.weapon_info.id,
             value: FieldValue::Varint(u64::from(u32::MAX) + 1),
         }];
-        assert!(WeaponInfo::from_message(&response(body), &dm).is_err());
+        assert!(WeaponInfo::from_message(&response(body), dm).is_err());
     }
 }
