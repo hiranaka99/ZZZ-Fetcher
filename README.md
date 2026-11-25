@@ -9,7 +9,7 @@ importable by [zenless-optimizer](https://frzyc.github.io/zenless-optimizer/)
 Modeled after [reliquary-archiver](https://github.com/IceDynamix/reliquary-archiver)
 (HSR equivalent) and [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture).
 
-## unreleased
+## version 1.4.0
 
 - New departure-board interface. Each capture stage (Login, Session key, Drive
   Discs, Agents, W-Engines, Export) has its own row that goes from Waiting to
