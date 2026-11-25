@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RESOURCES = ROOT / "resources"
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 SOURCE = RESOURCES / "app-icon.svg"
-PROVENANCE = "Original ZZZ-Fetcher Z monogram inside a drive-disc ring, authored as resources/app-icon.svg. No external artwork or font glyphs."
+PROVENANCE = "Original ZZZ-Fetcher geometric Z monogram inside a Service Line Blue drive-disc ring with a live amber node on a matte black plate and graphite rail housing, authored as resources/app-icon.svg. No external artwork or font glyphs."
 
 
 def main():

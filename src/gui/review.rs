@@ -1,11 +1,14 @@
 //! Developer-only renderer previews. No game traffic or account export is used.
+use super::board::Stop;
 use super::theme::TEXT;
 use super::worker::{self, Completion, Worker};
-use super::{Desktop, MIN_WINDOW_SIZE, Run};
+use super::{Arrival, Desktop, MIN_WINDOW_SIZE, Run};
 use crate::capture::CaptureEnd;
-use crate::inventory::PerSection;
+use crate::export::{Breakdown, RarityCounts};
+use crate::inventory::{PerSection, Section};
 use crate::pipeline::{CaptureSnapshot, CaptureStage};
 use crate::session::{RunError, RunReport};
+use chrono::{DateTime, Local, TimeZone as _};
 use eframe::egui;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -39,19 +42,58 @@ pub fn capture_when_settled(ctx: &egui::Context) {
     }
 }
 
+/// A plausible mid-sized account. Every figure here is invented.
+const INVENTORY: PerSection<usize> = PerSection {
+    discs: 912,
+    agents: 34,
+    wengines: 118,
+};
+const BREAKDOWN: Breakdown = Breakdown {
+    discs: RarityCounts {
+        s: 412,
+        a: 380,
+        b: 120,
+    },
+    wengines: Some(RarityCounts {
+        s: 21,
+        a: 64,
+        b: 33,
+    }),
+    agents_at_max_level: 12,
+};
+
+/// Events in the form the window's log really shows them.
 const TRANSCRIPT: [&str; 11] = [
     "Synthetic UI preview — no game capture was started.",
-    "INFO Capture started — log into the game and open your inventory",
-    "INFO PktMon sources: network interfaces only",
-    "INFO Login received; region: Europe",
-    "INFO Session key recovered",
-    "INFO Drive Discs received: 1",
-    "INFO W-Engines received: 1",
-    "INFO Agents received: 1",
-    "INFO All inventory sections received",
-    "INFO PktMon buffer loss total: 0 missed reads / 0 missed writes",
-    "INFO Export saved: example-export.json",
+    "21:01:52  INFO Capture started — log into the game and open your inventory",
+    "21:01:52  INFO PktMon sources: network interfaces only",
+    "21:02:30  INFO Login received; region: Europe",
+    "21:02:31  INFO Session key recovered",
+    "21:03:12  INFO Drive Discs received: 912",
+    "21:04:07  INFO W-Engines received: 118",
+    "21:05:02  INFO Agents received: 34",
+    "21:05:02  INFO All inventory sections received",
+    "21:05:07  INFO PktMon buffer loss total: 0 missed reads / 0 missed writes",
+    "21:05:07  INFO Export saved: example-export.json",
 ];
+
+/// A minute of the invented evening the previews are set in.
+fn evening(minute: u32) -> DateTime<Local> {
+    Local
+        .with_ymd_and_hms(2026, 11, 25, 21, minute, 0)
+        .single()
+        .expect("a valid local time")
+}
+
+/// The minute each stage arrives in the invented run.
+fn arrival_minute(stop: Stop) -> u32 {
+    match stop {
+        Stop::Login | Stop::SessionKey => 2,
+        Stop::Section(Section::Discs) => 3,
+        Stop::Section(Section::Wengines) => 4,
+        Stop::Section(Section::Agents) | Stop::Export => 5,
+    }
+}
 
 /// Put the window into the state named by `ZZZ_FETCHER_REVIEW_STATE`.
 pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
@@ -64,55 +106,127 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
     {
         ctx.set_zoom_factor(zoom);
     }
-    desktop
-        .version_label
-        .push_str(" · UI preview / synthetic data");
+    desktop.version_label.push_str(" · synthetic preview");
+    // Previews never read or write the real first-run marker.
+    desktop.walkthrough_read = true;
+    desktop.walkthrough_open = state == "first-run";
+    desktop.frozen_clock = Some(evening(5));
     let ran = |desktop: &mut Desktop, lines: usize| {
-        desktop.elapsed = Duration::from_secs(42);
+        desktop.run_number = 3;
+        desktop.elapsed = Duration::from_secs(161);
         for line in &TRANSCRIPT[..lines] {
             desktop.log.push((*line).to_owned(), TEXT);
         }
     };
+    // Bring the board to `progress`, with every reached stage already settled.
+    let reached = |desktop: &mut Desktop, progress: CaptureSnapshot| {
+        desktop.progress = progress;
+        for stop in Stop::ALL {
+            if super::view::reached(&progress, stop) {
+                desktop.arrivals[stop.index()] = Some(Arrival {
+                    at: evening(arrival_minute(stop)),
+                    lit: None,
+                });
+            }
+        }
+    };
+    let active = |desktop: &mut Desktop, progress: CaptureSnapshot| {
+        let waiting = Worker::spawn(ctx, move |job| {
+            *job.progress.lock().unwrap() = progress;
+            while !job.stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Completion {
+                result: Err("Synthetic preview stopped.".into()),
+                log_error: None,
+            }
+        });
+        desktop.run = Run::Active(waiting.expect("start preview worker"));
+    };
     match state.as_str() {
-        "success" | "notes" => {
-            ran(&mut desktop, TRANSCRIPT.len());
+        "success" | "notes" | "partial" => {
+            let partial = state == "partial";
+            ran(&mut desktop, if partial { 7 } else { TRANSCRIPT.len() });
+            let mut sections = INVENTORY.map(Some);
+            let mut exported = INVENTORY;
+            if partial {
+                sections.agents = None;
+                exported.agents = 0;
+            }
+            if state == "notes" {
+                exported.discs -= 1;
+            }
+            reached(
+                &mut desktop,
+                CaptureSnapshot {
+                    stage: if partial {
+                        CaptureStage::CollectingInventory
+                    } else {
+                        CaptureStage::Complete
+                    },
+                    sections,
+                },
+            );
+            desktop.arrivals[Stop::Export.index()] = Some(Arrival {
+                at: evening(arrival_minute(Stop::Export)),
+                lit: None,
+            });
             desktop.run = Run::Saved(RunReport {
                 out: desktop.cwd.join("example-export.json"),
-                exported: PerSection {
-                    discs: 1,
-                    agents: 1,
-                    wengines: 1,
+                exported,
+                breakdown: Breakdown {
+                    discs: RarityCounts {
+                        s: BREAKDOWN.discs.s + exported.discs - INVENTORY.discs,
+                        ..BREAKDOWN.discs
+                    },
+                    agents_at_max_level: if partial {
+                        0
+                    } else {
+                        BREAKDOWN.agents_at_max_level
+                    },
+                    ..BREAKDOWN
                 },
                 skipped: usize::from(state == "notes"),
-                complete: true,
-                end: CaptureEnd::Completed,
+                complete: !partial,
+                end: if partial {
+                    CaptureEnd::Cancelled
+                } else {
+                    CaptureEnd::Completed
+                },
             });
         }
         "error" => {
             ran(&mut desktop, 3);
+            desktop.progress.stage = CaptureStage::WaitingForLogin;
             desktop.run = desktop.failed(worker::summary(&RunError::NothingCaptured));
         }
-        "capturing" => {
+        "login" => {
+            ran(&mut desktop, 3);
+            let progress = CaptureSnapshot {
+                stage: CaptureStage::WaitingForLogin,
+                ..CaptureSnapshot::default()
+            };
+            reached(&mut desktop, progress);
+            active(&mut desktop, progress);
+        }
+        "capturing" | "arriving" => {
             ran(&mut desktop, 7);
             let progress = CaptureSnapshot {
                 stage: CaptureStage::CollectingInventory,
                 sections: PerSection {
-                    discs: Some(1),
                     agents: None,
-                    wengines: Some(1),
+                    ..INVENTORY.map(Some)
                 },
             };
-            let waiting = Worker::spawn(ctx, move |job| {
-                *job.progress.lock().unwrap() = progress;
-                while !job.stop.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Completion {
-                    result: Err("Synthetic preview stopped.".into()),
-                    log_error: None,
-                }
-            });
-            desktop.run = Run::Active(waiting.expect("start preview worker"));
+            reached(&mut desktop, progress);
+            if state == "arriving"
+                && let Some(arrival) =
+                    &mut desktop.arrivals[Stop::Section(Section::Wengines).index()]
+            {
+                // The row that has just come in, still settling.
+                arrival.lit = Some(ctx.input(|input| input.time));
+            }
+            active(&mut desktop, progress);
         }
         "settings" => {
             desktop.advanced_open = true;

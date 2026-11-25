@@ -1,5 +1,5 @@
 //! The capture form: what the user typed, and whether a run can start from it.
-use super::theme::{TEXT, field_label, helper_text};
+use super::theme::{TEXT, action, helper_text, label_row};
 use crate::session::Options;
 use eframe::egui;
 use std::io;
@@ -50,38 +50,41 @@ impl PathField {
         absolute_from(cwd, &self.path)
     }
 
-    /// Edit the whole path, with the filename echoed underneath.
-    pub fn edit(&mut self, ui: &mut egui::Ui, label: &str, kind: Picker) {
+    /// Edit the filename, with its folder shown underneath. The folder is
+    /// changed through Browse.
+    pub fn edit_filename(&mut self, ui: &mut egui::Ui, label: &str, kind: Picker, cwd: &Path) {
         let width = ui.available_width();
-        let label_id = ui.label(field_label(label)).id;
-        let browse = with_browse_button(ui, width, |ui, width| {
-            let response = ui
-                .add_sized(
-                    [width, 30.0],
-                    egui::TextEdit::singleline(&mut self.text).desired_width(width),
-                )
-                .labelled_by(label_id)
-                .on_hover_text(&self.text);
-            if response.changed() {
-                self.path = PathBuf::from(&self.text);
-            }
-        });
-        if browse {
-            self.browse(label, kind);
-        }
-        if let Some(name) = self.path.file_name() {
-            ui.scope(|ui| {
-                ui.set_max_width(width);
-                ui.add(egui::Label::new(helper_text(name.to_string_lossy())).truncate())
-                    .on_hover_text(&self.text);
-            });
-        }
+        let label_id = label_row(ui, label, |_| {});
+        self.filename_field(ui, label_id, width, label, kind);
+        let width = ui.available_width();
+        self.folder_hint(ui, cwd, width);
     }
 
-    /// Edit only the filename; the folder is changed through Browse.
-    pub fn edit_filename(&mut self, ui: &mut egui::Ui, label: &str, kind: Picker) {
+    /// The same field for a short strip: the folder sits beside the label
+    /// instead of taking a line of its own.
+    pub fn edit_filename_inline(
+        &mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        kind: Picker,
+        cwd: &Path,
+    ) {
         let width = ui.available_width();
-        let label_id = ui.label(field_label(label)).id;
+        let label_id = label_row(ui, label, |ui| {
+            let room = ui.available_width();
+            self.folder_hint(ui, cwd, room);
+        });
+        self.filename_field(ui, label_id, width, label, kind);
+    }
+
+    fn filename_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        label_id: egui::Id,
+        width: f32,
+        title: &str,
+        kind: Picker,
+    ) {
         let mut name = self
             .path
             .file_name()
@@ -103,8 +106,44 @@ impl PathField {
             }
         });
         if browse {
-            self.browse(label, kind);
+            self.browse(title, kind);
         }
+    }
+
+    /// The folder the file goes to, cut to `width`. A long path loses its
+    /// beginning, not its end: the last folders say where it is.
+    fn folder_hint(&self, ui: &mut egui::Ui, cwd: &Path, width: f32) {
+        let resolved = self.resolved(cwd);
+        let Some(folder) = resolved.parent() else {
+            return;
+        };
+        let full = folder.display().to_string();
+        let fits = |text: &str| {
+            let galley = egui::WidgetText::from(helper_text(text)).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Small,
+            );
+            galley.size().x <= width
+        };
+        let mut shown = full.clone();
+        if !fits(&shown) {
+            // The shortest cut that fits; widths grow with length, so bisect.
+            let starts: Vec<usize> = full.char_indices().map(|(index, _)| index).collect();
+            let (mut low, mut high) = (1, starts.len().saturating_sub(1));
+            while low < high {
+                let middle = (low + high) / 2;
+                if fits(&format!("…{}", &full[starts[middle]..])) {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            shown = format!("…{}", &full[starts[low.min(starts.len() - 1)]..]);
+        }
+        ui.add(egui::Label::new(helper_text(shown)).truncate())
+            .on_hover_text(resolved.display().to_string());
     }
 
     fn browse(&mut self, title: &str, kind: Picker) {
@@ -136,14 +175,11 @@ fn with_browse_button(
     field: impl FnOnce(&mut egui::Ui, f32),
 ) -> bool {
     const BROWSE: &str = "Browse…";
+    let label = action(BROWSE);
     ui.horizontal(|ui| {
         let button_width = ui
             .painter()
-            .layout_no_wrap(
-                BROWSE.into(),
-                egui::TextStyle::Button.resolve(ui.style()),
-                TEXT,
-            )
+            .layout_no_wrap(BROWSE.into(), super::theme::label_font(14.0), TEXT)
             .size()
             .x
             + ui.spacing().button_padding.x * 2.0;
@@ -151,7 +187,7 @@ fn with_browse_button(
             ui,
             (width - button_width - ui.spacing().item_spacing.x).max(40.0),
         );
-        ui.button(BROWSE).clicked()
+        ui.button(label).clicked()
     })
     .inner
 }
@@ -161,6 +197,8 @@ fn with_browse_button(
 pub struct Validation {
     /// The first reason a capture cannot start.
     pub blocking: Option<String>,
+    /// That reason is fixed under "More settings", not in the main form.
+    pub in_settings: bool,
     /// Why the diagnostic recording cannot be created; shown beside its field.
     pub recording: Option<String>,
 }
@@ -221,6 +259,10 @@ impl Settings {
     pub fn validate(&self, cwd: &Path) -> Validation {
         let (options, recording) = self.evaluate(cwd);
         Validation {
+            // The export file is checked first and is the one destination
+            // edited in the main form; every later check lives in settings.
+            in_settings: options.is_err()
+                && check_destination(&self.out.path, cwd, "Export").is_ok(),
             blocking: options.err(),
             recording,
         }
@@ -312,7 +354,7 @@ fn fresh_recording_path(base: &Path, reserved: &[&Path]) -> Result<PathBuf, Stri
 /// A file can be written at `path` (as typed; resolved against `cwd`).
 fn check_destination(path: &Path, cwd: &Path, name: &str) -> Result<(), String> {
     if path.as_os_str().is_empty() {
-        return Err(format!("Choose a {name} filename."));
+        return Err(format!("{name} needs a filename."));
     }
     let path = absolute_from(cwd, path);
     if path.is_dir() || path.file_name().is_none() {
