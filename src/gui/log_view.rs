@@ -1,6 +1,6 @@
 //! The transcript: a bounded, virtualized, horizontally scrollable log.
 use super::log_sink::LogEvent;
-use super::theme::{ERROR, LOG_FONT_SIZE, MUTED, TEXT, WARNING};
+use super::theme::{ERROR, LOG_FONT_SIZE, MUTED, TEXT, WARNING, action};
 use eframe::egui::{self, Color32, FontId};
 use std::collections::VecDeque;
 use tracing::Level;
@@ -8,6 +8,26 @@ use tracing::Level;
 const MAX_LINES: usize = 2000;
 const ROW_HEIGHT: f32 = 20.0;
 const ROW_SPACING: f32 = 3.0;
+
+/// The time as the window's log writes it, matching the board's clock.
+pub fn clock_time(at: chrono::DateTime<chrono::Local>) -> String {
+    at.format("%H:%M:%S").to_string()
+}
+
+/// Length of a leading `HH:MM:SS ` time, which is drawn dimmer than the event.
+fn time_prefix(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let timed = bytes.len() > 8
+        && bytes[8] == b' '
+        && bytes[..8].iter().enumerate().all(|(index, byte)| {
+            if index == 2 || index == 5 {
+                *byte == b':'
+            } else {
+                byte.is_ascii_digit()
+            }
+        });
+    if timed { 8 } else { 0 }
+}
 
 struct Line {
     text: String,
@@ -81,7 +101,13 @@ impl LogView {
     pub fn note_dropped(&mut self, dropped: usize) {
         if dropped != 0 {
             self.dropped += dropped;
-            self.push(format!("WARN {dropped} log events skipped in this view because it could not keep up; the log file retains them."), WARNING);
+            self.push(
+                format!(
+                    "{}  WARN {dropped} log events skipped in this view because it could not keep up; the log file retains them.",
+                    clock_time(chrono::Local::now())
+                ),
+                WARNING,
+            );
         }
     }
 
@@ -91,22 +117,15 @@ impl LogView {
         self.jump_to_tail = true;
     }
 
-    /// Copy, clear and auto-scroll controls.
+    /// Auto-scroll, clear and copy controls, added from the right edge inward
+    /// so they read Copy log, Clear view, Auto-scroll.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         let has_lines = !self.is_empty();
-        if ui
-            .add_enabled(has_lines, egui::Button::new("Copy log"))
-            .clicked()
-        {
-            let mut text = String::new();
-            for line in &self.lines {
-                text.push_str(&line.text);
-                text.push('\n');
-            }
-            ui.ctx().copy_text(text);
+        if ui.checkbox(&mut self.follow, "Auto-scroll").changed() && self.follow {
+            self.jump_to_tail = true;
         }
         if ui
-            .add_enabled(has_lines, egui::Button::new("Clear view"))
+            .add_enabled(has_lines, egui::Button::new(action("Clear view")))
             .on_hover_text("Clears the displayed lines. Your log file and exports are kept.")
             .clicked()
         {
@@ -116,8 +135,16 @@ impl LogView {
                 ..Self::default()
             };
         }
-        if ui.checkbox(&mut self.follow, "Auto-scroll").changed() && self.follow {
-            self.jump_to_tail = true;
+        if ui
+            .add_enabled(has_lines, egui::Button::new(action("Copy log")))
+            .clicked()
+        {
+            let mut text = String::new();
+            for line in &self.lines {
+                text.push_str(&line.text);
+                text.push('\n');
+            }
+            ui.ctx().copy_text(text);
         }
     }
 
@@ -166,11 +193,14 @@ impl LogView {
                 );
                 // Refresh only visible text through egui's layout cache:
                 // moving across DPI scales or atlas resets stays correct.
-                let galley = ui.painter().layout_no_wrap(
-                    line.text.clone(),
-                    FontId::monospace(LOG_FONT_SIZE),
-                    line.color,
-                );
+                let font = FontId::monospace(LOG_FONT_SIZE);
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap.max_width = f32::INFINITY;
+                let (time, event) = line.text.split_at(time_prefix(&line.text));
+                for (part, color) in [(time, MUTED), (event, line.color)] {
+                    job.append(part, 0.0, egui::TextFormat::simple(font.clone(), color));
+                }
+                let galley = ui.painter().layout_job(job);
                 let origin =
                     rect.min + egui::vec2(0.0, ((row_height - galley.size().y) * 0.5).max(0.0));
                 ui.painter().galley(origin, galley, line.color);
@@ -216,6 +246,15 @@ mod tests {
         let note = log.overflow_note().unwrap();
         assert!(note.contains("3 older lines hidden"), "{note}");
         assert!(note.contains("4 events skipped"), "{note}");
+    }
+
+    #[test]
+    fn only_a_leading_clock_time_is_dimmed() {
+        assert_eq!(time_prefix("21:03:12  INFO Drive Discs received: 912"), 8);
+        assert_eq!(time_prefix("21:03:12"), 0);
+        assert_eq!(time_prefix("Capture 3 · 2026-11-25 21:01:52"), 0);
+        assert_eq!(time_prefix("2026-11-25T20:03:12Z  INFO late"), 0);
+        assert_eq!(time_prefix("é1:03:12  INFO not a time"), 0);
     }
 
     #[test]

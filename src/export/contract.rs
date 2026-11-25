@@ -104,6 +104,16 @@ impl Rarity {
             _ => Err(format!("invalid disc rarity {value}")),
         }
     }
+    /// A W-Engine's rank, which the game encodes in the thousands digit of
+    /// its id (12xxx B, 13xxx A, 14xxx S). `None` for an id outside that scheme.
+    pub fn of_wengine(id: u32) -> Option<Self> {
+        match id / 1000 {
+            12 => Some(Self::B),
+            13 => Some(Self::A),
+            14 => Some(Self::S),
+            _ => None,
+        }
+    }
     pub fn max_level(self) -> u32 {
         match self {
             Self::B => 9,
@@ -185,9 +195,12 @@ pub fn bounded(name: &str, value: u32, min: u32, max: u32) -> Result<u8, String>
     Ok(value as u8)
 }
 
+/// The level cap shared by agents and W-Engines.
+pub const MAX_LEVEL: u32 = 60;
+
 /// Only documented protobuf-zero defaults are normalized. Corrupt values fail.
 pub fn level_and_promotion(level: u32, promotion: u32) -> Result<(u8, u8), String> {
-    let level = bounded("level", level.max(1), 1, 60)?;
+    let level = bounded("level", level.max(1), 1, MAX_LEVEL)?;
     let promotion = bounded("promotion", promotion, 0, 5)?;
     let minimum = u32::from(promotion) * 10;
     let maximum = minimum + 10;

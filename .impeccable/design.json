@@ -1,59 +1,629 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-10-17T00:00:00Z",
+  "generatedAt": "2026-11-25T00:00:00Z",
   "title": "Design System: ZZZ-Fetcher",
   "extensions": {
-    "typographyMeta": {
-      "title": {"displayName": "App title", "purpose": "ZZZ-Fetcher title; local Segoe UI Semibold selected with FontId, with regular Segoe UI and bundled proportional fallback. Native logical points scale with Windows DPI; preview px is approximate."},
-      "heading": {"displayName": "Section heading", "purpose": "Setup and live output headings in the named UI Semibold family; native font-metric leading."},
-      "button": {"displayName": "Action", "purpose": "Semibold button text; result counts use this size with label tracking. Native font-metric leading."},
-      "label": {"displayName": "Field and status label", "purpose": "Semibold field and text-status labels with explicit tracking and native font-metric leading."},
-      "body": {"displayName": "Prose", "purpose": "Regular Segoe UI prose with explicit leading and tracking, wrapping to the available column width. Default body and ordinary controls use this size; controls retain native font-metric leading."},
-      "helper": {"displayName": "Helper and metadata", "purpose": "Regular instructions, elapsed time, version, and paths with explicit leading and tracking. Filenames wrap within parent field width, not a fixed character measure."},
-      "log": {"displayName": "Transcript", "purpose": "Local consola.ttf with bundled monospace fallback for actual timestamped diagnostic output only. Native rows use font-measured height with a 20-point minimum and a separate 3-point gap; long lines scroll horizontally."}
+    "colorMeta": {
+      "board": {
+        "role": "neutral",
+        "displayName": "Board Plate",
+        "canonical": "oklch(11.6% 0.003 286)",
+        "tonalRamp": [
+          "oklch(15% 0.001 286)",
+          "oklch(27% 0.002 286)",
+          "oklch(38% 0.003 286)",
+          "oklch(50% 0.003 286)",
+          "oklch(62% 0.003 286)",
+          "oklch(73% 0.003 286)",
+          "oklch(84% 0.002 286)",
+          "oklch(95% 0.002 286)"
+        ]
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "Work Ground",
+        "canonical": "oklch(15.4% 0.005 264)",
+        "tonalRamp": [
+          "oklch(15% 0.001 264)",
+          "oklch(27% 0.003 264)",
+          "oklch(38% 0.004 264)",
+          "oklch(50% 0.004 264)",
+          "oklch(62% 0.005 264)",
+          "oklch(73% 0.004 264)",
+          "oklch(84% 0.004 264)",
+          "oklch(95% 0.002 264)"
+        ]
+      },
+      "rail": {
+        "role": "neutral",
+        "displayName": "Graphite Rail",
+        "canonical": "oklch(20.9% 0.009 264)",
+        "tonalRamp": [
+          "oklch(15% 0.002 264)",
+          "oklch(27% 0.005 264)",
+          "oklch(38% 0.007 264)",
+          "oklch(50% 0.008 264)",
+          "oklch(62% 0.008 264)",
+          "oklch(73% 0.008 264)",
+          "oklch(84% 0.007 264)",
+          "oklch(95% 0.004 264)"
+        ]
+      },
+      "field": {
+        "role": "neutral",
+        "displayName": "Field Well",
+        "canonical": "oklch(17.3% 0.006 271)",
+        "tonalRamp": [
+          "oklch(15% 0.001 271)",
+          "oklch(27% 0.004 271)",
+          "oklch(38% 0.005 271)",
+          "oklch(50% 0.006 271)",
+          "oklch(62% 0.006 271)",
+          "oklch(73% 0.006 271)",
+          "oklch(84% 0.005 271)",
+          "oklch(95% 0.003 271)"
+        ]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Rule",
+        "canonical": "oklch(29.7% 0.012 264)",
+        "tonalRamp": [
+          "oklch(15% 0.002 264)",
+          "oklch(27% 0.007 264)",
+          "oklch(38% 0.009 264)",
+          "oklch(50% 0.011 264)",
+          "oklch(62% 0.012 264)",
+          "oklch(73% 0.011 264)",
+          "oklch(84% 0.009 264)",
+          "oklch(95% 0.006 264)"
+        ]
+      },
+      "row-rule": {
+        "role": "neutral",
+        "displayName": "Row Rule",
+        "canonical": "oklch(23.0% 0.008 264)",
+        "tonalRamp": [
+          "oklch(15% 0.002 264)",
+          "oklch(27% 0.005 264)",
+          "oklch(38% 0.007 264)",
+          "oklch(50% 0.008 264)",
+          "oklch(62% 0.008 264)",
+          "oklch(73% 0.008 264)",
+          "oklch(84% 0.006 264)",
+          "oklch(95% 0.004 264)"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Warm Pale Ink",
+        "canonical": "oklch(92.5% 0.010 87)",
+        "tonalRamp": [
+          "oklch(15% 0.002 87)",
+          "oklch(27% 0.006 87)",
+          "oklch(38% 0.008 87)",
+          "oklch(50% 0.010 87)",
+          "oklch(62% 0.010 87)",
+          "oklch(73% 0.009 87)",
+          "oklch(84% 0.008 87)",
+          "oklch(95% 0.005 87)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Platform Grey",
+        "canonical": "oklch(67.7% 0.014 87)",
+        "tonalRamp": [
+          "oklch(15% 0.003 87)",
+          "oklch(27% 0.008 87)",
+          "oklch(38% 0.011 87)",
+          "oklch(50% 0.013 87)",
+          "oklch(62% 0.014 87)",
+          "oklch(73% 0.013 87)",
+          "oklch(84% 0.011 87)",
+          "oklch(95% 0.007 87)"
+        ]
+      },
+      "no-time": {
+        "role": "neutral",
+        "displayName": "Unlit Dash",
+        "canonical": "oklch(38.6% 0.015 264)",
+        "tonalRamp": [
+          "oklch(15% 0.003 264)",
+          "oklch(27% 0.008 264)",
+          "oklch(38% 0.012 264)",
+          "oklch(50% 0.014 264)",
+          "oklch(62% 0.015 264)",
+          "oklch(73% 0.014 264)",
+          "oklch(84% 0.011 264)",
+          "oklch(95% 0.007 264)"
+        ]
+      },
+      "amber": {
+        "role": "secondary",
+        "displayName": "Departure Amber",
+        "canonical": "oklch(81.2% 0.170 76)",
+        "tonalRamp": [
+          "oklch(15% 0.032 76)",
+          "oklch(27% 0.096 76)",
+          "oklch(38% 0.137 76)",
+          "oklch(50% 0.164 76)",
+          "oklch(62% 0.170 76)",
+          "oklch(73% 0.159 76)",
+          "oklch(84% 0.131 76)",
+          "oklch(95% 0.087 76)"
+        ]
+      },
+      "success": {
+        "role": "tertiary",
+        "displayName": "Arrived Green",
+        "canonical": "oklch(79.3% 0.180 154)",
+        "tonalRamp": [
+          "oklch(15% 0.034 154)",
+          "oklch(27% 0.102 154)",
+          "oklch(38% 0.145 154)",
+          "oklch(50% 0.173 154)",
+          "oklch(62% 0.180 154)",
+          "oklch(73% 0.168 154)",
+          "oklch(84% 0.139 154)",
+          "oklch(95% 0.092 154)"
+        ]
+      },
+      "error": {
+        "role": "tertiary",
+        "displayName": "Failure Red",
+        "canonical": "oklch(69.7% 0.193 27)",
+        "tonalRamp": [
+          "oklch(15% 0.037 27)",
+          "oklch(27% 0.109 27)",
+          "oklch(38% 0.156 27)",
+          "oklch(50% 0.185 27)",
+          "oklch(62% 0.193 27)",
+          "oklch(73% 0.180 27)",
+          "oklch(84% 0.149 27)",
+          "oklch(95% 0.098 27)"
+        ]
+      },
+      "warning": {
+        "role": "tertiary",
+        "displayName": "Notice Yellow",
+        "canonical": "oklch(86.9% 0.128 81)",
+        "tonalRamp": [
+          "oklch(15% 0.024 81)",
+          "oklch(27% 0.072 81)",
+          "oklch(38% 0.103 81)",
+          "oklch(50% 0.123 81)",
+          "oklch(62% 0.128 81)",
+          "oklch(73% 0.119 81)",
+          "oklch(84% 0.099 81)",
+          "oklch(95% 0.065 81)"
+        ]
+      },
+      "line": {
+        "role": "primary",
+        "displayName": "Service Line Blue",
+        "canonical": "oklch(56.1% 0.187 260)",
+        "tonalRamp": [
+          "oklch(15% 0.036 260)",
+          "oklch(27% 0.105 260)",
+          "oklch(38% 0.151 260)",
+          "oklch(50% 0.179 260)",
+          "oklch(62% 0.187 260)",
+          "oklch(73% 0.174 260)",
+          "oklch(84% 0.144 260)",
+          "oklch(95% 0.095 260)"
+        ]
+      },
+      "line-hover": {
+        "role": "primary",
+        "displayName": "Service Line Blue, hover",
+        "canonical": "oklch(61.5% 0.179 260)",
+        "tonalRamp": [
+          "oklch(15% 0.034 260)",
+          "oklch(27% 0.101 260)",
+          "oklch(38% 0.144 260)",
+          "oklch(50% 0.171 260)",
+          "oklch(62% 0.178 260)",
+          "oklch(73% 0.166 260)",
+          "oklch(84% 0.137 260)",
+          "oklch(95% 0.091 260)"
+        ]
+      },
+      "line-pressed": {
+        "role": "primary",
+        "displayName": "Service Line Blue, pressed",
+        "canonical": "oklch(49.3% 0.167 260)",
+        "tonalRamp": [
+          "oklch(15% 0.032 260)",
+          "oklch(27% 0.094 260)",
+          "oklch(38% 0.135 260)",
+          "oklch(50% 0.160 260)",
+          "oklch(62% 0.167 260)",
+          "oklch(73% 0.156 260)",
+          "oklch(84% 0.129 260)",
+          "oklch(95% 0.085 260)"
+        ]
+      },
+      "on-line": {
+        "role": "primary",
+        "displayName": "On Line",
+        "canonical": "oklch(98.0% 0.010 273)",
+        "tonalRamp": [
+          "oklch(15% 0.002 273)",
+          "oklch(27% 0.005 273)",
+          "oklch(38% 0.008 273)",
+          "oklch(50% 0.009 273)",
+          "oklch(62% 0.010 273)",
+          "oklch(73% 0.009 273)",
+          "oklch(84% 0.007 273)",
+          "oklch(95% 0.005 273)"
+        ]
+      },
+      "line-discs": {
+        "role": "tertiary",
+        "displayName": "Drive Disc Violet",
+        "canonical": "oklch(65.2% 0.186 298)",
+        "tonalRamp": [
+          "oklch(15% 0.035 298)",
+          "oklch(27% 0.105 298)",
+          "oklch(38% 0.150 298)",
+          "oklch(50% 0.179 298)",
+          "oklch(62% 0.186 298)",
+          "oklch(73% 0.173 298)",
+          "oklch(84% 0.143 298)",
+          "oklch(95% 0.095 298)"
+        ]
+      },
+      "line-agents": {
+        "role": "tertiary",
+        "displayName": "Agent Cyan",
+        "canonical": "oklch(70.9% 0.114 206)",
+        "tonalRamp": [
+          "oklch(15% 0.022 206)",
+          "oklch(27% 0.064 206)",
+          "oklch(38% 0.092 206)",
+          "oklch(50% 0.109 206)",
+          "oklch(62% 0.114 206)",
+          "oklch(73% 0.106 206)",
+          "oklch(84% 0.088 206)",
+          "oklch(95% 0.058 206)"
+        ]
+      },
+      "line-wengines": {
+        "role": "tertiary",
+        "displayName": "W-Engine Pink",
+        "canonical": "oklch(65.8% 0.183 354)",
+        "tonalRamp": [
+          "oklch(15% 0.035 354)",
+          "oklch(27% 0.104 354)",
+          "oklch(38% 0.148 354)",
+          "oklch(50% 0.176 354)",
+          "oklch(62% 0.183 354)",
+          "oklch(73% 0.171 354)",
+          "oklch(84% 0.141 354)",
+          "oklch(95% 0.094 354)"
+        ]
+      },
+      "link": {
+        "role": "primary",
+        "displayName": "Link Blue",
+        "canonical": "oklch(75.8% 0.124 262)",
+        "tonalRamp": [
+          "oklch(15% 0.024 262)",
+          "oklch(27% 0.070 262)",
+          "oklch(38% 0.100 262)",
+          "oklch(50% 0.119 262)",
+          "oklch(62% 0.124 262)",
+          "oklch(73% 0.116 262)",
+          "oklch(84% 0.095 262)",
+          "oklch(95% 0.063 262)"
+        ]
+      },
+      "button": {
+        "role": "neutral",
+        "displayName": "Button",
+        "canonical": "oklch(23.8% 0.011 261)",
+        "tonalRamp": [
+          "oklch(15% 0.002 261)",
+          "oklch(27% 0.006 261)",
+          "oklch(38% 0.009 261)",
+          "oklch(50% 0.010 261)",
+          "oklch(62% 0.011 261)",
+          "oklch(73% 0.010 261)",
+          "oklch(84% 0.008 261)",
+          "oklch(95% 0.005 261)"
+        ]
+      },
+      "button-hover": {
+        "role": "neutral",
+        "displayName": "Button, hover",
+        "canonical": "oklch(28.4% 0.014 262)",
+        "tonalRamp": [
+          "oklch(15% 0.003 262)",
+          "oklch(27% 0.008 262)",
+          "oklch(38% 0.011 262)",
+          "oklch(50% 0.014 262)",
+          "oklch(62% 0.014 262)",
+          "oklch(73% 0.013 262)",
+          "oklch(84% 0.011 262)",
+          "oklch(95% 0.007 262)"
+        ]
+      },
+      "button-pressed": {
+        "role": "neutral",
+        "displayName": "Button, pressed",
+        "canonical": "oklch(32.5% 0.087 262)",
+        "tonalRamp": [
+          "oklch(15% 0.017 262)",
+          "oklch(27% 0.049 262)",
+          "oklch(38% 0.070 262)",
+          "oklch(50% 0.084 262)",
+          "oklch(62% 0.087 262)",
+          "oklch(73% 0.081 262)",
+          "oklch(84% 0.067 262)",
+          "oklch(95% 0.044 262)"
+        ]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Control Border",
+        "canonical": "oklch(36.3% 0.015 264)",
+        "tonalRamp": [
+          "oklch(15% 0.003 264)",
+          "oklch(27% 0.008 264)",
+          "oklch(38% 0.012 264)",
+          "oklch(50% 0.014 264)",
+          "oklch(62% 0.015 264)",
+          "oklch(73% 0.014 264)",
+          "oklch(84% 0.011 264)",
+          "oklch(95% 0.008 264)"
+        ]
+      },
+      "border-hover": {
+        "role": "neutral",
+        "displayName": "Control Border, hover",
+        "canonical": "oklch(58.5% 0.020 264)",
+        "tonalRamp": [
+          "oklch(15% 0.004 264)",
+          "oklch(27% 0.011 264)",
+          "oklch(38% 0.016 264)",
+          "oklch(50% 0.019 264)",
+          "oklch(62% 0.020 264)",
+          "oklch(73% 0.018 264)",
+          "oklch(84% 0.015 264)",
+          "oklch(95% 0.010 264)"
+        ]
+      },
+      "well": {
+        "role": "neutral",
+        "displayName": "Control Well",
+        "canonical": "oklch(34.0% 0.015 264)",
+        "tonalRamp": [
+          "oklch(15% 0.003 264)",
+          "oklch(27% 0.009 264)",
+          "oklch(38% 0.012 264)",
+          "oklch(50% 0.014 264)",
+          "oklch(62% 0.015 264)",
+          "oklch(73% 0.014 264)",
+          "oklch(84% 0.012 264)",
+          "oklch(95% 0.008 264)"
+        ]
+      },
+      "well-hover": {
+        "role": "neutral",
+        "displayName": "Control Well, hover",
+        "canonical": "oklch(39.7% 0.018 264)",
+        "tonalRamp": [
+          "oklch(15% 0.003 264)",
+          "oklch(27% 0.010 264)",
+          "oklch(38% 0.015 264)",
+          "oklch(50% 0.017 264)",
+          "oklch(62% 0.018 264)",
+          "oklch(73% 0.017 264)",
+          "oklch(84% 0.014 264)",
+          "oklch(95% 0.009 264)"
+        ]
+      }
     },
-    "breakpoints": [{"name": "compact", "value": "900px", "purpose": "Logical points; native client width below this stacks setup above output."}],
-    "motion": [{"name": "state-only", "value": "none", "purpose": "No authored decorative motion; live output repaints on incoming worker events."}],
-    "shadows": []
+    "typographyMeta": {
+      "title": {
+        "displayName": "Title",
+        "purpose": "The product name in the header and the amber clock. Bahnschrift at weight 700, read from the Windows font folder."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "The run's status on the board plate with the elapsed time beside it, and the walkthrough title; 18 in the compact layout."
+      },
+      "heading": {
+        "displayName": "Heading",
+        "purpose": "The title inside the settings popup."
+      },
+      "board-row": {
+        "displayName": "Board row",
+        "purpose": "Stage names, arrival times, counts and status words, and walkthrough step titles; 16 in the compact layout. The called row's instruction uses the same face at 0.84 of this size."
+      },
+      "action": {
+        "displayName": "Action",
+        "purpose": "The capture action: Start capture, Stop capture, Stopping…"
+      },
+      "button": {
+        "displayName": "Button",
+        "purpose": "The label of every other button, named on the label itself because egui draws button text in the body face."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Field labels, each in a row 18 points high."
+      },
+      "caps": {
+        "displayName": "Caps",
+        "purpose": "Uppercase column headings on the board and the Log heading, in the 87.5-width instance, muted. Never an eyebrow above a headline."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Segoe UI prose, field values, select, checkbox labels and collapsing section titles: the guidance sentence while it is the next thing to do, failure messages."
+      },
+      "helper": {
+        "displayName": "Helper",
+        "purpose": "Muted secondary instructions, folder hints, versions, paths, and the quiet annotation beside an arrived row."
+      },
+      "log": {
+        "displayName": "Log",
+        "purpose": "Consolas for the transcript only, in rows at least 20 points high with a 3-point gap."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "arrival-settle",
+        "value": "0.9s, opacity (1 - t)^3, amber wash from 22% to 0",
+        "purpose": "A board row is washed in amber the moment it arrives and settles to nothing. Nothing moves."
+      },
+      {
+        "name": "clock-tick",
+        "value": "repaint at the start of each minute",
+        "purpose": "The header clock shows hours and minutes and changes without animation."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact",
+        "value": "900px",
+        "purpose": "Logical points. Below this window width the setup rail becomes a strip above the board, rows shrink to 25 at 16 points, and column headings and the Time column are dropped."
+      },
+      {
+        "name": "time-column",
+        "value": "330px",
+        "purpose": "Logical points. The Time column is shown only while the Stage column keeps at least this width; otherwise arrival times join the status words."
+      },
+      {
+        "name": "minimum-window",
+        "value": "760px",
+        "purpose": "Logical points. Minimum window 760 by 640; default 1120 by 760."
+      }
+    ]
   },
   "components": [
     {
-      "name": "Primary action", "kind": "button", "refersTo": "button-primary",
-      "description": "Illustrative HTML/CSS approximation of the native capture action, not shipping UI. Native Semibold uses local seguisb.ttf through FontId, falling back to segoeui.ttf and bundled coverage, not egui strong. Browser font metrics and states approximate egui.",
+      "name": "Primary action",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Illustrative HTML/CSS preview of a native egui control, not shipping code. The one blue action: Start capture when idle or after a failure (44 points high in the rail, 36 in the compact strip), and Open export folder once an export is saved.",
       "html": "<button class=\"ds-primary\">Start capture</button>",
-      "css": ".ds-primary{background:#285b91;color:#e1e7ef;border:0;border-radius:4px;height:38px;padding:6px 10px;font:600 14px 'Segoe UI',sans-serif}.ds-primary:hover{background:#294454}.ds-primary:focus-visible{outline:2px solid #82a7d0;outline-offset:2px}.ds-primary:disabled{opacity:.8}"
+      "css": ".ds-primary{background:#2b6ee0;color:#f6f8ff;border:1px solid #2b6ee0;border-radius:3px;height:44px;min-width:236px;padding:6px 11px;font:600 15px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif;letter-spacing:.3px}.ds-primary:hover{background:#4080ee;border-color:#f6f8ff}.ds-primary:active{background:#215bbe;border:1.5px solid #f6f8ff}.ds-primary:focus-visible{outline:1px solid #f6f8ff;outline-offset:1px}.ds-primary:disabled{opacity:.55}"
     },
     {
-      "name": "Secondary action", "kind": "button",
-      "description": "Illustrative HTML/CSS preview, not shipping UI; native Stop is disabled when idle or already stopping. Browser states approximate egui.",
-      "html": "<button class=\"ds-secondary\">Stop</button>",
-      "css": ".ds-secondary{background:#151a21;color:#e1e7ef;border:1px solid #424f61;border-radius:4px;padding:6px 10px;font:600 14px 'Segoe UI',sans-serif}.ds-secondary:hover{background:#293544}.ds-secondary:focus-visible{outline:2px solid #82a7d0;outline-offset:2px}.ds-secondary:disabled{opacity:.8}"
+      "name": "Neutral button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Illustrative HTML/CSS preview of a native egui control, not shipping code. Browse…, More settings…, Copy log, Clear view, Log folder, Done. Labels are Bahnschrift Semibold 14. Stop capture uses this neutral style at the capture action's size and face; Open export folder is the same control filled blue.",
+      "html": "<button class=\"ds-neutral\">More settings…</button>",
+      "css": ".ds-neutral{background:#1c1f24;color:#e9e6df;border:1px solid #3a3e46;border-radius:3px;min-height:30px;padding:6px 11px;font:600 14px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif}.ds-neutral:hover{background:#262a31;border-color:#767c88}.ds-neutral:active{background:#1a3260;border-color:#84b0ff}.ds-neutral:focus-visible{outline:1px solid #f6f8ff;outline-offset:1px}.ds-neutral:disabled{opacity:.55}"
     },
     {
-      "name": "Path field", "kind": "input", "refersTo": "path-input",
-      "description": "Illustrative HTML/CSS approximation, not shipping UI; native label uses Semibold, editable path uses regular text, and helper filename wraps within parent width. Native Browse width uses current button font metrics plus padding. Browser borders, focus, font metrics, and wrapping approximate egui.",
-      "html": "<label class=\"ds-path\">Export JSON<input value=\"C:\\Exports\\zzz_export.json\" title=\"C:\\Exports\\zzz_export.json\"><span>zzz_export.json</span></label>",
-      "css": ".ds-path{display:grid;gap:7px;min-width:0;color:#e1e7ef;font:600 13px 'Segoe UI',sans-serif;letter-spacing:.1px}.ds-path input{min-width:0;height:30px;background:#151a21;color:#e1e7ef;border:1px solid #424f61;border-radius:4px;padding:0 8px;font:400 14px 'Segoe UI',sans-serif;letter-spacing:normal}.ds-path input:focus-visible{outline:2px solid #82a7d0}.ds-path span{min-width:0;color:#a6b2c2;font:400 13px/18px 'Segoe UI',sans-serif;letter-spacing:.08px;overflow-wrap:anywhere}"
+      "name": "Filename field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Illustrative HTML/CSS preview of a native egui control, not shipping code. The field edits the filename only; the folder sits underneath in helper text, cut from the left, and changes through the native Browse dialog.",
+      "html": "<div class=\"ds-file\"><label for=\"ds-file-name\">Export file</label><div class=\"ds-file-row\"><input id=\"ds-file-name\" value=\"zzz_export.json\"><button>Browse…</button></div><span>…\\Documents\\ZZZ-Fetcher</span></div>",
+      "css": ".ds-file{display:grid;gap:7px;width:236px;background:#16181c;padding:18px;color:#e9e6df}.ds-file label{height:18px;font:600 13px/18px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif;letter-spacing:.3px}.ds-file-row{display:flex;gap:8px}.ds-file input{flex:1;min-width:0;height:30px;background:#0f1013;color:#e9e6df;border:1px solid #3a3e46;border-radius:3px;padding:0 8px;font:400 14px 'Segoe UI',sans-serif}.ds-file input:hover{border-color:#767c88}.ds-file input:focus-visible{outline:1px solid #f6f8ff}.ds-file input::selection{background:#2b6ee0;color:#f6f8ff}.ds-file button{background:#1c1f24;color:#e9e6df;border:1px solid #3a3e46;border-radius:3px;padding:6px 11px;font:600 14px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif}.ds-file button:hover{background:#262a31;border-color:#767c88}.ds-file span{color:#9b978e;font:400 13px/18px 'Segoe UI',sans-serif;letter-spacing:.08px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
     },
     {
-      "name": "Text status", "kind": "custom",
-      "description": "Illustrative HTML/CSS approximation, not shipping UI; native section heading and status label use distinct Semibold roles. Status uses words plus semantic color, never color alone. Browser metrics approximate native leading.",
-      "html": "<div class=\"ds-status\">Live output <span>Ready</span></div>",
-      "css": ".ds-status{background:#11151b;color:#e1e7ef;padding:18px;font:600 18px 'Segoe UI',sans-serif}.ds-status span{font:600 13px 'Segoe UI',sans-serif;letter-spacing:.1px;margin-left:8px}"
+      "name": "Header",
+      "kind": "custom",
+      "refersTo": "header",
+      "description": "Illustrative HTML/CSS preview of a native egui control, not shipping code. The 52-point header: blue line strip, product name, versions, and the amber local clock in fixed-cell figures.",
+      "html": "<div class=\"ds-header\"><span class=\"ds-strip\"></span><strong>ZZZ-Fetcher</strong><span class=\"ds-version\">App 1.3.0 · Game 3.3</span><time>21:05</time></div>",
+      "css": ".ds-header{display:flex;align-items:center;gap:12px;height:52px;box-sizing:border-box;padding:11px 20px;background:#16181c;color:#e9e6df}.ds-strip{width:6px;height:26px;border-radius:1px;background:#2b6ee0}.ds-header strong{font:700 22px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif}.ds-version{color:#9b978e;font:400 13px/18px 'Segoe UI',sans-serif;letter-spacing:.08px}.ds-header time{margin-left:auto;color:#ffb000;font:700 22px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif;font-variant-numeric:tabular-nums}"
     },
     {
-      "name": "Session transcript", "kind": "custom", "refersTo": "transcript",
-      "description": "Illustrative HTML/CSS approximation, not shipping UI or capture evidence; 13 logical-point native Consolas logs have a font-measured row height of at least 20 points plus a 3-point gap, not a fixed CSS line-height. Browser 23px leading only approximates that row rhythm.",
-      "html": "<pre class=\"ds-transcript\">Illustrative log preview\nINFO Session started\nWARN Partial inventory</pre>",
-      "css": ".ds-transcript{background:#11151b;color:#e1e7ef;padding:18px;font:400 13px Consolas,monospace;line-height:23px;overflow:auto}.ds-transcript:focus-visible{outline:2px solid #82a7d0}"
+      "name": "The board",
+      "kind": "custom",
+      "refersTo": "board-row",
+      "description": "Illustrative HTML/CSS preview of a native egui control, not shipping code. One row per capture stage: time or dash, line bar, stage name, detail, count, drawn mark and status words. The called row is carried by its amber dash, mark, status words and instruction, with no background; an arriving row settles from 22% amber over 0.9 seconds. Browser tabular figures stand in for the app's fixed-cell digits.",
+      "html": "<div class=\"ds-board\"><div class=\"ds-head\"><span>Time</span><span>Stage</span><span class=\"ds-r\">Count</span><span>Status</span></div><div class=\"ds-row \"><span class=\"ds-time\">21:02</span><span class=\"ds-bar\" style=\"background:#2b6ee0\"></span><span class=\"ds-name\">Login</span><span class=\"ds-detail\"></span><span class=\"ds-count\"></span><svg class=\"ds-mark\" viewBox=\"0 0 14 14\" aria-hidden=\"true\"><circle cx=\"7\" cy=\"7\" r=\"6\" fill=\"#3ddc84\"/></svg><span class=\"ds-state\" style=\"color:#3ddc84\">Arrived</span></div><div class=\"ds-row \"><span class=\"ds-time\">21:03</span><span class=\"ds-bar\" style=\"background:#a070f0\"></span><span class=\"ds-name\">Drive Discs</span><span class=\"ds-detail\">S 412  ·  A 380  ·  B 120</span><span class=\"ds-count\">912</span><svg class=\"ds-mark\" viewBox=\"0 0 14 14\" aria-hidden=\"true\"><circle cx=\"7\" cy=\"7\" r=\"6\" fill=\"#3ddc84\"/></svg><span class=\"ds-state\" style=\"color:#3ddc84\">Arrived</span></div><div class=\"ds-row ds-called\"><span class=\"ds-dash\"></span><span class=\"ds-bar\" style=\"background:#27b5c4\"></span><span class=\"ds-name\">Agents</span><span class=\"ds-detail\">Open Agents in the game</span><span class=\"ds-count\"></span><svg class=\"ds-mark\" viewBox=\"0 0 14 14\" aria-hidden=\"true\"><circle cx=\"7\" cy=\"7\" r=\"5.2\" fill=\"none\" stroke=\"#ffb000\" stroke-width=\"1.6\"/><path d=\"M7 1.8A5.2 5.2 0 0 0 7 12.2Z\" fill=\"#ffb000\"/></svg><span class=\"ds-state\" style=\"color:#ffb000\">Waiting for you</span></div><div class=\"ds-row ds-wait\"><span class=\"ds-dash\"></span><span class=\"ds-bar\" style=\"background:#e2589a\"></span><span class=\"ds-name\">W-Engines</span><span class=\"ds-detail\"></span><span class=\"ds-count\"></span><svg class=\"ds-mark\" viewBox=\"0 0 14 14\" aria-hidden=\"true\"><circle cx=\"7\" cy=\"7\" r=\"5.2\" fill=\"none\" stroke=\"#9b978e\" stroke-width=\"1.6\"/></svg><span class=\"ds-state\" style=\"color:#9b978e\">Waiting</span></div><div class=\"ds-row \"><span class=\"ds-dash\"></span><span class=\"ds-bar\" style=\"background:#e9e6df\"></span><span class=\"ds-name\">Export</span><span class=\"ds-detail\"></span><span class=\"ds-count\"></span><svg class=\"ds-mark\" viewBox=\"0 0 14 14\" aria-hidden=\"true\"><path d=\"M1.9 1.9 12.1 12.1M1.9 12.1 12.1 1.9\" stroke=\"#ff6259\" stroke-width=\"2\"/></svg><span class=\"ds-state\" style=\"color:#ff6259\">Not saved</span></div></div>",
+      "css": ".ds-board{background:#050506;color:#e9e6df;padding:14px 20px 12px;font:400 19px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif;font-variant-numeric:tabular-nums}.ds-head,.ds-row{display:grid;grid-template-columns:76px 1fr 84px 172px;column-gap:0;align-items:center}.ds-head{height:22px;color:#9b978e;font:600 12px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif;font-stretch:87.5%;letter-spacing:1.4px;text-transform:uppercase}.ds-head .ds-r{text-align:right}.ds-head span:last-child,.ds-row .ds-mark{margin-left:20px}.ds-row{grid-template-columns:76px 4px auto 1fr 84px 34px 138px;height:34px;border-top:1px solid #1b1d21;animation:ds-settle .9s cubic-bezier(.33,1,.68,1) 1}.ds-time,.ds-count{color:#ffb000}.ds-count{text-align:right}.ds-dash{width:18px;height:1.5px;background:#40444c}.ds-bar{width:4px;height:18px;border-radius:1px}.ds-name{padding:0 16px 0 10px;white-space:nowrap}.ds-detail{color:#9b978e;font:400 13px 'Segoe UI',sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ds-mark{width:14px;height:14px}.ds-state{white-space:nowrap}.ds-wait .ds-name{color:#9b978e}.ds-called{animation:none}.ds-called .ds-dash{background:#ffb000}.ds-called .ds-detail{color:#e9e6df;font:400 16px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif}@keyframes ds-settle{from{background:rgba(255,176,0,.22)}to{background:rgba(255,176,0,0)}}@media (prefers-reduced-motion:reduce){.ds-row{animation:none}}"
+    },
+    {
+      "name": "Log",
+      "kind": "custom",
+      "refersTo": "log",
+      "description": "Illustrative HTML/CSS preview of a native egui control, not shipping code. The real transcript under the board: tracked capital heading, hairline, Consolas rows at least 20 points high with a 3-point gap, a muted local time prefix, and level colours. The lines shown are sample text, not capture output.",
+      "html": "<div class=\"ds-log\"><div class=\"ds-log-head\">Log</div><pre><span>21:02:30</span>  INFO Login received; region: Europe\n<span>21:03:12</span>  INFO Drive Discs received: 912\n<span>21:03:40</span>  <i>WARN 2 items skipped</i>\n<span>21:04:02</span>  <b>ERROR Capture stopped early</b></pre></div>",
+      "css": ".ds-log{background:#0b0c0e;color:#e9e6df;padding:10px 20px 12px}.ds-log-head{height:30px;line-height:30px;border-bottom:1px solid #2a2d33;color:#9b978e;font:600 12px/30px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif;font-stretch:87.5%;letter-spacing:1.4px;text-transform:uppercase}.ds-log pre{margin:8px 0 0;font:400 13px/23px Consolas,monospace;overflow-x:auto;white-space:pre}.ds-log pre span{color:#9b978e}.ds-log pre i{font-style:normal;color:#ffcb6b}.ds-log pre b{font-weight:400;color:#ff6259}.ds-log pre:focus-visible{outline:1px solid #f6f8ff}"
     }
   ],
   "narrative": {
-    "northStar": "Dark capture workspace",
-    "overview": "A live-capture-only native Windows workspace. Graphite setup surfaces and a darker transcript keep every app-owned region dark. Familiar controls, consistent alignment, and text-labeled states take precedence over decoration. The user explicitly rejects bright panels and fields.",
-    "keyCharacteristics": ["Dark task controls, fields, menus, and diagnostic output.", "Sans-serif interface text; monospace reserved for actual logs.", "Flat tonal layering and modest control corners.", "Persistent actions and honest capture/export states."],
-    "rules": [{"name": "The Two Voices Rule", "body": "Sans serves tasks and states; monospace serves the real chronological transcript.", "section": "typography"}],
-    "dos": ["Do preserve native keyboard focus, file pickers, DPI scaling, and window controls.", "Do keep the transcript clipped between its header and footer.", "Do expose selected filenames and text-labeled status.", "Do keep all app-owned surfaces dark; use pale text for contrast, not light backgrounds."],
-    "donts": ["Don't replace actual output with synthetic terminal decoration.", "Don't let a previous export imply that a failed current run succeeded.", "Don't make color the only indication of warnings or failure."]
+    "northStar": "Last Train Board",
+    "overview": "The capture is a night-metro departure board. Each real stage of the pipeline (Login, Session key, Drive Discs, Agents, W-Engines, Export) is a row on a matte black plate, and a run is watched the way a platform is watched: rows go from upcoming, to called, to arrived, each with its time and its count. The board replaces a log-first console in which progress hid in transcript lines; the real log is still there, directly underneath, in its own plain voice.\n\nZZZ-Fetcher is a native Windows desktop app drawn with egui. Nothing here is HTML or CSS. Every size in this file is an egui logical point that follows Windows DPI scaling and the app's zoom; the `px` strings in the frontmatter are portable representations of those points, not physical pixels and not styles the app uses. The app is dark only: it sets the dark theme on the window itself and has no light variant.\n\nThe mood is quiet, exact and nocturnal. Three near-black surfaces carry the structure, warm pale text carries the reading, and a single amber is kept for figures that are live. Controls stay native and familiar; the only authored motion is a brief amber settle on the row that has just arrived.",
+    "keyCharacteristics": [
+      "One board row per real capture stage, in the order the stages happen.",
+      "Amber only for live figures and the row being called.",
+      "Every state has a drawn mark and words; colour is never the only signal.",
+      "One line colour per stage, always beside the stage name.",
+      "Fixed-cell digits, so clocks, times and counts keep their columns.",
+      "Flat, matte and square-shouldered; a real log under the board, never a styled stand-in."
+    ],
+    "rules": [
+      {
+        "name": "The Live Amber Rule",
+        "body": "Amber marks a figure that is live or a row that is being called, and nothing else. It is never decoration, never a warning, and never a button.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Yellows Rule",
+        "body": "A caveat is written in the paler notice yellow and never sits beside amber in a headline. When a saved export has caveats, the headline stays in pale ink next to the amber elapsed time; the warning mark and the yellow words live on the affected row and in the notes under the board.",
+        "section": "colors"
+      },
+      {
+        "name": "The Mark And Words Rule",
+        "body": "Every state is a drawn shape plus a word: filled disc for Arrived, half-filled ring for the stage being called, open ring for Next and Waiting, ring with a bar for Not received, cross for Failed. A state that could only be told apart by colour is not finished.",
+        "section": "colors"
+      },
+      {
+        "name": "The Line Colour Rule",
+        "body": "A stage's colour is a 4-point bar directly left of its name. It never appears without the name and never changes with state.",
+        "section": "colors"
+      },
+      {
+        "name": "The Three Voices Rule",
+        "body": "Bahnschrift announces (the board, headings, labels, buttons), Segoe UI explains (prose and what the user types, picks or ticks), Consolas records (the log). A face is never borrowed for another's job.",
+        "section": "typography"
+      },
+      {
+        "name": "The Named Face Rule",
+        "body": "Every button label names the semibold Bahnschrift instance itself. egui draws button text in the body face whatever its button style says, so a button that does not name its face comes out in Segoe UI; that is a defect, not a variant.",
+        "section": "typography"
+      },
+      {
+        "name": "The Fixed Cell Rule",
+        "body": "Digits that tick or stack (the clock, elapsed time, arrival times, counts, walkthrough step numbers) are painted one glyph at a time in cells as wide as the widest digit, because egui cannot ask a font for tabular figures. Counts are grouped in thousands with a comma.",
+        "section": "typography"
+      },
+      {
+        "name": "The Matte Plate Rule",
+        "body": "The board is paint on a black plate, not a screen effect. No glow, no scanlines, no gradients, no glass.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep every app-owned surface dark, with the board plate as the darkest and the rail as the lightest.",
+      "Do give every state a drawn mark and a word, and keep each stage's line bar beside its name.",
+      "Do paint figures that tick or stack in fixed cells, and group counts in thousands.",
+      "Do keep one blue action on screen, and let it mean the next step.",
+      "Do say what to do in the row that is waiting for the user, in the board's own face.",
+      "Do name the semibold Bahnschrift face on every button label.",
+      "Do keep the real log under the board, with its header and footer always in place.",
+      "Do take every size as a logical point, and keep native focus, file dialogs, DPI scaling and window chrome."
+    ],
+    "donts": [
+      "Don't use amber for anything that is not a live figure or the row being called.",
+      "Don't tint a waiting row; the only amber field is the wash of an arrival.",
+      "Don't set the notice yellow beside amber in a headline.",
+      "Don't let colour be the only sign of a warning, a failure or an arrival.",
+      "Don't use pixel or dot-matrix fonts, or animate rows as split flaps.",
+      "Don't replace the real log with a styled stand-in, or wrap its lines.",
+      "Don't let an earlier export stand in for the result of the current run.",
+      "Don't add glow, gradients, shadows or light surfaces to the board or its surroundings."
+    ]
   }
 }

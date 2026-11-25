@@ -139,10 +139,17 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
                 };
             }
         };
-        let subscriber = crate::logging::subscriber(file.clone(), log);
+        // The file keeps full UTC timestamps; the window shows the local
+        // time the board's clock and arrival times use.
+        let subscriber = crate::logging::timed(
+            file.clone(),
+            crate::logging::Clock::Utc,
+            log,
+            crate::logging::Clock::LocalTime,
+        );
         let result = tracing::subscriber::with_default(subscriber, || {
             tracing::info!(
-                "Session {run_number} started · {} {} · {}",
+                "Capture {run_number} started · {} {} · {}",
                 crate::APP_NAME,
                 env!("CARGO_PKG_VERSION"),
                 chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
@@ -162,7 +169,7 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
             match outcome {
                 Ok(Ok(report)) => {
                     tracing::info!(
-                        "Session {run_number} finished: {}; complete={}, cancelled={}; saved {}",
+                        "Capture {run_number} finished: {}; complete={}, cancelled={}; saved {}",
                         report.exported,
                         report.complete,
                         report.cancelled(),
@@ -171,12 +178,12 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
                     Ok(report)
                 }
                 Ok(Err(error)) => {
-                    tracing::error!("Session {run_number} failed: {error}");
+                    tracing::error!("Capture {run_number} failed: {error}");
                     Err(summary(&error))
                 }
                 Err(panic) => {
                     let message = panic_message(panic);
-                    tracing::error!("Session {run_number} failed: {message}");
+                    tracing::error!("Capture {run_number} failed: {message}");
                     Err(message)
                 }
             }

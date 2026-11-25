@@ -1,5 +1,7 @@
 //! Native capture workspace. Each run owns its worker, stop signal and subscriber.
 
+mod board;
+mod first_run;
 mod log_sink;
 mod log_view;
 mod settings;
@@ -26,18 +28,22 @@ mod review {
 
 use crate::pipeline::CaptureSnapshot;
 use crate::session::{Options, RunReport};
+use board::Stop;
+use chrono::{DateTime, Local};
 use eframe::egui;
 use log_view::LogView;
 use settings::{Settings, Validation, absolute_from};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use theme::{ERROR, MUTED, SETTINGS, TERMINAL, helper_text, semibold_font};
+use theme::{ERROR, GROUND, MUTED, RAIL};
 use worker::{Completion, Worker};
 
 const MIN_WINDOW_SIZE: [f32; 2] = [760.0, 640.0];
 const DEFAULT_WINDOW_SIZE: [f32; 2] = [1120.0, 760.0];
-/// Below this width the setup column moves above the transcript.
+/// Below this width the setup rail becomes a strip above the board.
 const COMPACT_BELOW: f32 = 900.0;
+const HEADER_HEIGHT: f32 = 52.0;
+const RAIL_WIDTH: f32 = 272.0;
 
 pub fn launch(mut options: Options) -> Result<(), String> {
     let cwd =
@@ -87,6 +93,15 @@ enum Run {
     Saved(RunReport),
 }
 
+/// When a stage arrived, for its row on the board.
+#[derive(Clone, Copy)]
+struct Arrival {
+    at: DateTime<Local>,
+    /// The egui time of the arrival while its row still glows; `None` for a
+    /// row that is not animated.
+    lit: Option<f64>,
+}
+
 struct Desktop {
     settings: Settings,
     /// Whether a capture could start from `settings`; refreshed once per frame.
@@ -100,6 +115,14 @@ struct Desktop {
     /// after the run ends.
     progress: CaptureSnapshot,
     elapsed: Duration,
+    /// When each stage of the latest run arrived, in board order.
+    arrivals: [Option<Arrival>; Stop::ALL.len()],
+    /// The walkthrough takes the board's place until it is dismissed.
+    walkthrough_open: bool,
+    /// The dismissal is already on disk and need not be written again.
+    walkthrough_read: bool,
+    /// A fixed time for renderer previews; the wall clock otherwise.
+    frozen_clock: Option<DateTime<Local>>,
     log: LogView,
     /// The log file of the latest run, which may differ from the form by now.
     log_path: Option<PathBuf>,
@@ -110,7 +133,12 @@ struct Desktop {
 impl Desktop {
     fn new(options: Options, cwd: PathBuf) -> Self {
         let settings = Settings::new(options);
+        let walkthrough_read = first_run::read();
         Self {
+            arrivals: Default::default(),
+            walkthrough_open: !walkthrough_read,
+            walkthrough_read,
+            frozen_clock: None,
             advanced_open: settings.customized(),
             settings,
             validation: Validation::default(),
@@ -135,6 +163,28 @@ impl Desktop {
         matches!(self.run, Run::Active(_))
     }
 
+    fn now(&self) -> DateTime<Local> {
+        self.frozen_clock.unwrap_or_else(Local::now)
+    }
+
+    /// Close the walkthrough and remember, once, that it has been read.
+    fn dismiss_walkthrough(&mut self) {
+        self.walkthrough_open = false;
+        if !self.walkthrough_read {
+            self.walkthrough_read = true;
+            first_run::remember();
+        }
+    }
+
+    /// Stamp `stop` with the current time the first time it is seen arrived.
+    fn arrive(&mut self, stop: Stop, time: f64) {
+        let at = self.now();
+        self.arrivals[stop.index()].get_or_insert(Arrival {
+            at,
+            lit: Some(time),
+        });
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
         if self.busy() || self.close_pending {
             return;
@@ -149,15 +199,17 @@ impl Desktop {
         // The previous result goes; the transcript stays. File existence is
         // never treated as proof that this run wrote a successful export.
         self.notice = None;
+        self.dismiss_walkthrough();
         self.progress = CaptureSnapshot::default();
+        self.arrivals = Default::default();
         self.elapsed = Duration::ZERO;
         self.run_number += 1;
         self.log_path = Some(options.log.clone());
         self.log.push(
             format!(
-                "Session {} · Live capture · {}",
+                "Capture {} · {}",
                 self.run_number,
-                chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+                self.now().format("%Y-%m-%d %H:%M:%S")
             ),
             MUTED,
         );
@@ -168,8 +220,14 @@ impl Desktop {
         };
     }
 
+    /// Add an error to the log the way the capture's own events read.
+    fn log_error(&mut self, error: &str) {
+        let time = log_view::clock_time(self.now());
+        self.log.push(format!("{time} ERROR {error}"), ERROR);
+    }
+
     fn failed(&mut self, error: String) -> Run {
-        self.log.push(format!("ERROR {error}"), ERROR);
+        self.log_error(&error);
         Run::Failed(error)
     }
 
@@ -179,29 +237,38 @@ impl Desktop {
         }
     }
 
-    fn finish(&mut self, completion: Completion) {
+    fn finish(&mut self, completion: Completion, time: f64) {
         if let Some(error) = completion.log_error {
             let message = format!("The diagnostic log could not be fully saved: {error}");
-            self.log.push(format!("ERROR {message}"), ERROR);
+            self.log_error(&message);
             self.notice = Some(message);
         }
         self.run = match completion.result {
-            Ok(report) => Run::Saved(report),
+            Ok(report) => {
+                self.arrive(Stop::Export, time);
+                Run::Saved(report)
+            }
             Err(error) => self.failed(error),
         };
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        let time = ctx.input(|input| input.time);
         match std::mem::replace(&mut self.run, Run::Idle) {
             Run::Active(mut worker) => {
                 self.progress = worker.progress();
                 self.elapsed = worker.elapsed();
+                for stop in Stop::ALL {
+                    if view::reached(&self.progress, stop) {
+                        self.arrive(stop, time);
+                    }
+                }
                 let ended = worker.drain(|event| self.log.push_event(event));
                 self.log.note_dropped(worker.take_dropped());
                 if ended {
                     // The transcript is complete, so the result follows its
                     // final line, and joining cannot block the frame.
-                    self.finish(worker.join());
+                    self.finish(worker.join(), time);
                 } else {
                     self.run = Run::Active(worker);
                     ctx.request_repaint_after(Duration::from_millis(100));
@@ -237,37 +304,36 @@ impl eframe::App for Desktop {
         let compact = ui.available_width() < COMPACT_BELOW;
         egui::Panel::top("product_header")
             .resizable(false)
-            .exact_size(55.0)
-            .frame(egui::Frame::NONE.fill(SETTINGS).inner_margin(egui::Margin {
+            .exact_size(HEADER_HEIGHT)
+            .frame(egui::Frame::NONE.fill(RAIL).inner_margin(egui::Margin {
                 left: 20,
                 right: 20,
-                top: 12,
-                bottom: 10,
+                top: 11,
+                bottom: 11,
             }))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(crate::APP_NAME).font(semibold_font(24.0)));
-                    ui.label(helper_text(&self.version_label))
-                        .on_hover_text("Game version targeted by the bundled protocol assets; the installed client version is not detected.");
-                });
-            });
-        let setup_frame = egui::Frame::NONE.fill(SETTINGS).inner_margin(16);
+            .show(ui, |ui| self.header(ui));
         if compact {
-            egui::Panel::top("compact_capture_setup")
+            // As tall as its content, so the recording note and larger text
+            // scales never push a control out of reach.
+            egui::Panel::top("capture_strip")
                 .resizable(false)
-                .exact_size(if self.settings.record { 190.0 } else { 150.0 })
-                .frame(setup_frame)
-                .show(ui, |ui| self.setup(ui, true));
+                .frame(egui::Frame::NONE.fill(RAIL).inner_margin(egui::Margin {
+                    left: 16,
+                    right: 16,
+                    top: 8,
+                    bottom: 12,
+                }))
+                .show(ui, |ui| self.strip(ui));
         } else {
-            egui::Panel::left("setup_column")
+            egui::Panel::left("setup_rail")
                 .resizable(false)
-                .exact_size(310.0)
-                .frame(setup_frame)
-                .show(ui, |ui| self.setup(ui, false));
+                .exact_size(RAIL_WIDTH)
+                .frame(egui::Frame::NONE.fill(RAIL).inner_margin(18))
+                .show(ui, |ui| self.rail(ui));
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(TERMINAL).inner_margin(18))
-            .show(ui, |ui| self.transcript(ui, compact));
+            .frame(egui::Frame::NONE.fill(GROUND))
+            .show(ui, |ui| self.work_area(ui, compact));
     }
 }
 

@@ -9,6 +9,22 @@ importable by [zenless-optimizer](https://frzyc.github.io/zenless-optimizer/)
 Modeled after [reliquary-archiver](https://github.com/IceDynamix/reliquary-archiver)
 (HSR equivalent) and [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture).
 
+## unreleased
+
+- New departure-board interface. Each capture stage (Login, Session key, Drive
+  Discs, Agents, W-Engines, Export) has its own row that goes from Waiting to
+  Arrived with its time and count; the row the capture is waiting on says what
+  to do in the game.
+- A saved export shows a breakdown beside each count: Drive Discs and W-Engines
+  by rank, and how many Agents are at level 60. **Copy path** joins **Open
+  export folder**.
+- A three-step walkthrough opens on first launch and stays available under
+  **How it works**.
+- The setup rail edits the export filename and shows its folder; **Browse…**
+  changes the folder. The log sits under the board with the same controls.
+- Updated the app icon to match the night-metro departure-board palette and
+  square-shouldered geometry.
+
 ## version 1.3.0
 
 - Keep **Live output** prominent, with one stable **Start capture** / **Stop
@@ -107,11 +123,15 @@ Double-click `ZZZ-Fetcher.exe` and approve the Windows administrator prompt.
 1. Leave the game at its login screen.
 2. Choose your region (or Auto-detect) and an export destination.
 3. Click **Start capture**, then log into the game and open the inventory screens.
-4. Watch the terminal-like **Live output** pane. Capture stops automatically after
-   all inventory sections arrive, or use the same action's **Stop capture** state
-   to finish early. It becomes **Start new capture** after the run.
-5. After an export is saved, use **Open export folder** and import the JSON in
-   Zenless Optimizer → Settings → Upload.
+4. Watch the board. Each stage has a row: Login, Session key, Drive Discs,
+   Agents, W-Engines and Export. Capture stops automatically after all inventory
+   sections arrive, or use the same action's **Stop capture** state to finish
+   early. It becomes **Start new capture** after the run.
+5. After an export is saved, use **Open export folder** or **Copy path** and
+   import the JSON in Zenless Optimizer → Settings → Upload.
+
+The first launch opens a three-step walkthrough in place of the board. **Got it**
+closes it for good; **How it works** brings it back.
 
 The app supports **live capture only**. Saved ETL processing and recording replay
 have been removed; there is no mode selector. The interface is dark throughout.
@@ -123,25 +143,31 @@ limit, completion wait, login-time override, search window, and export source,
 and turns diagnostic recording off. Region and all file destinations are kept.
 **Done** closes the popup. Capture settings disable while capturing.
 
-Live status tells you when to log in, when the login is being read, and when
-inventory is arriving. Received sections show actual counts; missing sections
-say **waiting**. Saved results show the exported counts, filename, and any
-partial, stopped, or skipped-item notices. **Open export folder** appears after
-the current run confirms a saved export. Errors stay visible in the window.
-Closing during capture requests a stop and waits for capture cleanup.
+The headline above the board tells you when to log in, when the login is being
+read, and when inventory is arriving. A row reads **Waiting for you** with its
+instruction while the capture needs something from the game, then **Arrived**
+with the time and the actual count. After a save, each inventory row adds a
+breakdown of the exported items (Drive Discs and W-Engines by rank, Agents at
+level 60), the Export row shows the filename, and any partial, stopped, or
+skipped-item notices follow the board. A section that never arrived reads **Not
+received**. **Open export folder** and **Copy path** appear only after the
+current run confirms a saved export. Errors stay visible in the window. Closing
+during capture requests a stop and waits for capture cleanup.
 
 **Copy log** copies the retained transcript, **Auto-scroll** follows new lines,
 and **Clear view** clears the displayed lines while keeping saved files. The
 view retains up to 2000 lines and reports hidden lines or skipped display events;
 the saved log is independent. **Log folder** opens its location from the footer.
 
-The UI uses Segoe UI Regular/Semibold for readable native hierarchy and Consolas
-for the live transcript, with bundled fallbacks if Windows fonts are unavailable.
-Text follows Windows DPI scaling; Ctrl + `+` / `-` zooms the UI and Ctrl + `0`
-resets it. Wide windows show editable paths with filename helpers. Compact
-windows show an editable export filename that preserves the selected folder;
-hover for the full path or use **Browse…** to change folders. Long filenames and
-footer paths truncate to fit their available space.
+The UI uses Bahnschrift for the board, headings and buttons, Segoe UI for
+instructions and Consolas for the log, all read from Windows, with Segoe UI and
+bundled fallbacks if a font is unavailable. Text follows Windows DPI scaling;
+Ctrl + `+` / `-` zooms the UI and Ctrl + `0` resets it. The export field edits
+the filename and keeps the selected folder; the wide layout shows that folder
+underneath. Hover for the full path or use **Browse…** to change folders. Long
+filenames and footer paths truncate to fit their available space. Below 900
+points of width the setup rail becomes a strip above the board, and a very short
+window scrolls the board so the log keeps its place.
 
 The header shows the app name and distinguishes the app version from the game
 version targeted by the bundled protocol assets (`assets/lock.json`). It does not
@@ -180,7 +206,7 @@ you logged in. Live capture uses the timestamp of the observed login response.
 If no inventory can be exported, the desktop UI reports an error and leaves the
 output file untouched; command-line mode returns a failing exit code. If only part
 of the inventory was received, the app exports the available items and reports a
-warning. Live output and capture statistics remain visible in the desktop window.
+warning. The log and capture statistics remain visible in the desktop window.
 
 Exports replace the destination only after the complete JSON has been written.
 Capture failures can still export validated inventory received before the error,
