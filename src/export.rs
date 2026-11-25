@@ -3,6 +3,7 @@ mod contract;
 use crate::assets::IdMaps;
 use crate::data::{AgentInfo, DiscInfo, WeaponInfo};
 use crate::inventory::{Inventory, PerSection, Section};
+pub use contract::MAX_LEVEL;
 use contract::{Rarity, Skill, Slot, Stat, bounded, disc_stats, level_and_promotion};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -59,6 +60,9 @@ pub struct ZodWengine {
     pub location: String,
     pub lock: bool,
     pub id: String,
+    /// Read from the game id for the desktop summary; not part of the ZOD format.
+    #[serde(skip)]
+    pub rarity: Option<Rarity>,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,6 +80,60 @@ impl Zood {
     pub fn is_empty(&self) -> bool {
         self.discs.is_empty() && self.characters.is_empty() && self.wengines.is_empty()
     }
+
+    /// What the exported items are made of, for the desktop summary.
+    pub fn breakdown(&self) -> Breakdown {
+        let mut discs = RarityCounts::default();
+        for disc in &self.discs {
+            discs.add(disc.rarity);
+        }
+        // One W-Engine of unknown rank would make the split disagree with the
+        // exported total, so the split is then left out altogether.
+        let wengines =
+            self.wengines
+                .iter()
+                .try_fold(RarityCounts::default(), |mut counts, engine| {
+                    counts.add(engine.rarity?);
+                    Some(counts)
+                });
+        Breakdown {
+            discs,
+            wengines,
+            agents_at_max_level: self
+                .characters
+                .iter()
+                .filter(|agent| u32::from(agent.level) == contract::MAX_LEVEL)
+                .count(),
+        }
+    }
+}
+
+/// How many exported items hold each rank.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RarityCounts {
+    pub s: usize,
+    pub a: usize,
+    pub b: usize,
+}
+
+impl RarityCounts {
+    fn add(&mut self, rarity: Rarity) {
+        match rarity {
+            Rarity::S => self.s += 1,
+            Rarity::A => self.a += 1,
+            Rarity::B => self.b += 1,
+        }
+    }
+}
+
+/// A read-only summary of a saved export. The bundled game data carries no
+/// agent rank, so agents report how many reached the level cap instead.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Breakdown {
+    pub discs: RarityCounts,
+    /// `None` when a W-Engine's rank could not be read from its id.
+    pub wengines: Option<RarityCounts>,
+    pub agents_at_max_level: usize,
 }
 
 /// Items left out of the export, and why (unknown ids, bad stats...).
@@ -204,6 +262,7 @@ fn wengine(engine: &WeaponInfo, maps: &IdMaps, location: String) -> Result<ZodWe
         location,
         lock: false,
         id: format!("zzz_wengine_{}", engine.uid),
+        rarity: Rarity::of_wengine(engine.id),
     })
 }
 
@@ -311,6 +370,51 @@ mod tests {
         // Serializes with the ZOD envelope.
         let json = serde_json::to_string(&zood).unwrap();
         assert!(json.starts_with(r#"{"format":"ZOD","version":1,"source":"zzz-fetcher""#));
+    }
+
+    #[test]
+    fn breakdown_summarizes_the_export_without_changing_it() {
+        let maps = IdMaps::get();
+        let mut below_cap = agent(1011, 0, &[]);
+        below_cap.level = 55;
+        let agents = vec![agent(1021, 55, &[100]), below_cap];
+        let discs = vec![disc(
+            100,
+            31041,
+            11103,
+            &[(20103, 2), (12102, 1), (13103, 2), (13102, 3)],
+        )];
+        let engine = |id, uid| WeaponInfo {
+            id,
+            uid,
+            level: 60,
+            phase: 1,
+            modification: 5,
+        };
+        let wengines = vec![engine(12001, 55), engine(13009, 56), engine(14116, 57)];
+
+        let (zood, report) = build_zood(&agents, &discs, &wengines, maps, "test");
+        assert!(report.messages.is_empty(), "{:?}", report.messages);
+        let one = |s, a, b| RarityCounts { s, a, b };
+        assert_eq!(
+            zood.breakdown(),
+            Breakdown {
+                discs: one(1, 0, 0),
+                wengines: Some(one(1, 1, 1)),
+                agents_at_max_level: 1,
+            }
+        );
+        // The rank is for the window only; the optimizer never sees it.
+        let json = serde_json::to_value(&zood).unwrap();
+        assert!(json["wengines"][0].get("rarity").is_none());
+
+        // Every bundled W-Engine id follows the rank scheme the split relies on.
+        assert!(
+            maps.wengines
+                .keys()
+                .all(|id| Rarity::of_wengine(*id).is_some())
+        );
+        assert_eq!(Rarity::of_wengine(15001), None);
     }
 
     #[test]

@@ -106,6 +106,8 @@ pub enum RunError {
 pub struct RunReport {
     pub out: PathBuf,
     pub exported: PerSection<usize>,
+    /// What the exported items are made of.
+    pub breakdown: export::Breakdown,
     /// Items the optimizer contract rejected; the log says why.
     pub skipped: usize,
     /// Every inventory section was received.
@@ -227,6 +229,7 @@ fn export(
     Ok(RunReport {
         out,
         exported,
+        breakdown: zood.breakdown(),
         skipped: report.skipped.total(),
         complete,
         end,

@@ -10,10 +10,19 @@ try {
     $reviewRoot = Join-Path $projectRoot '.impeccable\review\usability'
     New-Item -ItemType Directory -Path $reviewRoot -Force | Out-Null
     $cases = @(
+        @{Name='desktop-first-run';State='first-run';Size='1120x760';Zoom='1'},
         @{Name='desktop-idle';State='idle';Size='1120x760';Zoom='1'},
-        @{Name='desktop-success';State='notes';Size='1120x760';Zoom='1'},
+        @{Name='desktop-login';State='login';Size='1120x760';Zoom='1'},
+        @{Name='desktop-capturing';State='capturing';Size='1120x760';Zoom='1'},
+        @{Name='desktop-arriving';State='arriving';Size='1120x760';Zoom='1'},
+        @{Name='desktop-success';State='success';Size='1120x760';Zoom='1'},
+        @{Name='desktop-partial';State='partial';Size='1120x760';Zoom='1'},
+        @{Name='desktop-error';State='error';Size='1120x760';Zoom='1'},
+        @{Name='narrow-capturing';State='capturing';Size='920x680';Zoom='1'},
+        @{Name='compact-first-run';State='first-run';Size='760x640';Zoom='1'},
         @{Name='compact-idle';State='idle';Size='760x640';Zoom='1'},
         @{Name='compact-capturing';State='capturing';Size='760x640';Zoom='1'},
+        @{Name='compact-success';State='notes';Size='760x640';Zoom='1'},
         @{Name='compact-settings';State='settings';Size='760x640';Zoom='1'},
         @{Name='compact-error';State='error';Size='760x640';Zoom='1'},
         @{Name='desktop-zoom';State='long-path';Size='1120x760';Zoom='1.5'}
