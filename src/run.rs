@@ -248,8 +248,7 @@ mod tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("zzz-session-{name}-{}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("zzz-run-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
         }
