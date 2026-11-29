@@ -72,7 +72,7 @@ pub(crate) mod testutil {
         let mut em = [0u8; KEY_SIZE];
         em[1] = 0x02;
         for (i, slot) in em.iter_mut().enumerate().skip(2) {
-            *slot = 0xAB ^ (i as u8); // non-zero padding bytes
+            *slot = 0xAB ^ u8::try_from(i).expect("KEY_SIZE fits in u8"); // non-zero padding bytes
         }
         let m_off = KEY_SIZE - plaintext.len();
         em[m_off - 1] = 0x00;
@@ -119,7 +119,7 @@ mod tests {
                 rng = rng
                     .wrapping_mul(6364136223846793005)
                     .wrapping_add(1442695040888963407);
-                (rng >> 33) as u8
+                ((rng >> 33) & 0xFF) as u8
             })
             .collect();
         assert!(decrypt_pkcs1v15(&garbage).is_none());

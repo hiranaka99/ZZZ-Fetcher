@@ -104,7 +104,7 @@ impl KcpStreams {
                 let peer = peers.entry((conv, token)).or_default();
                 if peer
                     .peer_una
-                    .is_none_or(|old| una.wrapping_sub(old) as i32 > 0)
+                    .is_none_or(|old| una.wrapping_sub(old).cast_signed() > 0)
                 {
                     peer.peer_una = Some(una);
                 }
@@ -173,7 +173,7 @@ impl KcpStreams {
 fn push_segment(stream: &mut Stream, sn: u32, frg: u8, data: Vec<u8>) {
     if stream
         .last_delivered
-        .is_some_and(|last| sn.wrapping_sub(last) as i32 <= 0)
+        .is_some_and(|last| sn.wrapping_sub(last).cast_signed() <= 0)
         || stream.rcv_buf.contains_key(&sn)
         || stream.rcv_queue.iter().any(|seg| seg.sn == sn)
     {
@@ -184,7 +184,7 @@ fn push_segment(stream: &mut Stream, sn: u32, frg: u8, data: Vec<u8>) {
         stream.rcv_nxt_known = true;
     }
 
-    let diff = sn.wrapping_sub(stream.rcv_nxt) as i32;
+    let diff = sn.wrapping_sub(stream.rcv_nxt).cast_signed();
     if diff >= 0 && !stream.rcv_buf.contains_key(&sn) {
         stream.rcv_buf.insert(sn, Segment { sn, frg, data });
         promote(stream);
@@ -220,7 +220,7 @@ fn drain_available(stream: &mut Stream, direction: Direction) -> Vec<Vec<u8>> {
         let distance = oldest.wrapping_sub(stream.rcv_nxt);
         let mut next = if let Some(una) = stream
             .peer_una
-            .filter(|&una| una.wrapping_sub(stream.rcv_nxt) as i32 > 0)
+            .filter(|&una| una.wrapping_sub(stream.rcv_nxt).cast_signed() > 0)
         {
             stream
                 .rcv_nxt
@@ -235,7 +235,7 @@ fn drain_available(stream: &mut Stream, direction: Direction) -> Vec<Vec<u8>> {
         // to that damaged message too. Discard it through its final sequence.
         if let Some(first) = stream.rcv_queue.front() {
             let after_message = first.sn.wrapping_add(u32::from(first.frg)).wrapping_add(1);
-            if after_message.wrapping_sub(next) as i32 > 0 {
+            if after_message.wrapping_sub(next).cast_signed() > 0 {
                 next = after_message;
             }
         }
@@ -243,7 +243,7 @@ fn drain_available(stream: &mut Stream, direction: Direction) -> Vec<Vec<u8>> {
         stream.rcv_queue.clear();
         stream
             .rcv_buf
-            .retain(|&sn, _| sn.wrapping_sub(next) as i32 >= 0);
+            .retain(|&sn, _| sn.wrapping_sub(next).cast_signed() >= 0);
         let discarded = before - stream.rcv_buf.len();
         stream.recovered_gaps += 1;
         stream.discarded_fragments += discarded as u64;
@@ -275,8 +275,8 @@ fn drain_messages(stream: &mut Stream) -> Vec<Vec<u8>> {
         }
 
         // Verify the fragment sequence: frg must run N-1, N-2, ..., 0.
-        let complete =
-            (0..expected_count).all(|i| stream.rcv_queue[i].frg == (expected_count - 1 - i) as u8);
+        let complete = (0..expected_count)
+            .all(|i| usize::from(stream.rcv_queue[i].frg) == expected_count - 1 - i);
 
         if !complete {
             // Corrupted sequence — drop the head and resync.
@@ -316,7 +316,7 @@ mod tests {
         d[9] = frg;
         d[10..12].copy_from_slice(&10u16.to_le_bytes()); // wnd
         d[16..20].copy_from_slice(&sn.to_le_bytes());
-        d[24..28].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        d[24..28].copy_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
         d.extend_from_slice(data);
         d
     }
@@ -591,8 +591,8 @@ mod tests {
     fn desync_resync_after_overflow() {
         let mut kcp = KcpStreams::new();
         // Fill the buffer past MAX_RCV_BUF with non-contiguous segments.
-        for i in 0..(MAX_RCV_BUF as u32 + 10) {
-            let d = push(1000 + i * 2, 0, &[i as u8]);
+        for i in 0..(u32::try_from(MAX_RCV_BUF).unwrap() + 10) {
+            let d = push(1000 + i * 2, 0, &i.to_le_bytes()[..1]);
             kcp.receive_payloads(&d, Direction::Incoming);
         }
         // After resync, rcv_nxt points into a gap. Pushing exactly the next

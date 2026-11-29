@@ -11,6 +11,10 @@ pub const UNIX_EPOCH_OFFSET_SECONDS: i64 = 62_135_596_800;
 
 /// Convert unix seconds into the seed the client's `Random` is constructed with.
 #[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "mirrors the client's (int32) cast, which keeps the low 32 bits"
+)]
 pub fn seed_from_unix_seconds(unix_seconds: i64) -> i32 {
     let total = unix_seconds.wrapping_add(UNIX_EPOCH_OFFSET_SECONDS);
     total as i32 // low 32 bits, matching `(int32)(total & 0xFFFFFFFF)`
@@ -23,7 +27,7 @@ pub fn seed_from_unix_seconds(unix_seconds: i64) -> i32 {
 pub fn client_rand_key(seed: i32) -> u64 {
     let mut rng = DotNetRandom::new(seed);
     let next_v = rng.next_upto_i32_max();
-    ((next_v as u32) as u64) << 32 | seed as u32 as u64
+    u64::from(next_v.cast_unsigned()) << 32 | u64::from(seed.cast_unsigned())
 }
 
 /// Classic .NET `System.Random` (additive lagged Fibonacci generator).
@@ -40,11 +44,7 @@ impl DotNetRandom {
     #[must_use]
     pub fn new(seed: i32) -> Self {
         let m_big = i32::MAX;
-        let subtraction = if seed == i32::MIN {
-            m_big
-        } else {
-            seed.unsigned_abs() as i32
-        };
+        let subtraction = if seed == i32::MIN { m_big } else { seed.abs() };
 
         let mut mj = Self::M_SEED - subtraction;
         let mut arr = [0i32; 56];
@@ -108,6 +108,10 @@ impl DotNetRandom {
 
     /// `(int32)(nextDouble() * i32::MAX)` — the first draw the client makes.
     #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "mirrors the client's (int32) cast of a double in [0, i32::MAX)"
+    )]
     pub fn next_upto_i32_max(&mut self) -> i32 {
         (self.next_double() * self.m_big as f64) as i32
     }
@@ -143,7 +147,7 @@ mod tests {
         let key = client_rand_key(42);
         let mut rng = DotNetRandom::new(42);
         let first = rng.next_upto_i32_max();
-        assert_eq!(key, ((first as u32) as u64) << 32 | 42u64);
+        assert_eq!(key, u64::from(first.cast_unsigned()) << 32 | 42u64);
     }
 
     #[test]
@@ -168,6 +172,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the expected values are the client's low-32-bit cast"
+    )]
     fn seed_from_unix_seconds_wraps() {
         // 1970-01-01 -> .NET ticks seconds offset
         assert_eq!(seed_from_unix_seconds(0), UNIX_EPOCH_OFFSET_SECONDS as i32);

@@ -174,8 +174,7 @@ mod tests {
 
     fn ethernet_frame(ip_payload: &[u8], ethertype: u16) -> Vec<u8> {
         let mut f = vec![0u8; 14];
-        f[12] = (ethertype >> 8) as u8;
-        f[13] = ethertype as u8;
+        f[12..14].copy_from_slice(&ethertype.to_be_bytes());
         f.extend_from_slice(ip_payload);
         f
     }
@@ -191,14 +190,14 @@ mod tests {
         let total_len = 20 + udp_len;
         let mut p = vec![0u8; 20];
         p[0] = 0x45;
-        p[2..4].copy_from_slice(&(total_len as u16).to_be_bytes());
+        p[2..4].copy_from_slice(&u16::try_from(total_len).unwrap().to_be_bytes());
         p[9] = 17; // UDP
         p[12..16].copy_from_slice(&src);
         p[16..20].copy_from_slice(&dst);
         let mut udp = Vec::new();
         udp.extend_from_slice(&src_port.to_be_bytes());
         udp.extend_from_slice(&dst_port.to_be_bytes());
-        udp.extend_from_slice(&(udp_len as u16).to_be_bytes());
+        udp.extend_from_slice(&u16::try_from(udp_len).unwrap().to_be_bytes());
         udp.extend_from_slice(&[0u8; 2]); // checksum (ignored)
         udp.extend_from_slice(payload);
         p.extend_from_slice(&udp);
@@ -227,7 +226,7 @@ mod tests {
     fn parses_ipv6_udp() {
         let mut p = vec![0u8; 40];
         p[0] = 0x60;
-        p[4..6].copy_from_slice(&((8 + 3) as u16).to_be_bytes()); // payload len
+        p[4..6].copy_from_slice(&(8u16 + 3).to_be_bytes()); // payload len
         p[6] = 17; // next header: UDP
         p[8..24].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]); // src
         p[24..40].copy_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]); // dst
@@ -292,7 +291,7 @@ mod tests {
         packet.extend_from_slice(&11u16.to_be_bytes());
         packet.extend_from_slice(&[0, 0]);
         packet.extend_from_slice(b"abc");
-        let len = (packet.len() - 40) as u16;
+        let len = u16::try_from(packet.len() - 40).unwrap();
         packet[4..6].copy_from_slice(&len.to_be_bytes());
         assert_eq!(parse_ip_packet(&packet).unwrap().2, b"abc");
 

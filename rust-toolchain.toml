@@ -1,0 +1,5 @@
+# Pinned so new Clippy lints arrive in a deliberate bump, not in an unrelated PR.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

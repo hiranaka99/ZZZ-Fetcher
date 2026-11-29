@@ -1,11 +1,12 @@
-[workspace]
-
 [package]
 name = "xtask"
 version = "0.1.0"
 edition = "2024"
 publish = false
 description = "Developer, build, asset, fixture, icon, and optimizer-verification tasks for ZZZ-Fetcher"
+
+[lints]
+workspace = true
 
 [dependencies]
 base64 = "0.22"
