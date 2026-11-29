@@ -221,6 +221,7 @@ updates still need compatibility checks.
 ## build
 
 ```powershell
+cargo xtask check                          # fmt, strict Clippy, and workspace tests (matches CI)
 cargo xtask build                          # release build and project-folder executable
 cargo test --workspace --locked            # app + xtask tests, incl. asset/fixture checks
 cargo clippy --workspace --all-targets --all-features -- -D warnings  # CI lint gate

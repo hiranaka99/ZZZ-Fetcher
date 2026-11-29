@@ -1,6 +1,6 @@
 //! The capture form: what the user typed, and whether a run can start from it.
 use super::theme::{TEXT, action, helper_text, label_row};
-use crate::session::Options;
+use crate::run::Options;
 use eframe::egui;
 use std::io;
 use std::path::{Path, PathBuf};

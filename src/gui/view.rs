@@ -10,7 +10,7 @@ use super::{Desktop, Run};
 use crate::export::{MAX_LEVEL, RarityCounts};
 use crate::inventory::Section;
 use crate::pipeline::{CaptureSnapshot, CaptureStage};
-use crate::session::RunReport;
+use crate::run::RunReport;
 use chrono::Timelike as _;
 use eframe::egui::{self, Color32, RichText, vec2};
 use std::time::Duration;
@@ -284,7 +284,7 @@ impl Desktop {
             .width(ui.available_width())
             .show_ui(ui, |ui| {
                 ui.selectable_value(region, None, "Auto-detect");
-                for name in crate::session::regions() {
+                for name in crate::run::regions() {
                     ui.selectable_value(region, Some(name.into()), name);
                 }
             })
