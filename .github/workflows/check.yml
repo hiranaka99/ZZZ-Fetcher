@@ -22,6 +22,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: samypr100/setup-dev-drive@v3
         with:
+          # Toolchain + crate sources + target outgrow the 2GB default (os error 112).
+          # The VHDX is dynamic, so unused space costs nothing.
+          drive-size: 8GB
           workspace-copy: true
           env-mapping: |
             CARGO_HOME,{{ DEV_DRIVE }}/.cargo
@@ -44,6 +47,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: samypr100/setup-dev-drive@v3
         with:
+          drive-size: 8GB
           workspace-copy: true
           env-mapping: |
             CARGO_HOME,{{ DEV_DRIVE }}/.cargo
