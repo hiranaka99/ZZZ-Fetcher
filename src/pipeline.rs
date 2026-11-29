@@ -12,7 +12,7 @@
 //!    correct one.
 
 use crate::assets::Datamine;
-use crate::crypto::session::Session;
+use crate::crypto::session::KeyRecovery;
 use crate::frame::Direction;
 use crate::inventory::{Inventory, InventoryEvent, PerSection};
 use crate::kcp::{ConnectionId, KcpStreams};
@@ -65,7 +65,7 @@ pub struct Stats {
 /// Accumulates everything the capture pipeline has decoded.
 #[derive(Debug)]
 pub struct Pipeline {
-    session: Session,
+    session: KeyRecovery,
     kcp: KcpStreams,
     proto: &'static Protocol,
     datamine: &'static Datamine,
@@ -82,7 +82,7 @@ impl Pipeline {
     #[must_use]
     pub fn new(region_filter: Option<String>, brute_window: i64) -> Self {
         Self {
-            session: Session::default(),
+            session: KeyRecovery::default(),
             kcp: KcpStreams::new(),
             proto: Protocol::get(),
             datamine: Datamine::get(),
@@ -162,7 +162,7 @@ impl Pipeline {
         if !expected && !plausible {
             return false;
         }
-        let Some(login) = Session::from_login(
+        let Some(login) = KeyRecovery::from_login(
             self.datamine,
             self.region_filter.as_deref(),
             &raw.body,
@@ -190,7 +190,7 @@ impl Pipeline {
     }
 
     /// Make `login` the active session; nothing from an earlier login survives.
-    fn start_session(&mut self, connection: ConnectionId, login: Session) {
+    fn start_session(&mut self, connection: ConnectionId, login: KeyRecovery) {
         if let Some(previous) = self.active_connection.replace(connection)
             && previous != connection
         {
@@ -231,7 +231,7 @@ impl Pipeline {
         }
         Ok(())
     }
-    pub fn session(&self) -> &Session {
+    pub fn session(&self) -> &KeyRecovery {
         &self.session
     }
     pub fn generation(&self) -> u64 {
