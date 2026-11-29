@@ -22,7 +22,7 @@ mod pipeline;
 #[cfg(windows)]
 mod platform;
 mod proto;
-mod session;
+mod run;
 #[cfg(test)]
 mod testutil;
 mod wire;
@@ -44,7 +44,7 @@ struct Cli {
     gui: bool,
 
     #[command(flatten)]
-    options: session::Options,
+    options: run::Options,
 }
 
 fn main() -> ExitCode {
@@ -77,7 +77,7 @@ fn main() -> ExitCode {
 }
 
 #[cfg(windows)]
-fn run_desktop(options: session::Options) -> ExitCode {
+fn run_desktop(options: run::Options) -> ExitCode {
     match gui::launch(options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -88,12 +88,12 @@ fn run_desktop(options: session::Options) -> ExitCode {
 }
 
 #[cfg(not(windows))]
-fn run_desktop(_: session::Options) -> ExitCode {
+fn run_desktop(_: run::Options) -> ExitCode {
     eprintln!("The desktop UI requires Windows 10/11.");
     ExitCode::FAILURE
 }
 
-fn run_console(options: &session::Options) -> ExitCode {
+fn run_console(options: &run::Options) -> ExitCode {
     let log_file = match logging::open_log(&options.log) {
         Ok(file) => file,
         Err(e) => {
@@ -115,7 +115,7 @@ fn run_console(options: &session::Options) -> ExitCode {
         tracing::error!("Cannot install Ctrl+C handler: {error}");
         return ExitCode::FAILURE;
     }
-    match session::run(options, &stop, |_| {}) {
+    match run::run(options, &stop, |_| {}) {
         // A capture error after inventory arrived is already in the log; the
         // export was saved, but the run still did not succeed.
         Ok(report) if report.failure().is_some() => ExitCode::FAILURE,
