@@ -7,7 +7,7 @@ use crate::capture::CaptureEnd;
 use crate::export::{Breakdown, RarityCounts};
 use crate::inventory::{PerSection, Section};
 use crate::pipeline::{CaptureSnapshot, CaptureStage};
-use crate::session::{RunError, RunReport};
+use crate::run::{RunError, RunReport};
 use chrono::{DateTime, Local, TimeZone as _};
 use eframe::egui;
 use std::sync::atomic::Ordering;
