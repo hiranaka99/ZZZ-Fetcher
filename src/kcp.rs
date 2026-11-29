@@ -40,6 +40,12 @@ struct Stream {
     discarded_fragments: u64,
 }
 
+impl Stream {
+    fn buffered(&self) -> usize {
+        self.rcv_buf.len() + self.rcv_queue.len()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ConnectionId {
     pub conversation: u32,
@@ -61,11 +67,11 @@ pub struct Diagnostics {
     pub discarded_fragments: u64,
 }
 
-/// Independent reassembly state per (conversation, token, direction).
+/// Independent reassembly state per connection and direction.
 #[derive(Debug, Default)]
 pub struct KcpStreams {
-    incoming: BTreeMap<(u32, u32), Stream>,
-    outgoing: BTreeMap<(u32, u32), Stream>,
+    incoming: BTreeMap<ConnectionId, Stream>,
+    outgoing: BTreeMap<ConnectionId, Stream>,
 }
 
 impl KcpStreams {
@@ -96,12 +102,14 @@ impl KcpStreams {
             }
 
             if (CMD_PUSH..=CMD_WINS).contains(&cmd) {
-                let conv = u32::from_le_bytes(h[0..4].try_into().unwrap());
-                let token = u32::from_le_bytes(h[4..8].try_into().unwrap());
+                let connection = ConnectionId {
+                    conversation: u32::from_le_bytes(h[0..4].try_into().unwrap()),
+                    token: u32::from_le_bytes(h[4..8].try_into().unwrap()),
+                };
                 // UNA is the sender's next expected sequence in the opposite
                 // direction. Below it, missing capture segments have already
                 // reached the game and will not be retransmitted by KCP.
-                let peer = peers.entry((conv, token)).or_default();
+                let peer = peers.entry(connection).or_default();
                 if peer
                     .peer_una
                     .is_none_or(|old| una.wrapping_sub(old).cast_signed() > 0)
@@ -109,7 +117,7 @@ impl KcpStreams {
                     peer.peer_una = Some(una);
                 }
                 if cmd == CMD_PUSH && len > 0 {
-                    let stream = streams.entry((conv, token)).or_default();
+                    let stream = streams.entry(connection).or_default();
                     let payload = data[offset + HEADER_SIZE..offset + HEADER_SIZE + len].to_vec();
                     push_segment(stream, sn, frg, payload);
                 }
@@ -126,31 +134,38 @@ impl KcpStreams {
         ]
         .into_iter()
         .flat_map(|(direction, streams)| {
-            streams
-                .iter_mut()
-                .flat_map(move |(&(conversation, token), stream)| {
-                    drain_available(stream, direction)
-                        .into_iter()
-                        .map(move |payload| ReassembledMessage {
-                            connection: ConnectionId {
-                                conversation,
-                                token,
-                            },
-                            direction,
-                            payload,
-                        })
-                })
+            streams.iter_mut().flat_map(move |(&connection, stream)| {
+                drain_available(stream, direction)
+                    .into_iter()
+                    .map(move |payload| ReassembledMessage {
+                        connection,
+                        direction,
+                        payload,
+                    })
+            })
         })
         .collect()
     }
 
-    pub fn diagnostics(&self) -> Diagnostics {
-        let buffered = |streams: &BTreeMap<_, Stream>| {
-            streams
-                .values()
-                .map(|s| s.rcv_buf.len() + s.rcv_queue.len())
-                .sum()
+    /// Drop any reassembly streams held for `connection` in both directions.
+    pub fn forget(&mut self, connection: ConnectionId) {
+        self.incoming.remove(&connection);
+        self.outgoing.remove(&connection);
+    }
+
+    /// Count buffered fragments held for `connection` in `direction`.
+    #[must_use]
+    pub fn buffered(&self, connection: ConnectionId, direction: Direction) -> usize {
+        let streams = match direction {
+            Direction::Incoming => &self.incoming,
+            Direction::Outgoing => &self.outgoing,
         };
+        streams.get(&connection).map_or(0, Stream::buffered)
+    }
+
+    pub fn diagnostics(&self) -> Diagnostics {
+        let buffered =
+            |streams: &BTreeMap<ConnectionId, Stream>| streams.values().map(Stream::buffered).sum();
         Diagnostics {
             buffered_incoming: buffered(&self.incoming),
             buffered_outgoing: buffered(&self.outgoing),
@@ -239,7 +254,7 @@ fn drain_available(stream: &mut Stream, direction: Direction) -> Vec<Vec<u8>> {
                 next = after_message;
             }
         }
-        let before = stream.rcv_buf.len() + stream.rcv_queue.len();
+        let before = stream.buffered();
         stream.rcv_queue.clear();
         stream
             .rcv_buf
@@ -635,7 +650,15 @@ mod tests {
         let m = kcp.receive_payloads(&out1, Direction::Outgoing);
         assert_eq!(m, vec![b"done".to_vec()]);
         // Incoming still holds its lone fragment, waiting for the partner.
-        assert_eq!(kcp.incoming[&(1, 2)].rcv_queue.len(), 1);
+        assert_eq!(
+            kcp.incoming[&ConnectionId {
+                conversation: 1,
+                token: 2
+            }]
+                .rcv_queue
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -670,9 +693,58 @@ mod tests {
         // After resync, rcv_nxt points into a gap. Pushing exactly the next
         // expected sn must be accepted and emitted (the buffer already holds
         // the following segment, which is promoted alongside it).
-        let next_sn = kcp.incoming[&(1, 2)].rcv_nxt;
+        let next_sn = kcp.incoming[&ConnectionId {
+            conversation: 1,
+            token: 2,
+        }]
+            .rcv_nxt;
         let d = push(next_sn, 0, b"next");
         let m = kcp.receive_payloads(&d, Direction::Incoming);
         assert!(m.iter().any(|x| x == b"next"));
+    }
+
+    #[test]
+    fn forgetting_a_connection_clears_both_directions_without_touching_others() {
+        let mut kcp = KcpStreams::new();
+        let conn_a = ConnectionId {
+            conversation: 1,
+            token: 2,
+        };
+        let conn_b = ConnectionId {
+            conversation: 3,
+            token: 4,
+        };
+
+        for conn in [conn_a, conn_b] {
+            assert!(
+                kcp.receive(&testutil::push(conn, 0, 1, b"first "), Direction::Incoming)
+                    .is_empty()
+            );
+            assert!(
+                kcp.receive(&testutil::push(conn, 0, 1, b"out "), Direction::Outgoing)
+                    .is_empty()
+            );
+            assert_eq!(kcp.buffered(conn, Direction::Incoming), 1);
+            assert_eq!(kcp.buffered(conn, Direction::Outgoing), 1);
+        }
+
+        kcp.forget(conn_a);
+        assert_eq!(kcp.buffered(conn_a, Direction::Incoming), 0);
+        assert_eq!(kcp.buffered(conn_a, Direction::Outgoing), 0);
+        assert_eq!(kcp.buffered(conn_b, Direction::Incoming), 1);
+        assert_eq!(kcp.buffered(conn_b, Direction::Outgoing), 1);
+
+        let in_b = kcp.receive(&testutil::push(conn_b, 1, 0, b"msg"), Direction::Incoming);
+        assert_eq!(in_b.len(), 1);
+        assert_eq!(in_b[0].connection, conn_b);
+        assert_eq!(in_b[0].payload, b"first msg");
+
+        let out_b = kcp.receive(&testutil::push(conn_b, 1, 0, b"done"), Direction::Outgoing);
+        assert_eq!(out_b.len(), 1);
+        assert_eq!(out_b[0].connection, conn_b);
+        assert_eq!(out_b[0].payload, b"out done");
+
+        assert_eq!(kcp.buffered(conn_b, Direction::Incoming), 0);
+        assert_eq!(kcp.buffered(conn_b, Direction::Outgoing), 0);
     }
 }
