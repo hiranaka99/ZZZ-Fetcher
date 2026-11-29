@@ -27,7 +27,7 @@ pub enum MessageError {
 }
 
 /// A structurally split (still-XORed) game message.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct RawFrame {
     pub cmd: u16,
     /// The body bytes, still obfuscated with the active pad.

@@ -3,7 +3,7 @@
 use crate::assets::{Datamine, IdMaps};
 use crate::capture::{self, CaptureEnd, CaptureError};
 use crate::inventory::PerSection;
-use crate::pipeline::{CaptureSnapshot, DEFAULT_BRUTE_WINDOW, Pipeline};
+use crate::pipeline::{CaptureSessionConfig, CaptureSnapshot, DEFAULT_BRUTE_WINDOW, Pipeline};
 use crate::{export, persist};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -143,7 +143,11 @@ pub fn run(
         .map(capture::parse_anchor)
         .transpose()
         .map_err(RunError::Anchor)?;
-    let mut pipeline = Pipeline::new(options.region.clone(), options.brute_window);
+    let mut pipeline = Pipeline::new(CaptureSessionConfig {
+        region_filter: options.region.clone(),
+        anchor_override: anchor,
+        brute_window: options.brute_window,
+    });
 
     // Validate/create recordings before starting the privileged capture source.
     let mut recording = options
@@ -163,7 +167,6 @@ pub fn run(
         &mut pipeline,
         &mut source,
         capture::RunOptions {
-            anchor,
             limits: Some(capture::LiveLimits {
                 timeout: Duration::from_secs(options.timeout),
                 grace: Duration::from_secs(options.grace),
@@ -175,7 +178,7 @@ pub fn run(
     );
     tracing::info!("capture ended: {end:?}");
     pipeline.log_diagnostics();
-    match pipeline.session().region() {
+    match pipeline.region() {
         Some(region) => tracing::info!("region: {region}"),
         None => tracing::warn!(
             "no login handshake could be decoded; check capture order and protocol compatibility"
@@ -287,7 +290,7 @@ mod tests {
         let scratch = Scratch::new("empty");
         let out = scratch.0.join("export.json");
         std::fs::write(&out, "previous export").unwrap();
-        let pipeline = Pipeline::new(None, DEFAULT_BRUTE_WINDOW);
+        let pipeline = Pipeline::new(CaptureSessionConfig::default());
 
         let quiet = export(&pipeline, CaptureEnd::TimedOut, &out, "test").unwrap_err();
         assert!(matches!(quiet, RunError::NothingCaptured));
@@ -303,7 +306,7 @@ mod tests {
         let scratch = Scratch::new("partial");
         let out = scratch.0.join("export.json");
         let fixture = fixture();
-        let mut pipeline = Pipeline::new(None, DEFAULT_BRUTE_WINDOW);
+        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
         for datagram in &fixture.datagrams {
             pipeline.feed_datagram(datagram.direction, &datagram.payload, fixture.anchor);
         }
