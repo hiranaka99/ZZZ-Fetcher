@@ -24,22 +24,22 @@ constants and checked against Rust export rules by the test suite.
 Validate the current snapshot offline:
 
 ```powershell
-python scripts/update_assets.py --check
-python scripts/generate_fixture.py --check
+cargo xtask update-assets --check
+cargo xtask generate-fixture --check
 ```
 
 Reproduce the current snapshot from its pinned sources:
 
 ```powershell
-python scripts/update_assets.py --refresh
+cargo xtask update-assets --refresh
 ```
 
 For a game/optimizer update, review and change the revisions, source URLs,
 bundle URL and version labels in `lock.json`, then run:
 
 ```powershell
-python scripts/update_assets.py --refresh --accept-new-hashes
-python scripts/generate_fixture.py
+cargo xtask update-assets --refresh --accept-new-hashes
+cargo xtask generate-fixture
 cargo test --locked
 ```
 
@@ -49,7 +49,8 @@ before replacing bundled files; the lock is written last so an interrupted
 refresh is detected by `--check`. Missing metadata, incompatible protocol
 layouts, changed extraction shapes and changed source hashes fail explicitly.
 
-The synthetic fixture contains no account data. Its checked-in Python generator
-uses independent protobuf, RSA and MT19937-64 implementations plus a .NET Random
-reference value. It covers duplicates, fragmentation, short responses and
-delayed packets, and represents a valid S-rank level-15 disc.
+The synthetic fixture contains no account data. Its checked-in `xtask` generator
+is independent of the `zzz-fetcher` crate and uses standalone protobuf, RSA and
+MT19937-64 implementations plus a .NET Random reference value. It covers
+duplicates, fragmentation, short responses and delayed packets, and represents a
+valid S-rank level-15 disc.

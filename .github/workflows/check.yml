@@ -8,13 +8,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python scripts/update_assets.py --check
-      - run: python scripts/generate_fixture.py --check
+      - run: cargo run --locked --manifest-path xtask/Cargo.toml -- update-assets --check
+      - run: cargo run --locked --manifest-path xtask/Cargo.toml -- generate-fixture --check
       - run: cargo fmt -- --check
+      - run: cargo fmt --manifest-path xtask/Cargo.toml -- --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --manifest-path xtask/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo test --locked
         env:
           __COMPAT_LAYER: RunAsInvoker
+      - run: cargo test --manifest-path xtask/Cargo.toml --locked
