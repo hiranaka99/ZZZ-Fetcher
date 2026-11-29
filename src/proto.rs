@@ -324,7 +324,7 @@ impl ProtoEntry {
     /// The field carrying a response's status code: its only `int32`.
     ///
     /// The upstream datamine does not name this field, so the rule lives here
-    /// and `scripts/update_assets.py` rejects any asset refresh in which an
+    /// and `cargo xtask update-assets` rejects any asset refresh in which an
     /// inventory response stops having exactly one `int32`.
     #[must_use]
     pub fn status_field(&self) -> Option<u32> {

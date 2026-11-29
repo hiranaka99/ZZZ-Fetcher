@@ -1,7 +1,7 @@
 {
   "source": "resources/app-icon.svg",
   "origin": "Original ZZZ-Fetcher geometric Z monogram inside a Service Line Blue drive-disc ring with a live amber node on a matte black plate and graphite rail housing, authored as resources/app-icon.svg. No external artwork or font glyphs.",
-  "generator": "scripts/generate_icon.py",
+  "generator": "cargo xtask generate-icon",
   "sizes": [
     16,
     20,
