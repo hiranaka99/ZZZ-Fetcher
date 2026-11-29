@@ -19,26 +19,25 @@ pub struct LiveLimits {
 }
 #[derive(Default)]
 pub struct RunOptions {
-    pub anchor: Option<i64>,
     pub limits: Option<LiveLimits>,
 }
 
 #[derive(Default)]
 struct StopPolicy {
     complete_since: Option<Duration>,
-    generation: u64,
+    capture_session: u64,
 }
 impl StopPolicy {
     fn check(
         &mut self,
         elapsed: Duration,
-        generation: u64,
+        capture_session: u64,
         complete: bool,
         limits: &LiveLimits,
     ) -> Option<CaptureEnd> {
-        if self.generation != generation || !complete {
+        if self.capture_session != capture_session || !complete {
             self.complete_since = None;
-            self.generation = generation;
+            self.capture_session = capture_session;
         }
         if !limits.timeout.is_zero() && elapsed >= limits.timeout {
             return Some(CaptureEnd::TimedOut);
@@ -78,8 +77,12 @@ pub fn run(
             break CaptureEnd::Cancelled;
         }
         if let Some(limits) = &options.limits
-            && let Some(reason) =
-                policy.check(elapsed, pipeline.generation(), pipeline.complete(), limits)
+            && let Some(reason) = policy.check(
+                elapsed,
+                pipeline.capture_session_number(),
+                pipeline.complete(),
+                limits,
+            )
         {
             break reason;
         }
@@ -97,11 +100,7 @@ pub fn run(
                         break CaptureEnd::Failed(CaptureError::io("write recording", e));
                     }
                 }
-                pipeline.feed_datagram(
-                    record.direction,
-                    &record.payload,
-                    options.anchor.unwrap_or(record.timestamp),
-                );
+                pipeline.feed_datagram(record.direction, &record.payload, record.timestamp);
             }
             Ok(Poll::Idle) => {}
             #[cfg(test)]
@@ -133,6 +132,7 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::capture::TimedDatagram;
+    use crate::pipeline::CaptureSessionConfig;
 
     #[test]
     fn grace_restarts_after_a_new_login_or_lost_completion() {
@@ -176,7 +176,7 @@ mod tests {
         let mut source = FixtureSource {
             packets: packets.into_iter(),
         };
-        let mut pipeline = Pipeline::new(None, 10);
+        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
         let mut snapshots = Vec::new();
         assert!(matches!(
             run(
@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn disconnect_is_a_failure_and_cancellation_still_finishes() {
         let mut source = BrokenSource { finished: false };
-        let mut pipeline = Pipeline::new(None, 10);
+        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
         assert!(matches!(
             run(
                 &mut pipeline,
@@ -307,7 +307,7 @@ mod tests {
         let mut source = Source { finished: false };
         let mut writer = Writer { flushed: false };
         let end = run(
-            &mut Pipeline::new(None, 10),
+            &mut Pipeline::new(CaptureSessionConfig::default()),
             &mut source,
             RunOptions::default(),
             Some(&mut writer),

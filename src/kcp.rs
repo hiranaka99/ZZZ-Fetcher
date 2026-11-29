@@ -296,6 +296,76 @@ fn drain_messages(stream: &mut Stream) -> Vec<Vec<u8>> {
 }
 
 #[cfg(test)]
+pub mod testutil {
+    use super::{CMD_PUSH, ConnectionId, HEADER_SIZE};
+
+    fn header(connection: ConnectionId, cmd: u8, sn: u32) -> Vec<u8> {
+        let mut d = vec![0u8; HEADER_SIZE];
+        d[0..4].copy_from_slice(&connection.conversation.to_le_bytes());
+        d[4..8].copy_from_slice(&connection.token.to_le_bytes());
+        d[8] = cmd;
+        d[16..20].copy_from_slice(&sn.to_le_bytes());
+        d
+    }
+
+    fn map_segments(datagram: &[u8], mut edit: impl FnMut(&mut [u8])) -> Vec<u8> {
+        let mut out = datagram.to_vec();
+        let mut offset = 0;
+        while out.len() - offset >= HEADER_SIZE {
+            let len =
+                u32::from_le_bytes(out[offset + 24..offset + 28].try_into().unwrap()) as usize;
+            if out.len() - offset - HEADER_SIZE < len {
+                break;
+            }
+            edit(&mut out[offset..offset + HEADER_SIZE]);
+            offset += HEADER_SIZE + len;
+        }
+        out
+    }
+
+    /// Build a raw KCP push datagram for `connection`.
+    pub fn push(connection: ConnectionId, sn: u32, frg: u8, data: &[u8]) -> Vec<u8> {
+        let mut d = header(connection, CMD_PUSH, sn);
+        d[9] = frg;
+        d[10..12].copy_from_slice(&10u16.to_le_bytes()); // wnd
+        d[24..28].copy_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        d.extend_from_slice(data);
+        d
+    }
+
+    /// Build a raw KCP acknowledgement datagram for `connection`.
+    pub fn ack(connection: ConnectionId, sn: u32, una: u32) -> Vec<u8> {
+        let mut d = header(connection, 82, sn);
+        d[20..24].copy_from_slice(&una.to_le_bytes());
+        d
+    }
+
+    /// Read the connection identifier from a KCP datagram's first header.
+    pub fn connection_of(datagram: &[u8]) -> ConnectionId {
+        ConnectionId {
+            conversation: u32::from_le_bytes(datagram[0..4].try_into().unwrap()),
+            token: u32::from_le_bytes(datagram[4..8].try_into().unwrap()),
+        }
+    }
+
+    /// Return a copy of `datagram` tagged with `connection`.
+    pub fn with_connection(datagram: &[u8], connection: ConnectionId) -> Vec<u8> {
+        map_segments(datagram, |h| {
+            h[0..4].copy_from_slice(&connection.conversation.to_le_bytes());
+            h[4..8].copy_from_slice(&connection.token.to_le_bytes());
+        })
+    }
+
+    /// Return a copy of `datagram` with every segment's `sn` shifted by `delta`.
+    pub fn with_shifted_sn(datagram: &[u8], delta: u32) -> Vec<u8> {
+        map_segments(datagram, |h| {
+            let sn = u32::from_le_bytes(h[16..20].try_into().unwrap());
+            h[16..20].copy_from_slice(&sn.wrapping_add(delta).to_le_bytes());
+        })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     impl KcpStreams {
@@ -309,24 +379,26 @@ mod tests {
 
     /// Build a raw KCP push datagram.
     fn push(sn: u32, frg: u8, data: &[u8]) -> Vec<u8> {
-        let mut d = vec![0u8; HEADER_SIZE];
-        d[0..4].copy_from_slice(&1u32.to_le_bytes()); // conv
-        d[4..8].copy_from_slice(&2u32.to_le_bytes()); // token
-        d[8] = CMD_PUSH;
-        d[9] = frg;
-        d[10..12].copy_from_slice(&10u16.to_le_bytes()); // wnd
-        d[16..20].copy_from_slice(&sn.to_le_bytes());
-        d[24..28].copy_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
-        d.extend_from_slice(data);
-        d
+        testutil::push(
+            ConnectionId {
+                conversation: 1,
+                token: 2,
+            },
+            sn,
+            frg,
+            data,
+        )
     }
 
     fn ack(sn: u32) -> Vec<u8> {
-        let mut d = vec![0u8; HEADER_SIZE];
-        d[0..4].copy_from_slice(&1u32.to_le_bytes());
-        d[8] = 82; // ack
-        d[16..20].copy_from_slice(&sn.to_le_bytes());
-        d
+        testutil::ack(
+            ConnectionId {
+                conversation: 1,
+                token: 0,
+            },
+            sn,
+            0,
+        )
     }
 
     #[test]
