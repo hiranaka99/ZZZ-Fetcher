@@ -101,7 +101,7 @@ mod tests {
         p[0..4].copy_from_slice(b"ZZZ!"); // magic (unused)
         p[4..6].copy_from_slice(&cmd.to_be_bytes());
         p[6..8].copy_from_slice(&head_length.to_be_bytes());
-        p[8..12].copy_from_slice(&(body.len() as u32).to_be_bytes());
+        p[8..12].copy_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
         if head_length != 0 {
             p.extend(std::iter::repeat_n(0xAA, head_length as usize));
         }

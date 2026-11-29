@@ -141,7 +141,9 @@ impl InventoryEvent {
             if value != 0 {
                 return Err(format!(
                     "command {} returned status {}",
-                    msg.cmd, value as i32
+                    msg.cmd,
+                    // Negative int32 statuses are sign-extended to 64 bits on the wire.
+                    value.cast_signed()
                 ));
             }
         }
