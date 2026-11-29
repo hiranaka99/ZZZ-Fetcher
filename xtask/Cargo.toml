@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
-num-bigint = "0.4"
+num-bigint = "0.5"
 png = "0.18"
 regex = "1"
 resvg = "0.47"
