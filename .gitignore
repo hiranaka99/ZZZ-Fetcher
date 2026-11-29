@@ -1,7 +1,6 @@
 # Build output (the Windows executable is attached to GitHub releases).
 /target/
-/scripts/node_modules/
-/scripts/__pycache__/
+/xtask/target/
 /zzz-fetcher.exe
 /ZZZ-Fetcher.exe
 /.impeccable/review/

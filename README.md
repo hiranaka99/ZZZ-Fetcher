@@ -108,11 +108,11 @@ To build it from source with Rust and the Visual Studio C++ build tools
 installed, run:
 
 ```powershell
-.\build.ps1
+cargo xtask build
 ```
 
 Cargo alone puts the executable in `target\release\zzz-fetcher.exe`;
-`build.ps1` copies it into the project folder as `ZZZ-Fetcher.exe`. Game assets and
+`cargo xtask build` copies it into the project folder as `ZZZ-Fetcher.exe`. Game assets and
 the app icon are embedded, so the executable can be used on its own.
 
 ## desktop app
@@ -283,11 +283,11 @@ updates still need compatibility checks.
 ## build
 
 ```powershell
-.\build.ps1                 # release build and project-folder executable
-cargo test --locked          # unit tests and synthetic capture regression
-cargo build --release --locked # target/release/zzz-fetcher.exe only
-python scripts/update_assets.py --check # offline snapshot validation
-python scripts/generate_fixture.py --check # independent fixture validation
+cargo xtask build                          # release build and project-folder executable
+cargo test --locked                        # unit tests and synthetic capture regression
+cargo build --release --locked             # target/release/zzz-fetcher.exe only
+cargo xtask update-assets --check          # offline snapshot validation
+cargo xtask generate-fixture --check       # independent fixture validation
 ```
 
 The Windows SDK resource compiler is required to embed the administrator and
@@ -297,27 +297,25 @@ and remove it afterward. Do not apply that override to normal live capture.
 
 The original app icon is `resources/app-icon.svg`; committed PNG and multi-size
 ICO exports provide the window/taskbar and executable icons. To regenerate them,
-install developer-only `Pillow` and `resvg-py`, then run
-`python scripts/generate_icon.py`. Normal builds and app startup need neither.
+run `cargo xtask generate-icon`. Normal builds and app startup do not run `xtask`.
 
 The internal Cargo package, default log filename, and export `source` identifier
 remain `zzz-fetcher`; the visible application name and copied executable use
 `ZZZ-Fetcher`.
 
 Developer-only native UI previews use the actual renderer with synthetic status,
-inventory, paths, and log lines; they do not start a game capture. With Cargo
-dependencies cached and developer-only `Pillow` installed, run:
+inventory, paths, and log lines; they do not start a game capture. Run:
 
 ```powershell
-.\scripts\preview_ui.ps1
+cargo xtask preview-ui
 ```
 
-The script builds the optional `ui-review` feature and writes seven PNGs to
-`.impeccable/review/usability`: desktop idle and saved-with-notes states, compact
-idle/capturing/settings/error states, and a 150% zoom case with a long invalid
-destination. Use `-NoBuild` to reuse a preview build. Normal release builds
-exclude this feature and its synthetic data. These previews verify layout and
-states, not live protocol compatibility.
+The task builds the optional `ui-review` feature and writes 16 PNGs to
+`.impeccable/review/usability` covering desktop, narrow, compact, and 150% zoom
+states. Use `--no-build` to reuse a preview build (and `--offline` when offline
+with cached Cargo dependencies). Normal release builds exclude this feature and
+its synthetic data. These previews verify layout and states, not live protocol
+compatibility.
 
 The Windows CI workflow runs formatting, strict Clippy, tests, and asset/fixture
 checks. Export rules have regression coverage against the pinned optimizer's
@@ -325,14 +323,14 @@ slot, rarity, and substat contract. Invalid records are reported and skipped;
 they are not silently clamped into plausible inventory. Documented defaults
 such as an omitted W-Engine level becoming level 1 are preserved.
 
-For an optional real importer check (Node.js 20+ and Playwright Chromium):
+For an optional real importer check (uses an installed Chromium-based browser
+such as Microsoft Edge, Google Chrome, or Chromium via CDP; pass `--browser` or
+set `CHROME` to override):
 
 ```powershell
-npm --prefix scripts ci
-npm --prefix scripts exec -- playwright install chromium
-python scripts/generate_fixture.py --check --export target/optimizer-check.json
-node scripts/check_optimizer.mjs target\optimizer-check.json
+cargo xtask generate-fixture --check --export target/optimizer-check.json
+cargo xtask check-optimizer target/optimizer-check.json
 ```
 
-The browser check uses a fresh isolated context, disables networking before
+The browser check uses a fresh isolated profile, disables networking before
 reading the export, and compares imported inventory fields for changes.
