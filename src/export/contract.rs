@@ -192,7 +192,7 @@ pub fn bounded(name: &str, value: u32, min: u32, max: u32) -> Result<u8, String>
     if !(min..=max).contains(&value) {
         return Err(format!("{name} {value} outside {min}..={max}"));
     }
-    Ok(value as u8)
+    u8::try_from(value).map_err(|_| format!("{name} {value} exceeds {}", u8::MAX))
 }
 
 /// The level cap shared by agents and W-Engines.
@@ -288,7 +288,10 @@ impl Skill {
             return Err(format!("missing or duplicate skill {}", self.id()));
         }
         let thresholds = [15, 25, 35, 45, 55, 60];
-        let core_max = thresholds.iter().filter(|&&t| agent.level >= t).count() as u32;
+        let core_max: u32 = thresholds
+            .iter()
+            .map(|&t| u32::from(agent.level >= t))
+            .sum();
         let skill_max = if agent.level >= 60 {
             12
         } else {
@@ -339,11 +342,11 @@ mod tests {
             let rank = rank.as_str().unwrap();
             assert_eq!(
                 rarity.max_level(),
-                pinned["discMaxLevel"][rank].as_u64().unwrap() as u32
+                u32::try_from(pinned["discMaxLevel"][rank].as_u64().unwrap()).unwrap()
             );
             assert_eq!(
                 rarity.initial_rolls(),
-                pinned["discRolls"][rank]["low"].as_u64().unwrap() as u32
+                u32::try_from(pinned["discRolls"][rank]["low"].as_u64().unwrap()).unwrap()
             );
         }
     }
@@ -388,28 +391,27 @@ mod tests {
         let pinned: serde_json::Value =
             serde_json::from_str(include_str!("../../assets/optimizer-contract.json")).unwrap();
         for level in 1..=60u32 {
-            let core_max = pinned["coreCapsByLevel"][(level - 1) as usize]
-                .as_u64()
-                .unwrap() as u32;
-            let skill_max = pinned["skillCapsByLevel"][(level - 1) as usize]
-                .as_u64()
-                .unwrap() as u32;
+            let cap = |key: &str| -> u8 {
+                let cap = pinned[key][(level - 1) as usize].as_u64().unwrap();
+                u8::try_from(cap).unwrap()
+            };
+            let (core_max, skill_max) = (cap("coreCapsByLevel"), cap("skillCapsByLevel"));
             let mut agent = AgentInfo {
                 level,
                 skills: vec![
                     crate::data::AgentSkill {
                         skill_type: 5,
-                        level: core_max + 1,
+                        level: u32::from(core_max) + 1,
                     },
                     crate::data::AgentSkill {
                         skill_type: 0,
-                        level: skill_max,
+                        level: u32::from(skill_max),
                     },
                 ],
                 ..Default::default()
             };
-            assert_eq!(Skill::Core.level(&agent).unwrap(), core_max as u8);
-            assert_eq!(Skill::Basic.level(&agent).unwrap(), skill_max as u8);
+            assert_eq!(Skill::Core.level(&agent).unwrap(), core_max);
+            assert_eq!(Skill::Basic.level(&agent).unwrap(), skill_max);
             agent.skills[0].level += 1;
             agent.skills[1].level += 1;
             assert!(Skill::Core.level(&agent).is_err());
@@ -421,9 +423,10 @@ mod tests {
             .iter()
             .enumerate()
         {
-            let max = max.as_u64().unwrap() as u32;
-            assert!(level_and_promotion(max, promotion as u32).is_ok());
-            assert!(level_and_promotion(max + 1, promotion as u32).is_err());
+            let max = u32::try_from(max.as_u64().unwrap()).unwrap();
+            let promotion = u32::try_from(promotion).unwrap();
+            assert!(level_and_promotion(max, promotion).is_ok());
+            assert!(level_and_promotion(max + 1, promotion).is_err());
         }
     }
 }

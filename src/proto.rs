@@ -94,11 +94,11 @@ impl<'a> Cursor<'a> {
     }
 
     fn read_tag(&mut self) -> Result<(u32, u8), ProtoError> {
-        let v = self.read_varint()?;
-        if v > u32::MAX as u64 || v >> 3 == 0 {
+        let v = u32::try_from(self.read_varint()?).map_err(|_| ProtoError::InvalidTag)?;
+        if v >> 3 == 0 {
             return Err(ProtoError::InvalidTag);
         }
-        Ok(((v >> 3) as u32, (v & 0x7) as u8))
+        Ok((v >> 3, (v & 0x7) as u8))
     }
 }
 
@@ -149,7 +149,8 @@ fn parse_level(
                 });
             }
             2 => {
-                let len = cur.read_varint()? as usize;
+                let len =
+                    usize::try_from(cur.read_varint()?).map_err(|_| ProtoError::TruncatedField)?;
                 let b = cur.take(len).ok_or(ProtoError::TruncatedField)?;
                 out.push(UfsField {
                     number,

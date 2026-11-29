@@ -1,20 +1,67 @@
 name: Check
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same PR or branch supersedes the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # PDB generation dominates MSVC link time; CI never needs a debugger.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
-  windows:
+  lint:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: samypr100/setup-dev-drive@v3
         with:
-          components: rustfmt, clippy
-      - run: cargo run --locked --manifest-path xtask/Cargo.toml -- update-assets --check
-      - run: cargo run --locked --manifest-path xtask/Cargo.toml -- generate-fixture --check
-      - run: cargo fmt -- --check
-      - run: cargo fmt --manifest-path xtask/Cargo.toml -- --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo clippy --manifest-path xtask/Cargo.toml --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+          # Toolchain + crate sources + target outgrow the 2GB default (os error 112).
+          # The VHDX is dynamic, so unused space costs nothing.
+          drive-size: 8GB
+          workspace-copy: true
+          env-mapping: |
+            CARGO_HOME,{{ DEV_DRIVE }}/.cargo
+            RUSTUP_HOME,{{ DEV_DRIVE }}/.rustup
+      # Installs the channel and components pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+      - run: cargo fmt --all --check
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.DEV_DRIVE_WORKSPACE }} -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: samypr100/setup-dev-drive@v3
+        with:
+          drive-size: 8GB
+          workspace-copy: true
+          env-mapping: |
+            CARGO_HOME,{{ DEV_DRIVE }}/.cargo
+            RUSTUP_HOME,{{ DEV_DRIVE }}/.rustup
+      - run: rustup toolchain install
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.DEV_DRIVE_WORKSPACE }} -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Includes the xtask asset and fixture checks (offline_asset_check_passes,
+      # generated_fixture_matches_checked_in_file).
+      - run: cargo test --workspace --locked
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
         env:
+          # Test binaries inherit the app's requireAdministrator manifest.
           __COMPAT_LAYER: RunAsInvoker
-      - run: cargo test --manifest-path xtask/Cargo.toml --locked

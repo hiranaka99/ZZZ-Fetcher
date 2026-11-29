@@ -66,7 +66,7 @@ fn main() -> ExitCode {
         }
         Err(error) => {
             let _ = error.print();
-            return ExitCode::from(error.exit_code() as u8);
+            return u8::try_from(error.exit_code()).map_or(ExitCode::FAILURE, ExitCode::from);
         }
     };
     if cli.gui || bare {
