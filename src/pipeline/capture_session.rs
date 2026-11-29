@@ -446,7 +446,7 @@ mod tests {
             session.accept(conn(1), login_frame(region, server_key), anchor),
             FrameOutcome::Login(Some(_))
         ));
-        // Repeated login while still recovering key does not reset or start a new session.
+        // Repeated login while still recovering key does not reset or start a new capture session.
         let mut short_plain = Vec::new();
         write_tag(&mut short_plain, 1, 0);
         write_varint(&mut short_plain, 7);
@@ -495,7 +495,7 @@ mod tests {
         );
         assert_eq!(session.phase(), Phase::Ready);
 
-        // Repeated login after Ready is also ignored without altering pad or session number.
+        // Repeated login after Ready is also ignored without altering pad or capture session number.
         assert_eq!(
             session.accept(conn(1), login_frame(region, server_key), anchor),
             FrameOutcome::Login(None)

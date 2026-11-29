@@ -38,7 +38,7 @@ pub struct Handshake {
     pending: VecDeque<RawFrame>,
 }
 #[derive(Debug)]
-pub struct RecoveredKey {
+pub struct SessionPad {
     region: String,
     server_key: u64,
     pad: Pad,
@@ -48,7 +48,7 @@ pub enum KeyRecovery {
     #[default]
     WaitingForLogin,
     RecoveringKey(Box<Handshake>),
-    Ready(Box<RecoveredKey>),
+    Ready(Box<SessionPad>),
 }
 
 impl Handshake {
@@ -185,7 +185,7 @@ impl KeyRecovery {
                         pending,
                         ..
                     } = *handshake;
-                    *self = Self::Ready(Box::new(RecoveredKey {
+                    *self = Self::Ready(Box::new(SessionPad {
                         region,
                         server_key,
                         pad,

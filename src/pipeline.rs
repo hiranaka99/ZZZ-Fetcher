@@ -105,17 +105,17 @@ impl Pipeline {
 
         match self.capture_session.accept(connection, raw, arrival_unix) {
             FrameOutcome::Ignored => {}
-            FrameOutcome::Login(new_session) => {
+            FrameOutcome::Login(started) => {
                 self.stats.decoded_messages += 1;
-                if let Some(event) = new_session {
-                    if let Some(retired) = event.retired_connection {
+                if let Some(started) = started {
+                    if let Some(retired) = started.retired_connection {
                         self.kcp.forget(retired);
                     }
                     self.inventory = Inventory::default();
                     tracing::info!(
                         "auth: region={}; capture session {}",
-                        event.region,
-                        event.number
+                        started.region,
+                        started.number
                     );
                 }
             }
@@ -429,12 +429,7 @@ mod tests {
         pipeline
     }
 
-    #[test]
-    fn retired_connection_fragments_do_not_report_waiting_for_fragments() {
-        let fixture = fixture();
-        let pipeline = pipeline_with_retired_fragment(&fixture);
-        assert_eq!(pipeline.kcp.diagnostics().buffered_incoming, 0);
-        assert_eq!(pipeline.snapshot().stage, CaptureStage::CollectingInventory);
+    fn assert_collecting_without_missing_fragments(pipeline: &Pipeline) {
         let progress = pipeline.progress();
         assert!(
             !progress.contains("waiting for missing incoming KCP fragments"),
@@ -444,6 +439,15 @@ mod tests {
             progress.contains("session ready; collecting inventory"),
             "{progress}"
         );
+    }
+
+    #[test]
+    fn retired_connection_fragments_do_not_report_waiting_for_fragments() {
+        let fixture = fixture();
+        let pipeline = pipeline_with_retired_fragment(&fixture);
+        assert_eq!(pipeline.kcp.diagnostics().buffered_incoming, 0);
+        assert_eq!(pipeline.snapshot().stage, CaptureStage::CollectingInventory);
+        assert_collecting_without_missing_fragments(&pipeline);
     }
 
     #[test]
@@ -460,15 +464,6 @@ mod tests {
             fixture.anchor,
         );
         assert!(pipeline.kcp.diagnostics().buffered_incoming > 0);
-
-        let progress = pipeline.progress();
-        assert!(
-            !progress.contains("waiting for missing incoming KCP fragments"),
-            "{progress}"
-        );
-        assert!(
-            progress.contains("session ready; collecting inventory"),
-            "{progress}"
-        );
+        assert_collecting_without_missing_fragments(&pipeline);
     }
 }
