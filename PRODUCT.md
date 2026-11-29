@@ -33,7 +33,7 @@ Use the visible name ZZZ-Fetcher and accurate game/optimizer terminology. An ori
 
 ## Evidence on Hand
 
-README.md documents capture, export, and limitations. tests/fixtures/inventory.json and scripts/generate_fixture.py provide a synthetic end-to-end recording. Existing source implements capture, decryption, export, and logging. Original app brand assets now include `resources/app-icon.svg`, its PNG and multi-resolution ICO exports, and `resources/app-icon.ico.json` provenance metadata.
+README.md documents capture, export, and limitations. tests/fixtures/inventory.json and xtask/src/generate_fixture.rs provide a synthetic end-to-end recording. Existing source implements capture, decryption, export, and logging. Original app brand assets now include `resources/app-icon.svg`, its PNG and multi-resolution ICO exports, and `resources/app-icon.ico.json` provenance metadata.
 
 ## Product Principles
 

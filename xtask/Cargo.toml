@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Developer, build, asset, fixture, icon, and optimizer-verification tasks for ZZZ-Fetcher"
+
+[dependencies]
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+num-bigint = "0.4"
+png = "0.18"
+regex = "1"
+resvg = "0.47"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+ureq = "3"
+url = "2"
