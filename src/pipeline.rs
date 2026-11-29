@@ -108,6 +108,9 @@ impl Pipeline {
             FrameOutcome::Login(new_session) => {
                 self.stats.decoded_messages += 1;
                 if let Some(event) = new_session {
+                    if let Some(retired) = event.retired_connection {
+                        self.kcp.forget(retired);
+                    }
                     self.inventory = Inventory::default();
                     tracing::info!(
                         "auth: region={}; capture session {}",
@@ -210,7 +213,10 @@ impl Pipeline {
 
     /// The stage in words, refined by what the lower layers have seen so far.
     fn progress(&self) -> String {
-        let waiting_for_fragments = self.kcp.diagnostics().buffered_incoming > 0;
+        let waiting_for_fragments = self
+            .capture_session
+            .active_connection()
+            .is_some_and(|connection| self.kcp.buffered(connection, Direction::Incoming) > 0);
         let stage = match self.stage() {
             CaptureStage::Starting | CaptureStage::WaitingForTraffic => "waiting for game traffic",
             CaptureStage::WaitingForLogin if self.stats.kcp_messages == 0 => {
@@ -399,5 +405,70 @@ mod tests {
         assert!(pipeline.complete());
         assert_eq!(counts(&pipeline), (0, 0, 0));
         assert_eq!(pipeline.snapshot().stage, CaptureStage::Complete);
+    }
+
+    fn pipeline_with_retired_fragment(fixture: &crate::testutil::Fixture) -> Pipeline {
+        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
+        for datagram in &fixture.datagrams[..5] {
+            pipeline.feed_datagram(datagram.direction, &datagram.payload, fixture.anchor);
+        }
+        assert!(
+            pipeline
+                .progress()
+                .contains("waiting for missing incoming KCP fragments")
+        );
+
+        let next_connection = ConnectionId {
+            conversation: 3,
+            token: 2,
+        };
+        for datagram in &fixture.datagrams[..4] {
+            let payload = crate::kcp::testutil::with_connection(&datagram.payload, next_connection);
+            pipeline.feed_datagram(datagram.direction, &payload, fixture.anchor);
+        }
+        pipeline
+    }
+
+    #[test]
+    fn retired_connection_fragments_do_not_report_waiting_for_fragments() {
+        let fixture = fixture();
+        let pipeline = pipeline_with_retired_fragment(&fixture);
+        assert_eq!(pipeline.kcp.diagnostics().buffered_incoming, 0);
+        assert_eq!(pipeline.snapshot().stage, CaptureStage::CollectingInventory);
+        let progress = pipeline.progress();
+        assert!(
+            !progress.contains("waiting for missing incoming KCP fragments"),
+            "{progress}"
+        );
+        assert!(
+            progress.contains("session ready; collecting inventory"),
+            "{progress}"
+        );
+    }
+
+    #[test]
+    fn late_fragment_from_retired_connection_does_not_report_waiting_for_fragments() {
+        let fixture = fixture();
+        let mut pipeline = pipeline_with_retired_fragment(&fixture);
+
+        // A late incomplete fragment from the retired connection arrives after replacement.
+        let late_fragment =
+            crate::kcp::testutil::with_shifted_sn(&fixture.datagrams[4].payload, 10);
+        pipeline.feed_datagram(
+            fixture.datagrams[4].direction,
+            &late_fragment,
+            fixture.anchor,
+        );
+        assert!(pipeline.kcp.diagnostics().buffered_incoming > 0);
+
+        let progress = pipeline.progress();
+        assert!(
+            !progress.contains("waiting for missing incoming KCP fragments"),
+            "{progress}"
+        );
+        assert!(
+            progress.contains("session ready; collecting inventory"),
+            "{progress}"
+        );
     }
 }

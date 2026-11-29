@@ -180,6 +180,11 @@ impl CaptureSession {
     }
 
     #[must_use]
+    pub fn active_connection(&self) -> Option<ConnectionId> {
+        self.active_connection
+    }
+
+    #[must_use]
     pub fn region(&self) -> Option<&str> {
         self.recovery.region()
     }
