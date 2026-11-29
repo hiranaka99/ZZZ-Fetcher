@@ -118,7 +118,7 @@ fn encode_varint(mut n: u64, out: &mut Vec<u8>) {
         out.push(((n & 127) as u8) | 128);
         n >>= 7;
     }
-    out.push(n as u8);
+    out.push((n & 127) as u8);
 }
 
 fn encode_message(
@@ -191,12 +191,20 @@ fn mt_pad(seed: u64, big_endian: bool) -> Vec<u8> {
     pad
 }
 
+fn len_u32(body: &[u8]) -> u32 {
+    u32::try_from(body.len()).expect("fixture body length fits in u32")
+}
+
+fn len_u16(len: usize) -> u16 {
+    u16::try_from(len).expect("fixture packet length fits in u16")
+}
+
 fn framed(cmd: u16, body: &[u8], pad: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(12 + body.len());
     out.extend_from_slice(b"ZZZ!");
     out.extend_from_slice(&cmd.to_be_bytes());
     out.extend_from_slice(&0u16.to_be_bytes());
-    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(&len_u32(body).to_be_bytes());
     for (i, &b) in body.iter().enumerate() {
         out.push(b ^ pad[i % 4096]);
     }
@@ -213,20 +221,20 @@ fn packet_hex(sn: u32, frg: u8, body: &[u8]) -> String {
     kcp.extend_from_slice(&1000u32.to_le_bytes());
     kcp.extend_from_slice(&sn.to_le_bytes());
     kcp.extend_from_slice(&0u32.to_le_bytes());
-    kcp.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    kcp.extend_from_slice(&len_u32(body).to_le_bytes());
     kcp.extend_from_slice(body);
 
     let mut udp = Vec::with_capacity(8 + kcp.len());
     udp.extend_from_slice(&20501u16.to_be_bytes());
     udp.extend_from_slice(&50000u16.to_be_bytes());
-    udp.extend_from_slice(&((8 + kcp.len()) as u16).to_be_bytes());
+    udp.extend_from_slice(&len_u16(8 + kcp.len()).to_be_bytes());
     udp.extend_from_slice(&0u16.to_be_bytes());
     udp.extend_from_slice(&kcp);
 
     let mut ip = Vec::with_capacity(20 + udp.len());
     ip.push(0x45);
     ip.push(0x00);
-    ip.extend_from_slice(&((20 + udp.len()) as u16).to_be_bytes());
+    ip.extend_from_slice(&len_u16(20 + udp.len()).to_be_bytes());
     ip.extend_from_slice(&0u16.to_be_bytes());
     ip.extend_from_slice(&0u16.to_be_bytes());
     ip.push(64);

@@ -284,7 +284,8 @@ updates still need compatibility checks.
 
 ```powershell
 cargo xtask build                          # release build and project-folder executable
-cargo test --locked                        # unit tests and synthetic capture regression
+cargo test --workspace --locked            # app + xtask tests, incl. asset/fixture checks
+cargo clippy --workspace --all-targets --all-features -- -D warnings  # CI lint gate
 cargo build --release --locked             # target/release/zzz-fetcher.exe only
 cargo xtask update-assets --check          # offline snapshot validation
 cargo xtask generate-fixture --check       # independent fixture validation
@@ -318,7 +319,8 @@ its synthetic data. These previews verify layout and states, not live protocol
 compatibility.
 
 The Windows CI workflow runs formatting, strict Clippy, tests, and asset/fixture
-checks. Export rules have regression coverage against the pinned optimizer's
+checks. The toolchain is pinned in `rust-toolchain.toml` and lint levels live in
+`[workspace.lints]` in `Cargo.toml`, so local runs match CI. Export rules have regression coverage against the pinned optimizer's
 slot, rarity, and substat contract. Invalid records are reported and skipped;
 they are not silently clamped into plausible inventory. Documented defaults
 such as an omitted W-Engine level becoming level 1 are preserved.

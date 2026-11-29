@@ -425,7 +425,7 @@ mod tests {
         // 12-byte message header (big-endian fields) + XORed body.
         let mut msg = vec![0u8; wire::HEADER_SIZE];
         msg[4..6].copy_from_slice(&cmd.to_be_bytes());
-        msg[8..12].copy_from_slice(&(body.len() as u32).to_be_bytes());
+        msg[8..12].copy_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
         let mut xored = body.to_vec();
         mt64::xor_with_pad(&mut xored, pad);
         msg.extend_from_slice(&xored);
@@ -437,7 +437,7 @@ mod tests {
         d[8] = 81;
         d[9] = 0;
         d[16..20].copy_from_slice(&7u32.to_le_bytes()); // sn
-        d[24..28].copy_from_slice(&(msg.len() as u32).to_le_bytes());
+        d[24..28].copy_from_slice(&u32::try_from(msg.len()).unwrap().to_le_bytes());
         d.extend_from_slice(&msg);
         d
     }
