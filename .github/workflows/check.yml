@@ -19,8 +19,8 @@ jobs:
   lint:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: samypr100/setup-dev-drive@v3
+      - uses: actions/checkout@v7
+      - uses: samypr100/setup-dev-drive@v4
         with:
           # Toolchain + crate sources + target outgrow the 2GB default (os error 112).
           # The VHDX is dynamic, so unused space costs nothing.
@@ -44,8 +44,8 @@ jobs:
   test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: samypr100/setup-dev-drive@v3
+      - uses: actions/checkout@v7
+      - uses: samypr100/setup-dev-drive@v4
         with:
           drive-size: 8GB
           workspace-copy: true
