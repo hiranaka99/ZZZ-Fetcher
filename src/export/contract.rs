@@ -1,4 +1,4 @@
-//! Rules pinned to Zenless Optimizer 1.14.2+zo (see assets/lock.json).
+//! Rules pinned to Zenless Optimizer 1.15.0+zo (see assets/lock.json).
 use crate::data::{AgentInfo, DiscInfo};
 use serde::Serialize;
 use std::collections::BTreeSet;
