@@ -192,7 +192,7 @@ select the exported JSON. Discs/wengines equipped on an agent get that
 agent's name as their location; unowned items have an empty location.
 
 The export is tested against Zenless Optimizer's live importer (version
-`1.14.2+zo`, checked 2026-10-24). Characters retain the `specialty` field for
+`1.15.0+zo`, checked 2026-12-02). Characters retain the `specialty` field for
 earlier importers; the current optimizer derives it from the character key.
 Unlevelled W-Engines are represented as level 1. Items absent from the bundled
 optimizer maps are skipped with warnings; new game content may need a later
@@ -212,11 +212,11 @@ The static RSA key is in `src/crypto/rsa.rs`. Optimizer metadata lives in
 `characterMap.json`, `discIdMap.json`, and `wengineIdMap.json`.
 `assets/lock.json` pins their sources and checksums. See
 [asset maintenance](assets/README.md) for reproducible refresh commands.
-The bundled protocol snapshot targets game version 3.3; see
+The bundled protocol snapshot targets game version 3.4; see
 [asset sources](assets/README.md) for its upstream revision. Synthetic captures
 verify the decode/export path. A real desktop login on 2026-11-02 confirmed all
-three inventory responses with no reported capture-buffer loss. Later game
-updates still need compatibility checks.
+three inventory responses on game 3.3 with no reported capture-buffer loss; the
+3.4 snapshot has not yet been confirmed with a real login.
 
 ## build
 
