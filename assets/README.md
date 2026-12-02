@@ -5,19 +5,22 @@ file hashes. Bundled JSON uses LF line endings on every platform.
 
 The protocol pair `datamine.json` / `nap.json` comes from
 [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture) revision
-`444d2ccf3bae448d6a205e5d35107e85d462875a`, targeting game 3.3.
+`f86c1876ae03b2ffe6ccd4b043a944d11c8dfb8d`, targeting game 3.4.
 The static client RSA key is maintained separately in `src/crypto/rsa.rs`.
 
 Optimizer IDs and rules are pinned to
 [genshin-optimizer](https://github.com/frzyc/genshin-optimizer) revision
-`2ce06b88a442531b49d84cbed15204a4a03d078a`, version `1.14.2+zo`.
+`2c13fc40c4694fd8beae513493c4c8a7537173c6`, version `1.15.0+zo` (game 3.3 content).
 `characterMap.json` combines optimizer character keys and specialties into one
-required metadata record per game ID. Specialties come from the pinned deployed
-bundle `index-PNKCtfVP.js`; the extraction logic is checked in. The current
+required metadata record per game ID. Specialties come from the deployed bundle
+`index-DwI82wMc.js`, pinned to the
+[zenless-optimizer `gh-pages`](https://github.com/frzyc/zenless-optimizer/tree/gh-pages)
+commit that built the optimizer revision (the live site's bundle URL changes on
+every deploy); the extraction logic is checked in. The current
 optimizer derives specialty from the character key instead of storing it, but
-exports retain the field for compatibility with earlier importers. The published
-ID maps are unchanged from the previous snapshot; unknown items are skipped with
-warnings until optimizer metadata supports them.
+exports retain the field for compatibility with earlier importers. Items missing
+from the ID maps are skipped with warnings until optimizer metadata supports
+them.
 `optimizer-contract.json` is generated from the pinned optimizer's TypeScript
 constants and checked against Rust export rules by the test suite.
 
