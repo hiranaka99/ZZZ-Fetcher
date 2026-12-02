@@ -1,6 +1,6 @@
 # Changelog
 
-## unreleased
+## version 1.4.1
 
 - Updated protocol commands, field layouts, and XOR data for game version 3.4
   (upstream revision `f86c1876ae03b2ffe6ccd4b043a944d11c8dfb8d`).
@@ -11,6 +11,9 @@
   agents Severian and Phoenix and W-Engines Candlelit Scheme, Incarcerating Grip
   and Plume of Rebirth are now exported instead of skipped. Verified with the
   live importer.
+- When a new login replaces an earlier game connection, fragments left over
+  from the old connection no longer keep the log saying it is waiting for
+  missing KCP fragments, and their buffers are freed.
 
 ## version 1.4.0
 
