@@ -1,5 +1,17 @@
 # Changelog
 
+## unreleased
+
+- Updated protocol commands, field layouts, and XOR data for game version 3.4
+  (upstream revision `f86c1876ae03b2ffe6ccd4b043a944d11c8dfb8d`).
+- The optimizer bundle used for agent specialties is now fetched from the
+  `gh-pages` commit that built the pinned optimizer, so asset refreshes no longer
+  fail after the optimizer redeploys.
+- Updated optimizer metadata to Zenless Optimizer 1.15.0+zo (game 3.3 content):
+  agents Severian and Phoenix and W-Engines Candlelit Scheme, Incarcerating Grip
+  and Plume of Rebirth are now exported instead of skipped. Verified with the
+  live importer.
+
 ## version 1.4.0
 
 - New departure-board interface. Each capture stage (Login, Session key, Drive
