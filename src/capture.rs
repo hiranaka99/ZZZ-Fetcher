@@ -29,8 +29,15 @@ pub struct TimedDatagram {
 pub enum Poll {
     Datagram(TimedDatagram),
     Idle,
-    #[cfg(test)]
-    End,
+    /// A finite source has nothing more to deliver. Live capture never ends this way.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only finite sources end; the live source never does"
+        )
+    )]
+    Ended,
 }
 pub trait DatagramSource {
     fn poll(&mut self) -> Result<Poll, CaptureError>;

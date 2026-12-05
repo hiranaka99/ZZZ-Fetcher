@@ -9,8 +9,8 @@ pub enum CaptureEnd {
     Completed,
     Cancelled,
     TimedOut,
-    #[cfg(test)]
-    EndOfInput,
+    /// The source had nothing more to deliver.
+    SourceEnded,
     Failed(CaptureError),
 }
 pub struct LiveLimits {
@@ -103,8 +103,7 @@ pub fn run(
                 pipeline.feed_datagram(record.direction, &record.payload, record.timestamp);
             }
             Ok(Poll::Idle) => {}
-            #[cfg(test)]
-            Ok(Poll::End) => break CaptureEnd::EndOfInput,
+            Ok(Poll::Ended) => break CaptureEnd::SourceEnded,
             Err(error) => break CaptureEnd::Failed(error),
         }
     };
@@ -131,8 +130,8 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::TimedDatagram;
-    use crate::pipeline::CaptureSessionConfig;
+    use crate::pipeline::{CaptureSessionConfig, CaptureStage};
+    use crate::testutil::{ScriptedSource, disconnected, fixture};
 
     #[test]
     fn grace_restarts_after_a_new_login_or_lost_completion() {
@@ -155,27 +154,7 @@ mod tests {
 
     #[test]
     fn timestamped_live_datagrams_preserve_fixture_login_time_and_full_export() {
-        struct FixtureSource {
-            packets: std::vec::IntoIter<TimedDatagram>,
-        }
-        impl DatagramSource for FixtureSource {
-            fn poll(&mut self) -> Result<Poll, CaptureError> {
-                Ok(self.packets.next().map_or(Poll::End, Poll::Datagram))
-            }
-        }
-        let fixture = crate::testutil::fixture();
-        let packets: Vec<_> = fixture
-            .datagrams
-            .into_iter()
-            .map(|datagram| TimedDatagram {
-                direction: datagram.direction,
-                timestamp: fixture.anchor,
-                payload: datagram.payload,
-            })
-            .collect();
-        let mut source = FixtureSource {
-            packets: packets.into_iter(),
-        };
+        let mut source = ScriptedSource::fixture();
         let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
         let mut snapshots = Vec::new();
         assert!(matches!(
@@ -187,18 +166,15 @@ mod tests {
                 || false,
                 |snapshot| snapshots.push(snapshot),
             ),
-            CaptureEnd::EndOfInput
+            CaptureEnd::SourceEnded
         ));
         assert!(pipeline.complete());
         assert_eq!(
             snapshots.first().unwrap().stage,
-            crate::pipeline::CaptureStage::WaitingForTraffic
+            CaptureStage::WaitingForTraffic
         );
         let final_snapshot = snapshots.last().unwrap();
-        assert_eq!(
-            final_snapshot.stage,
-            crate::pipeline::CaptureStage::Complete
-        );
+        assert_eq!(final_snapshot.stage, CaptureStage::Complete);
         assert!(
             final_snapshot
                 .sections
@@ -211,24 +187,13 @@ mod tests {
             "fixture",
         );
         assert!(report.messages.is_empty());
-        assert_eq!(serde_json::to_value(export).unwrap(), fixture.expected);
+        assert_eq!(serde_json::to_value(export).unwrap(), fixture().expected);
     }
 
-    struct BrokenSource {
-        finished: bool,
-    }
-    impl DatagramSource for BrokenSource {
-        fn poll(&mut self) -> Result<Poll, CaptureError> {
-            Err(CaptureError::Backend("disconnected".into()))
-        }
-        fn finish(&mut self) -> Result<(), CaptureError> {
-            self.finished = true;
-            Ok(())
-        }
-    }
     #[test]
     fn disconnect_is_a_failure_and_cancellation_still_finishes() {
-        let mut source = BrokenSource { finished: false };
+        let mut source = ScriptedSource::new([Err(disconnected())]);
+        let finished = source.finished();
         let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
         assert!(matches!(
             run(
@@ -241,8 +206,8 @@ mod tests {
             ),
             CaptureEnd::Failed(_)
         ));
-        assert!(source.finished);
-        source.finished = false;
+        assert!(finished.get());
+        finished.set(false);
         assert!(matches!(
             run(
                 &mut pipeline,
@@ -254,7 +219,7 @@ mod tests {
             ),
             CaptureEnd::Cancelled
         ));
-        assert!(source.finished);
+        assert!(finished.get());
     }
 
     #[test]
@@ -276,22 +241,6 @@ mod tests {
 
     #[test]
     fn recording_failure_finishes_source_and_flushes_without_masking_original_error() {
-        struct Source {
-            finished: bool,
-        }
-        impl DatagramSource for Source {
-            fn poll(&mut self) -> Result<Poll, CaptureError> {
-                Ok(Poll::Datagram(TimedDatagram {
-                    direction: crate::frame::Direction::Incoming,
-                    timestamp: 0,
-                    payload: vec![],
-                }))
-            }
-            fn finish(&mut self) -> Result<(), CaptureError> {
-                self.finished = true;
-                Err(CaptureError::Backend("cleanup failure".into()))
-            }
-        }
         struct Writer {
             flushed: bool,
         }
@@ -304,7 +253,10 @@ mod tests {
                 Ok(())
             }
         }
-        let mut source = Source { finished: false };
+        let mut source =
+            ScriptedSource::new(crate::testutil::datagrams(&fixture()).into_iter().map(Ok))
+                .failing_finish("cleanup failure");
+        let finished = source.finished();
         let mut writer = Writer { flushed: false };
         let end = run(
             &mut Pipeline::new(CaptureSessionConfig::default()),
@@ -317,6 +269,6 @@ mod tests {
         assert!(
             matches!(end, CaptureEnd::Failed(error) if error.to_string().contains("write recording"))
         );
-        assert!(source.finished && writer.flushed);
+        assert!(finished.get() && writer.flushed);
     }
 }

@@ -1,9 +1,12 @@
 //! Fixtures and frame builders shared by tests across modules.
 use crate::assets::Datamine;
+use crate::capture::{CaptureError, DatagramSource, Poll, TimedDatagram};
 use crate::crypto::{crandom, mt64, rsa};
 use crate::frame::UdpDatagram;
 use crate::proto::{write_tag, write_varint};
 use base64::Engine;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// A login response body as the server would send it for `region`.
 pub fn login_body(region: &str, server_key: u64) -> Vec<u8> {
@@ -71,4 +74,71 @@ pub fn fixture() -> Fixture {
         datagrams,
         expected: fixture["expected"].clone(),
     }
+}
+
+/// A datagram source that replays a script, then ends. Records whether it
+/// was finished, so tests can check cleanup after the source was moved away.
+pub struct ScriptedSource {
+    steps: std::collections::VecDeque<Result<Poll, CaptureError>>,
+    finish_error: Option<&'static str>,
+    finished: Rc<Cell<bool>>,
+}
+
+impl ScriptedSource {
+    pub fn new(steps: impl IntoIterator<Item = Result<Poll, CaptureError>>) -> Self {
+        Self {
+            steps: steps.into_iter().collect(),
+            finish_error: None,
+            finished: Rc::default(),
+        }
+    }
+
+    /// The fixture's datagrams, all arriving at its anchor time.
+    pub fn fixture() -> Self {
+        Self::new(datagrams(&fixture()).into_iter().map(Ok))
+    }
+
+    /// Fail `finish` with a backend error carrying `message`.
+    #[must_use]
+    pub fn failing_finish(mut self, message: &'static str) -> Self {
+        self.finish_error = Some(message);
+        self
+    }
+
+    /// Becomes `true` once the source is finished.
+    pub fn finished(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.finished)
+    }
+}
+
+impl DatagramSource for ScriptedSource {
+    fn poll(&mut self) -> Result<Poll, CaptureError> {
+        self.steps.pop_front().unwrap_or(Ok(Poll::Ended))
+    }
+
+    fn finish(&mut self) -> Result<(), CaptureError> {
+        self.finished.set(true);
+        self.finish_error
+            .map_or(Ok(()), |message| Err(CaptureError::Backend(message.into())))
+    }
+}
+
+/// The fixture's datagrams as polled from a source, all at its anchor time.
+pub fn datagrams(fixture: &Fixture) -> Vec<Poll> {
+    fixture
+        .datagrams
+        .iter()
+        .map(|datagram| {
+            Poll::Datagram(TimedDatagram {
+                direction: datagram.direction,
+                timestamp: fixture.anchor,
+                payload: datagram.payload.clone(),
+            })
+        })
+        .collect()
+}
+
+/// A backend failure, as when the capture driver disconnects.
+pub fn disconnected() -> CaptureError {
+    CaptureError::Backend("disconnected".into())
 }
