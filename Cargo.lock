@@ -4571,7 +4571,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "num-bigint",
  "png",
@@ -4867,7 +4867,7 @@ dependencies = [
 name = "zzz-fetcher"
 version = "1.4.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "clap",
  "ctrlc",
