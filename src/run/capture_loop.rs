@@ -103,14 +103,6 @@ pub(super) fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::{CaptureSessionConfig, CaptureStage};
-    use crate::testutil::{ScriptedSource, disconnected, fixture};
-
-    /// Limits that never stop a capture on their own.
-    const UNBOUNDED: Limits = Limits {
-        timeout: Duration::ZERO,
-        grace: Duration::MAX,
-    };
 
     #[test]
     fn grace_restarts_after_a_new_login_or_lost_completion() {
@@ -132,73 +124,6 @@ mod tests {
     }
 
     #[test]
-    fn timestamped_live_datagrams_preserve_fixture_login_time_and_full_export() {
-        let mut source = ScriptedSource::fixture();
-        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
-        let mut snapshots = Vec::new();
-        assert!(matches!(
-            capture(
-                &mut pipeline,
-                &mut source,
-                &UNBOUNDED,
-                &AtomicBool::new(false),
-                |snapshot| snapshots.push(snapshot),
-            ),
-            CaptureEnd::SourceEnded
-        ));
-        assert!(pipeline.complete());
-        assert_eq!(
-            snapshots.first().unwrap().stage,
-            CaptureStage::WaitingForTraffic
-        );
-        let final_snapshot = snapshots.last().unwrap();
-        assert_eq!(final_snapshot.stage, CaptureStage::Complete);
-        assert!(
-            final_snapshot
-                .sections
-                .iter()
-                .all(|(_, count)| *count == Some(1))
-        );
-        let (export, report) = crate::export::build_zood(
-            pipeline.inventory(),
-            crate::assets::IdMaps::get(),
-            "fixture",
-        );
-        assert!(report.messages.is_empty());
-        assert_eq!(serde_json::to_value(export).unwrap(), fixture().expected);
-    }
-
-    #[test]
-    fn disconnect_is_a_failure_and_cancellation_still_finishes() {
-        let mut source = ScriptedSource::new([Err(disconnected())]);
-        let finished = source.finished();
-        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
-        assert!(matches!(
-            capture(
-                &mut pipeline,
-                &mut source,
-                &UNBOUNDED,
-                &AtomicBool::new(false),
-                |_| {},
-            ),
-            CaptureEnd::Failed(_)
-        ));
-        assert!(finished.get());
-        finished.set(false);
-        assert!(matches!(
-            capture(
-                &mut pipeline,
-                &mut source,
-                &UNBOUNDED,
-                &AtomicBool::new(true),
-                |_| {},
-            ),
-            CaptureEnd::Cancelled
-        ));
-        assert!(finished.get());
-    }
-
-    #[test]
     fn timeout_and_zero_grace_have_explicit_end_reasons() {
         let mut policy = StopPolicy::default();
         let limits = Limits {
@@ -213,36 +138,5 @@ mod tests {
             policy.check(Duration::ZERO, 1, true, &limits),
             Some(CaptureEnd::Completed)
         ));
-    }
-
-    #[test]
-    fn a_cleanup_failure_never_masks_the_failure_that_ended_the_capture() {
-        let mut source =
-            ScriptedSource::new([Err(disconnected())]).failing_finish("cleanup failure");
-        let end = capture(
-            &mut Pipeline::new(CaptureSessionConfig::default()),
-            &mut source,
-            &UNBOUNDED,
-            &AtomicBool::new(false),
-            |_| {},
-        );
-        assert!(
-            matches!(end, CaptureEnd::Failed(error) if error.to_string().contains("disconnected"))
-        );
-    }
-
-    #[test]
-    fn a_cleanup_failure_after_a_clean_end_fails_the_capture() {
-        let mut source = ScriptedSource::new([]).failing_finish("cleanup failure");
-        let end = capture(
-            &mut Pipeline::new(CaptureSessionConfig::default()),
-            &mut source,
-            &UNBOUNDED,
-            &AtomicBool::new(false),
-            |_| {},
-        );
-        assert!(
-            matches!(end, CaptureEnd::Failed(error) if error.to_string().contains("cleanup failure"))
-        );
     }
 }

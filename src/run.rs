@@ -277,7 +277,8 @@ fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::fixture;
+    use crate::pipeline::CaptureStage;
+    use crate::testutil::{ScriptedSource, datagrams, disconnected, fixture};
 
     /// A fresh directory that is removed again when the test ends.
     struct Scratch(PathBuf);
@@ -294,8 +295,22 @@ mod tests {
         }
     }
 
-    fn broken() -> CaptureEnd {
-        CaptureEnd::Failed(CaptureError::Backend("disconnected".into()))
+    /// Options that save the export into `scratch`.
+    fn options(scratch: &Scratch) -> Options {
+        Options {
+            out: scratch.0.join("export.json"),
+            source: "fixture".into(),
+            ..Options::default()
+        }
+    }
+
+    /// Run `source` to its end without stopping.
+    fn run_source(options: &Options, source: ScriptedSource) -> Result<RunReport, RunError> {
+        run(options, || Ok(source), &AtomicBool::new(false), |_| {})
+    }
+
+    fn saved(path: &Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
     #[test]
@@ -336,38 +351,162 @@ mod tests {
     }
 
     #[test]
-    fn empty_capture_is_never_saved_and_names_its_real_cause() {
-        let scratch = Scratch::new("empty");
-        let out = scratch.0.join("export.json");
-        std::fs::write(&out, "previous export").unwrap();
-        let pipeline = Pipeline::new(CaptureSessionConfig::default());
+    fn a_fixture_capture_saves_the_expected_export() {
+        let scratch = Scratch::new("fixture");
+        let mut snapshots = Vec::new();
+        let report = run(
+            &options(&scratch),
+            || Ok(ScriptedSource::fixture()),
+            &AtomicBool::new(false),
+            |snapshot| snapshots.push(snapshot),
+        )
+        .unwrap();
+        assert!(matches!(report.end, CaptureEnd::SourceEnded));
+        assert!(report.complete && report.failure().is_none());
+        assert_eq!((report.exported.total(), report.skipped), (3, 0));
+        assert_eq!(saved(&report.out), fixture().expected);
 
-        let quiet = export(&pipeline, CaptureEnd::TimedOut, &out, "test").unwrap_err();
-        assert!(matches!(quiet, RunError::NothingCaptured));
-        let interrupted = export(&pipeline, broken(), &out, "test").unwrap_err();
-        assert!(matches!(interrupted, RunError::Interrupted(_)));
-        assert!(interrupted.to_string().contains("disconnected"));
-
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "previous export");
+        assert_eq!(snapshots[0].stage, CaptureStage::WaitingForTraffic);
+        let last = snapshots.last().unwrap();
+        assert_eq!(last.stage, CaptureStage::Complete);
+        assert!(last.sections.iter().all(|(_, count)| *count == Some(1)));
     }
 
     #[test]
-    fn failure_after_inventory_arrived_still_reports_the_saved_export() {
-        let scratch = Scratch::new("partial");
-        let out = scratch.0.join("export.json");
-        let fixture = fixture();
-        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
-        for datagram in &fixture.datagrams {
-            pipeline.feed_datagram(datagram.direction, &datagram.payload, fixture.anchor);
-        }
+    fn an_empty_capture_is_never_saved_over_a_previous_export() {
+        let scratch = Scratch::new("empty");
+        let options = options(&scratch);
+        std::fs::write(&options.out, "previous export").unwrap();
+        let source = ScriptedSource::new([]);
+        let finished = source.finished();
 
-        let report = export(&pipeline, broken(), &out, "fixture").unwrap();
+        let error = run_source(&options, source).unwrap_err();
+        assert!(matches!(error, RunError::NothingCaptured), "{error}");
+        assert!(finished.get());
+        assert_eq!(
+            std::fs::read_to_string(&options.out).unwrap(),
+            "previous export"
+        );
+    }
+
+    #[test]
+    fn a_disconnect_before_any_inventory_names_the_disconnect() {
+        let scratch = Scratch::new("interrupted");
+        let source = ScriptedSource::new([Err(disconnected())]);
+        let finished = source.finished();
+
+        let error = run_source(&options(&scratch), source).unwrap_err();
+        assert!(matches!(error, RunError::Interrupted(_)), "{error}");
+        assert!(error.to_string().contains("disconnected"), "{error}");
+        assert!(finished.get());
+    }
+
+    #[test]
+    fn a_disconnect_after_inventory_arrived_still_saves_the_export() {
+        let scratch = Scratch::new("partial");
+        let fixture = fixture();
+        let steps = datagrams(&fixture)
+            .into_iter()
+            .map(Ok)
+            .chain([Err(disconnected())]);
+
+        let report = run_source(&options(&scratch), ScriptedSource::new(steps)).unwrap();
         assert!(report.failure().is_some());
         assert!(report.complete && !report.cancelled());
-        assert_eq!(report.exported.total(), 3);
-        assert_eq!(report.skipped, 0);
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&report.out).unwrap()).unwrap();
-        assert_eq!(saved, fixture.expected);
+        assert_eq!((report.exported.total(), report.skipped), (3, 0));
+        assert_eq!(saved(&report.out), fixture.expected);
+    }
+
+    #[test]
+    fn a_stopped_run_still_finishes_its_source() {
+        let scratch = Scratch::new("stopped");
+        let source = ScriptedSource::fixture();
+        let finished = source.finished();
+
+        let error = run(
+            &options(&scratch),
+            || Ok(source),
+            &AtomicBool::new(true),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(error, RunError::NothingCaptured), "{error}");
+        assert!(finished.get());
+    }
+
+    #[test]
+    fn a_cleanup_failure_never_masks_the_failure_that_ended_the_capture() {
+        let scratch = Scratch::new("cleanup-after-failure");
+        let source = ScriptedSource::new([Err(disconnected())]).failing_finish("cleanup failure");
+
+        let error = run_source(&options(&scratch), source).unwrap_err();
+        assert!(error.to_string().contains("disconnected"), "{error}");
+    }
+
+    #[test]
+    fn a_cleanup_failure_after_a_clean_end_is_the_reported_failure() {
+        let scratch = Scratch::new("cleanup-after-end");
+        let source = ScriptedSource::new([]).failing_finish("cleanup failure");
+
+        let error = run_source(&options(&scratch), source).unwrap_err();
+        assert!(matches!(error, RunError::Interrupted(_)), "{error}");
+        assert!(error.to_string().contains("cleanup failure"), "{error}");
+    }
+
+    #[test]
+    fn a_recording_holds_every_datagram_the_run_received() {
+        let scratch = Scratch::new("recording");
+        let record = scratch.0.join("recording.jsonl");
+        let options = Options {
+            record: Some(record.clone()),
+            ..options(&scratch)
+        };
+
+        let report = run_source(&options, ScriptedSource::fixture()).unwrap();
+        assert!(report.complete);
+        let recorded = std::fs::read_to_string(&record).unwrap();
+        assert_eq!(recorded.lines().count(), fixture().datagrams.len());
+    }
+
+    #[test]
+    fn an_existing_recording_is_kept_and_the_capture_never_opens() {
+        let scratch = Scratch::new("existing-recording");
+        let record = scratch.0.join("recording.jsonl");
+        std::fs::write(&record, "earlier recording").unwrap();
+        let options = Options {
+            record: Some(record.clone()),
+            ..options(&scratch)
+        };
+        let mut opened = false;
+
+        let error = run(
+            &options,
+            || {
+                opened = true;
+                Ok(ScriptedSource::fixture())
+            },
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(error, RunError::Recording { .. }), "{error}");
+        assert!(!opened);
+        assert_eq!(
+            std::fs::read_to_string(&record).unwrap(),
+            "earlier recording"
+        );
+    }
+
+    #[test]
+    fn a_source_that_cannot_open_is_a_start_error() {
+        let scratch = Scratch::new("no-source");
+        let error = run(
+            &options(&scratch),
+            || Err::<ScriptedSource, _>(CaptureError::Backend("run as administrator".into())),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(error, RunError::Start(_)), "{error}");
     }
 }
