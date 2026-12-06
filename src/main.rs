@@ -115,7 +115,7 @@ fn run_console(options: &run::Options) -> ExitCode {
         tracing::error!("Cannot install Ctrl+C handler: {error}");
         return ExitCode::FAILURE;
     }
-    match run::run(options, &stop, |_| {}) {
+    match run::run(options, capture::LiveSource::open, &stop, |_| {}) {
         // A capture error after inventory arrived is already in the log; the
         // export was saved, but the run still did not succeed.
         Ok(report) if report.failure().is_some() => ExitCode::FAILURE,

@@ -290,7 +290,7 @@ impl Settings {
         check_destination(&self.log.path, cwd, "Log")?;
         let anchor = self.anchor.trim();
         if !anchor.is_empty() {
-            crate::capture::parse_anchor(anchor).map_err(|e| format!("Anchor time: {e}"))?;
+            crate::run::parse_anchor(anchor).map_err(|e| format!("Anchor time: {e}"))?;
         }
         if paths_match(&out, &log) {
             return Err("Export and log must use different files.".into());
