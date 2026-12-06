@@ -1,24 +1,16 @@
-//! Live capture policy shared with deterministic test-only datagram sources.
-use super::{CaptureError, DatagramSource, Poll};
-use crate::pipeline::Pipeline;
+//! The capture loop of a run: feed datagrams to the pipeline until the run ends.
+use super::CaptureEnd;
+use crate::capture::{DatagramSource, Poll};
+use crate::pipeline::{CaptureSnapshot, Pipeline};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-#[derive(Debug)]
-pub enum CaptureEnd {
-    Completed,
-    Cancelled,
-    TimedOut,
-    /// The source had nothing more to deliver.
-    SourceEnded,
-    Failed(CaptureError),
-}
-pub struct LiveLimits {
+/// When a capture stops on its own.
+pub(super) struct Limits {
+    /// Zero means no timeout.
     pub timeout: Duration,
+    /// How long to keep capturing once every inventory section has arrived.
     pub grace: Duration,
-}
-#[derive(Default)]
-pub struct RunOptions {
-    pub limits: Option<LiveLimits>,
 }
 
 #[derive(Default)]
@@ -32,7 +24,7 @@ impl StopPolicy {
         elapsed: Duration,
         capture_session: u64,
         complete: bool,
-        limits: &LiveLimits,
+        limits: &Limits,
     ) -> Option<CaptureEnd> {
         if self.capture_session != capture_session || !complete {
             self.complete_since = None;
@@ -51,14 +43,15 @@ impl StopPolicy {
     }
 }
 
-/// Feed `source` into `pipeline` until a limit, cancellation or failure ends
-/// the capture. `progress` receives a snapshot about four times a second.
-pub fn run(
+/// Feed `source` into `pipeline` until a limit, `stop` or a failure ends the
+/// capture, then finish the source. `progress` receives a snapshot about four
+/// times a second.
+pub(super) fn capture(
     pipeline: &mut Pipeline,
     source: &mut dyn DatagramSource,
-    options: RunOptions,
-    cancelled: impl Fn() -> bool,
-    mut progress: impl FnMut(crate::pipeline::CaptureSnapshot),
+    limits: &Limits,
+    stop: &AtomicBool,
+    mut progress: impl FnMut(CaptureSnapshot),
 ) -> CaptureEnd {
     let started = Instant::now();
     let mut policy = StopPolicy::default();
@@ -71,17 +64,15 @@ pub fn run(
             progress(pipeline.snapshot());
             snapshot_at = elapsed;
         }
-        if cancelled() {
+        if stop.load(Ordering::Relaxed) {
             break CaptureEnd::Cancelled;
         }
-        if let Some(limits) = &options.limits
-            && let Some(reason) = policy.check(
-                elapsed,
-                pipeline.capture_session_number(),
-                pipeline.complete(),
-                limits,
-            )
-        {
+        if let Some(reason) = policy.check(
+            elapsed,
+            pipeline.capture_session_number(),
+            pipeline.complete(),
+            limits,
+        ) {
             break reason;
         }
         if elapsed.saturating_sub(progress_at) >= Duration::from_secs(5) {
@@ -115,10 +106,16 @@ mod tests {
     use crate::pipeline::{CaptureSessionConfig, CaptureStage};
     use crate::testutil::{ScriptedSource, disconnected, fixture};
 
+    /// Limits that never stop a capture on their own.
+    const UNBOUNDED: Limits = Limits {
+        timeout: Duration::ZERO,
+        grace: Duration::MAX,
+    };
+
     #[test]
     fn grace_restarts_after_a_new_login_or_lost_completion() {
         let mut policy = StopPolicy::default();
-        let limits = LiveLimits {
+        let limits = Limits {
             timeout: Duration::ZERO,
             grace: Duration::from_secs(5),
         };
@@ -140,11 +137,11 @@ mod tests {
         let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
         let mut snapshots = Vec::new();
         assert!(matches!(
-            run(
+            capture(
                 &mut pipeline,
                 &mut source,
-                RunOptions::default(),
-                || false,
+                &UNBOUNDED,
+                &AtomicBool::new(false),
                 |snapshot| snapshots.push(snapshot),
             ),
             CaptureEnd::SourceEnded
@@ -177,11 +174,11 @@ mod tests {
         let finished = source.finished();
         let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
         assert!(matches!(
-            run(
+            capture(
                 &mut pipeline,
                 &mut source,
-                RunOptions::default(),
-                || false,
+                &UNBOUNDED,
+                &AtomicBool::new(false),
                 |_| {},
             ),
             CaptureEnd::Failed(_)
@@ -189,11 +186,11 @@ mod tests {
         assert!(finished.get());
         finished.set(false);
         assert!(matches!(
-            run(
+            capture(
                 &mut pipeline,
                 &mut source,
-                RunOptions::default(),
-                || true,
+                &UNBOUNDED,
+                &AtomicBool::new(true),
                 |_| {},
             ),
             CaptureEnd::Cancelled
@@ -204,7 +201,7 @@ mod tests {
     #[test]
     fn timeout_and_zero_grace_have_explicit_end_reasons() {
         let mut policy = StopPolicy::default();
-        let limits = LiveLimits {
+        let limits = Limits {
             timeout: Duration::from_secs(3),
             grace: Duration::ZERO,
         };
@@ -222,11 +219,11 @@ mod tests {
     fn a_cleanup_failure_never_masks_the_failure_that_ended_the_capture() {
         let mut source =
             ScriptedSource::new([Err(disconnected())]).failing_finish("cleanup failure");
-        let end = run(
+        let end = capture(
             &mut Pipeline::new(CaptureSessionConfig::default()),
             &mut source,
-            RunOptions::default(),
-            || false,
+            &UNBOUNDED,
+            &AtomicBool::new(false),
             |_| {},
         );
         assert!(
@@ -237,11 +234,11 @@ mod tests {
     #[test]
     fn a_cleanup_failure_after_a_clean_end_fails_the_capture() {
         let mut source = ScriptedSource::new([]).failing_finish("cleanup failure");
-        let end = run(
+        let end = capture(
             &mut Pipeline::new(CaptureSessionConfig::default()),
             &mut source,
-            RunOptions::default(),
-            || false,
+            &UNBOUNDED,
+            &AtomicBool::new(false),
             |_| {},
         );
         assert!(

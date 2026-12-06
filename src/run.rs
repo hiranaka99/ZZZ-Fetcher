@@ -1,13 +1,15 @@
 //! One capture run, from opening the capture source to the saved export.
 //! Shared by the console tool and the desktop worker.
+mod capture_loop;
+
 use crate::assets::{Datamine, IdMaps};
-use crate::capture::{self, CaptureEnd, CaptureError, DatagramSource};
+use crate::capture::{self, CaptureError, DatagramSource};
 use crate::inventory::PerSection;
 use crate::pipeline::{CaptureSessionConfig, CaptureSnapshot, DEFAULT_BRUTE_WINDOW, Pipeline};
 use crate::{export, persist};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 /// Everything one run needs. The console flags and the desktop form both
@@ -80,6 +82,39 @@ fn parse_region(s: &str) -> Result<String, String> {
         })
 }
 
+/// Parse a user-supplied anchor: unix seconds or RFC3339 / `YYYY-MM-DD HH:MM:SS` (local).
+pub fn parse_anchor(s: &str) -> Result<i64, String> {
+    if let Ok(unix) = s.parse::<i64>() {
+        return Ok(unix);
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Ok(dt.timestamp());
+    }
+    for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
+            return match naive.and_local_timezone(chrono::Local) {
+                chrono::LocalResult::Single(dt) => Ok(dt.timestamp()),
+                _ => Err(format!("ambiguous local time: {s}")),
+            };
+        }
+    }
+    Err(format!(
+        "cannot parse anchor time: {s} (use unix seconds, RFC3339, or YYYY-MM-DD HH:MM:SS)"
+    ))
+}
+
+/// Why the capture of a run ended.
+#[derive(Debug)]
+pub enum CaptureEnd {
+    /// Every inventory section arrived and the grace period passed.
+    Completed,
+    Cancelled,
+    TimedOut,
+    /// The source had nothing more to deliver.
+    SourceEnded,
+    Failed(CaptureError),
+}
+
 /// Why a run produced no export.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
@@ -130,17 +165,22 @@ impl RunReport {
 }
 
 /// Capture until done, stopped or failed, then export what arrived.
-/// `progress` receives a snapshot about four times a second.
-pub fn run(
+///
+/// `open_source` is called only once the recording (if any) has been created,
+/// so a bad recording path never starts a privileged capture. Pass
+/// `capture::LiveSource::open` for live capture. `progress` receives a
+/// snapshot about four times a second.
+pub fn run<S: DatagramSource + 'static>(
     options: &Options,
+    open_source: impl FnOnce() -> Result<S, CaptureError>,
     stop: &AtomicBool,
     progress: impl FnMut(CaptureSnapshot),
 ) -> Result<RunReport, RunError> {
-    // Without an anchor, each live packet's receipt timestamp is used.
+    // Without an anchor, each datagram's receipt timestamp is used.
     let anchor = options
         .anchor
         .as_deref()
-        .map(capture::parse_anchor)
+        .map(parse_anchor)
         .transpose()
         .map_err(RunError::Anchor)?;
     let mut pipeline = Pipeline::new(CaptureSessionConfig {
@@ -149,7 +189,6 @@ pub fn run(
         brute_window: options.brute_window,
     });
 
-    // Validate/create recordings before starting the privileged capture source.
     let recording = options
         .record
         .as_ref()
@@ -162,23 +201,16 @@ pub fn run(
                 })
         })
         .transpose()?;
-    let source = capture::LiveSource::open().map_err(RunError::Start)?;
+    let source = open_source().map_err(RunError::Start)?;
     let mut source: Box<dyn DatagramSource> = match recording {
         Some(writer) => Box::new(capture::Recording::new(source, writer)),
         None => Box::new(source),
     };
-    let end = capture::run(
-        &mut pipeline,
-        source.as_mut(),
-        capture::RunOptions {
-            limits: Some(capture::LiveLimits {
-                timeout: Duration::from_secs(options.timeout),
-                grace: Duration::from_secs(options.grace),
-            }),
-        },
-        || stop.load(Ordering::Relaxed),
-        progress,
-    );
+    let limits = capture_loop::Limits {
+        timeout: Duration::from_secs(options.timeout),
+        grace: Duration::from_secs(options.grace),
+    };
+    let end = capture_loop::capture(&mut pipeline, source.as_mut(), &limits, stop, progress);
     tracing::info!("capture ended: {end:?}");
     pipeline.log_diagnostics();
     match pipeline.region() {
@@ -264,6 +296,22 @@ mod tests {
 
     fn broken() -> CaptureEnd {
         CaptureEnd::Failed(CaptureError::Backend("disconnected".into()))
+    }
+
+    #[test]
+    fn parses_unix_anchor() {
+        assert_eq!(parse_anchor("1700000000").unwrap(), 1_700_000_000);
+    }
+
+    #[test]
+    fn parses_rfc3339_anchor() {
+        let a = parse_anchor("2023-11-14T22:13:20Z").unwrap();
+        assert_eq!(a, 1_700_000_000);
+    }
+
+    #[test]
+    fn rejects_garbage_anchor() {
+        assert!(parse_anchor("not-a-time").is_err());
     }
 
     #[test]

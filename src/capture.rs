@@ -1,7 +1,6 @@
-//! Live capture yields timestamped datagrams; deterministic fake sources exercise runner policy.
-mod runner;
+//! Datagram sources: live capture yields timestamped datagrams, and a
+//! recording saves them as they pass.
 use crate::frame;
-pub use runner::{CaptureEnd, LiveLimits, RunOptions, run};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -176,27 +175,6 @@ impl<S: DatagramSource, W: Write> DatagramSource for Recording<S, W> {
     }
 }
 
-/// Parse a user-supplied anchor: unix seconds or RFC3339 / `YYYY-MM-DD HH:MM:SS` (local).
-pub fn parse_anchor(s: &str) -> Result<i64, String> {
-    if let Ok(unix) = s.parse::<i64>() {
-        return Ok(unix);
-    }
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-        return Ok(dt.timestamp());
-    }
-    for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"] {
-        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
-            return match naive.and_local_timezone(chrono::Local) {
-                chrono::LocalResult::Single(dt) => Ok(dt.timestamp()),
-                _ => Err(format!("ambiguous local time: {s}")),
-            };
-        }
-    }
-    Err(format!(
-        "cannot parse anchor time: {s} (use unix seconds, RFC3339, or YYYY-MM-DD HH:MM:SS)"
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,21 +229,5 @@ mod tests {
         let cleanup = recording.finish().unwrap_err();
         assert!(cleanup.to_string().contains("cleanup failure"), "{cleanup}");
         assert!(finished.get() && recording.writer.flushed);
-    }
-
-    #[test]
-    fn parses_unix_anchor() {
-        assert_eq!(parse_anchor("1700000000").unwrap(), 1_700_000_000);
-    }
-
-    #[test]
-    fn parses_rfc3339_anchor() {
-        let a = parse_anchor("2023-11-14T22:13:20Z").unwrap();
-        assert_eq!(a, 1_700_000_000);
-    }
-
-    #[test]
-    fn rejects_garbage_anchor() {
-        assert!(parse_anchor("not-a-time").is_err());
     }
 }
