@@ -13,6 +13,7 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 num-bigint = "0.5"
 png = "0.18"
+protocol-pair = { path = "../crates/protocol-pair" }
 regex = "1"
 resvg = "0.47"
 serde = { version = "1", features = ["derive"] }
