@@ -1,5 +1,5 @@
 //! Fixtures and frame builders shared by tests across modules.
-use crate::assets::Datamine;
+use crate::assets::embedded_pair;
 use crate::capture::{CaptureError, DatagramSource, Poll, TimedDatagram};
 use crate::crypto::{crandom, mt64, rsa};
 use crate::frame::UdpDatagram;
@@ -10,7 +10,10 @@ use std::rc::Rc;
 
 /// A login response body as the server would send it for `region`.
 pub fn login_body(region: &str, server_key: u64) -> Vec<u8> {
-    let seed = u64::from_str_radix(&Datamine::get().xor_seeds[region], 16).unwrap();
+    let (_, seed) = embedded_pair()
+        .regions()
+        .find(|(name, _)| *name == region)
+        .expect("bundled region");
     let ciphertext = rsa::testutil::encrypt_pkcs1v15(&server_key.to_le_bytes());
     let b64_ct = base64::engine::general_purpose::STANDARD.encode(&ciphertext);
     // ScRsp body: field 6 (string) = b64 ciphertext, field 7 (string) = sign.

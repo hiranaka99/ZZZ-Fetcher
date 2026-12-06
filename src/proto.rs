@@ -1,14 +1,12 @@
 //! Minimal strict protobuf wire-format parser producing an unknown-field tree,
-//! plus the per-field XOR de-obfuscation driven by the `nap.json` protocol dump.
+//! plus the per-field XOR de-obfuscation driven by the protocol pair's schemas.
 //!
 //! ZZZ messages are protobuf with individual scalar fields XORed against
 //! per-field constants (and nested messages recursively). We never need typed
 //! access to whole messages — only specific field numbers from the datamine —
 //! so an unknown-field tree is exactly the right representation.
 
-use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
-use std::sync::LazyLock;
+use protocol_pair::{MessageSchema, ProtocolPair};
 
 // ---------------------------------------------------------------------------
 // Wire format
@@ -296,89 +294,8 @@ pub fn get_varint(fields: &[UfsField], number: u32) -> Option<u64> {
 }
 
 // ---------------------------------------------------------------------------
-// Protocol entries (nap.json) and per-field XOR transform
+// Per-field XOR transform
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Deserialize)]
-pub struct ProtoField {
-    pub number: u32,
-    #[serde(rename = "type")]
-    pub ty: String,
-    #[serde(rename = "xor_value")]
-    pub xor_value: Option<u32>,
-    #[serde(default)]
-    pub is_native_type: bool,
-    #[serde(default)]
-    pub is_enum: bool,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ProtoEntry {
-    #[serde(default)]
-    pub cmd_id: Option<u16>,
-    pub name: String,
-    #[serde(default)]
-    pub fields: Vec<ProtoField>,
-}
-
-impl ProtoEntry {
-    /// The field carrying a response's status code: its only `int32`.
-    ///
-    /// The upstream datamine does not name this field, so the rule lives here
-    /// and `cargo xtask update-assets` rejects any asset refresh in which an
-    /// inventory response stops having exactly one `int32`.
-    #[must_use]
-    pub fn status_field(&self) -> Option<u32> {
-        let mut candidates = self.fields.iter().filter(|f| f.ty == "int32");
-        match (candidates.next(), candidates.next()) {
-            (Some(status), None) => Some(status.number),
-            _ => None,
-        }
-    }
-}
-
-/// The full protocol table loaded from `assets/nap.json`.
-#[derive(Debug)]
-pub struct Protocol {
-    entries: Vec<ProtoEntry>,
-    by_cmd: BTreeMap<u16, usize>,
-    by_name: HashMap<String, usize>,
-}
-
-impl Protocol {
-    /// The embedded protocol table, parsed once (`nap.json` is about 2 MB).
-    #[must_use]
-    pub fn get() -> &'static Self {
-        static PROTOCOL: LazyLock<Protocol> = LazyLock::new(|| {
-            let entries: Vec<ProtoEntry> =
-                serde_json::from_str(include_str!("../assets/nap.json")).expect("invalid nap.json");
-            let mut by_cmd = BTreeMap::new();
-            let mut by_name = HashMap::new();
-            for (i, e) in entries.iter().enumerate() {
-                if let Some(cmd) = e.cmd_id {
-                    by_cmd.insert(cmd, i);
-                }
-                by_name.insert(e.name.clone(), i);
-            }
-            Protocol {
-                entries,
-                by_cmd,
-                by_name,
-            }
-        });
-        &PROTOCOL
-    }
-
-    #[must_use]
-    pub fn entry_by_cmd(&self, cmd: u16) -> Option<&ProtoEntry> {
-        self.by_cmd.get(&cmd).map(|&i| &self.entries[i])
-    }
-
-    #[must_use]
-    pub fn entry_by_name(&self, name: &str) -> Option<&ProtoEntry> {
-        self.by_name.get(name).map(|&i| &self.entries[i])
-    }
-}
 
 /// Apply the per-field XOR de-obfuscation in place.
 ///
@@ -387,38 +304,38 @@ impl Protocol {
 /// into (by type name) and retained as decoded message fields.
 pub fn apply_xor(
     fields: &mut [UfsField],
-    proto: &Protocol,
-    entry: &ProtoEntry,
+    pair: &ProtocolPair,
+    schema: &MessageSchema,
 ) -> Result<(), ProtoError> {
-    transform(fields, proto, entry, 0)
+    transform(fields, pair, schema, 0)
 }
 
 fn transform(
     fields: &mut [UfsField],
-    proto: &Protocol,
-    entry: &ProtoEntry,
+    pair: &ProtocolPair,
+    schema: &MessageSchema,
     depth: usize,
 ) -> Result<(), ProtoError> {
     if depth > 100 {
         return Err(ProtoError::NestingLimit);
     }
     for f in fields.iter_mut() {
-        let Some(nf) = entry.fields.iter().find(|nf| nf.number == f.number) else {
+        let Some(nf) = schema.field(f.number) else {
             continue;
         };
 
-        if !nf.is_native_type && !nf.is_enum {
+        if nf.is_message() {
             let FieldValue::Bytes(bytes) = &f.value else {
                 return Err(ProtoError::Schema(format!(
                     "{}.{}: expected message",
-                    entry.name, f.number
+                    schema.name, f.number
                 )));
             };
-            let nested_entry = proto
-                .entry_by_name(&nf.ty)
+            let nested_schema = pair
+                .schema_by_name(&nf.ty)
                 .ok_or_else(|| ProtoError::Schema(format!("missing type {}", nf.ty)))?;
             let mut nested = parse_strict(bytes)?;
-            transform(&mut nested, proto, nested_entry, depth + 1)?;
+            transform(&mut nested, pair, nested_schema, depth + 1)?;
             f.value = FieldValue::Message(nested);
         } else if let Some(x) = nf.xor_value {
             match &mut f.value {
@@ -564,89 +481,55 @@ mod tests {
 
     #[test]
     fn xor_transform_scalars_and_nested() {
-        let proto = Protocol::get();
-
-        let dm = crate::assets::Datamine::get();
-        let cmd_entry = proto.entry_by_cmd(dm.cmd_get_avatar_data_sc_rsp).unwrap();
-        let agent_type = &cmd_entry
-            .fields
-            .iter()
-            .find(|f| f.number == dm.agent_data.agents)
-            .unwrap()
-            .ty;
-        let agent_entry = proto.entry_by_name(agent_type).expect("agent type");
-        let xor = |number| {
-            u64::from(
-                agent_entry
-                    .fields
-                    .iter()
-                    .find(|f| f.number == number)
-                    .unwrap()
-                    .xor_value
-                    .unwrap(),
-            )
-        };
+        let pair = crate::assets::embedded_pair();
+        let agents = &pair.inventory().agents;
+        let layout = &agents.layout;
+        let rsp = pair.schema_by_cmd(agents.cmd).unwrap();
+        let agent_schema = pair
+            .schema_by_name(&rsp.field(agents.items_field).unwrap().ty)
+            .expect("agent type");
+        let xor = |number| u64::from(agent_schema.field(number).unwrap().xor_value.unwrap());
 
         let mut agent_bytes = Vec::new();
-        write_tag(&mut agent_bytes, dm.agent_info.id, 0);
-        write_varint(&mut agent_bytes, 1021 ^ xor(dm.agent_info.id));
-        write_tag(&mut agent_bytes, dm.agent_info.level, 0);
-        write_varint(&mut agent_bytes, 60 ^ xor(dm.agent_info.level));
+        write_tag(&mut agent_bytes, layout.id, 0);
+        write_varint(&mut agent_bytes, 1021 ^ xor(layout.id));
+        write_tag(&mut agent_bytes, layout.level, 0);
+        write_varint(&mut agent_bytes, 60 ^ xor(layout.level));
 
         let mut body = Vec::new();
-        write_tag(&mut body, dm.agent_data.agents, 2);
+        write_tag(&mut body, agents.items_field, 2);
         write_varint(&mut body, agent_bytes.len() as u64);
         body.extend_from_slice(&agent_bytes);
 
         let mut fields = parse_strict(&body).unwrap();
-        apply_xor(&mut fields, proto, cmd_entry).unwrap();
+        apply_xor(&mut fields, pair, rsp).unwrap();
 
         let FieldValue::Message(agent_fields) = &fields
             .iter()
-            .find(|f| f.number == dm.agent_data.agents)
+            .find(|f| f.number == agents.items_field)
             .unwrap()
             .value
         else {
             panic!("expected retained message")
         };
-        assert_eq!(get_varint(agent_fields, dm.agent_info.id), Some(1021));
-        assert_eq!(get_varint(agent_fields, dm.agent_info.level), Some(60));
-    }
-
-    #[test]
-    fn protocol_loads() {
-        let proto = Protocol::get();
-        let dm = crate::assets::Datamine::get();
-        for cmd in [
-            dm.cmd_get_equip_data_sc_rsp,
-            dm.cmd_get_weapon_data_sc_rsp,
-            dm.cmd_get_avatar_data_sc_rsp,
-            dm.cmd_player_get_token_sc_rsp,
-        ] {
-            let entry = proto.entry_by_cmd(cmd).expect("inventory/login command");
-            for field in &entry.fields {
-                assert!(!field.ty.is_empty());
-                if !field.is_native_type && !field.is_enum {
-                    assert!(proto.entry_by_name(&field.ty).is_some());
-                }
-            }
-        }
+        assert_eq!(get_varint(agent_fields, layout.id), Some(1021));
+        assert_eq!(get_varint(agent_fields, layout.level), Some(60));
     }
 
     #[test]
     fn malformed_nested_message_is_an_error() {
-        let proto = Protocol::get();
-        let dm = crate::assets::Datamine::get();
-        let entry = proto.entry_by_cmd(dm.cmd_get_avatar_data_sc_rsp).unwrap();
+        let pair = crate::assets::embedded_pair();
+        let agents = &pair.inventory().agents;
+        let rsp = pair.schema_by_cmd(agents.cmd).unwrap();
         let mut fields = vec![UfsField {
-            number: dm.agent_data.agents,
+            number: agents.items_field,
             value: FieldValue::Bytes(vec![0xff]),
         }];
-        assert!(apply_xor(&mut fields, proto, entry).is_err());
+        assert!(apply_xor(&mut fields, pair, rsp).is_err());
         let mut fields = vec![UfsField {
-            number: dm.agent_data.agents,
+            number: agents.items_field,
             value: FieldValue::Varint(1),
         }];
-        assert!(apply_xor(&mut fields, proto, entry).is_err());
+        assert!(apply_xor(&mut fields, pair, rsp).is_err());
     }
 }

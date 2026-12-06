@@ -13,7 +13,8 @@
 //! region's *initial* pad.
 
 use crate::crypto::mt64;
-use crate::proto::{Protocol, UfsField, apply_xor, parse_strict};
+use crate::proto::{UfsField, apply_xor, parse_strict};
+use protocol_pair::ProtocolPair;
 use thiserror::Error;
 
 pub const HEADER_SIZE: usize = 12;
@@ -74,15 +75,15 @@ fn decode_body(body: &[u8], pad: &[u8; mt64::PAD_SIZE]) -> Result<Vec<UfsField>,
 pub fn decode_frame(
     frame: &RawFrame,
     pad: &[u8; mt64::PAD_SIZE],
-    proto: &Protocol,
+    pair: &ProtocolPair,
 ) -> Result<Option<Message>, MessageError> {
-    let Some(entry) = proto.entry_by_cmd(frame.cmd) else {
+    let Some(schema) = pair.schema_by_cmd(frame.cmd) else {
         decode_body(&frame.body, pad)?; // validate only
         return Ok(None);
     };
 
     let mut fields = decode_body(&frame.body, pad)?;
-    apply_xor(&mut fields, proto, entry)?;
+    apply_xor(&mut fields, pair, schema)?;
 
     Ok(Some(Message {
         cmd: frame.cmd,
@@ -93,6 +94,7 @@ pub fn decode_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::embedded_pair;
     use crate::proto::{write_tag, write_varint};
 
     /// Build a framed message: 12-byte header + body XORed with `pad`.
@@ -130,21 +132,20 @@ mod tests {
 
     #[test]
     fn decodes_known_command() {
-        let proto = Protocol::get();
+        let pair = embedded_pair();
         let pad = mt64::generate_pad(0xDEAD_BEEF_CAFE_F00Du64, true);
 
-        let dm = crate::assets::Datamine::get();
-        let entry = proto.entry_by_cmd(dm.cmd_get_avatar_data_sc_rsp).unwrap();
-        let status = entry.status_field().unwrap();
-        let field = entry.fields.iter().find(|f| f.number == status).unwrap();
+        let agents = &pair.inventory().agents;
+        let schema = pair.schema_by_cmd(agents.cmd).unwrap();
+        let field = schema.field(agents.status_field).unwrap();
         let mut body = Vec::new();
         write_tag(&mut body, field.number, 0);
         write_varint(&mut body, 42 ^ u64::from(field.xor_value.unwrap()));
 
-        let payload = frame(dm.cmd_get_avatar_data_sc_rsp, 0, &body, &pad);
+        let payload = frame(agents.cmd, 0, &body, &pad);
         let raw = split_frame(&payload).unwrap();
-        let msg = decode_frame(&raw, &pad, proto).unwrap().expect("known cmd");
-        assert_eq!(msg.cmd, dm.cmd_get_avatar_data_sc_rsp);
+        let msg = decode_frame(&raw, &pad, pair).unwrap().expect("known cmd");
+        assert_eq!(msg.cmd, agents.cmd);
         assert_eq!(
             crate::proto::get_varint(&msg.fields, field.number),
             Some(42)
@@ -153,33 +154,33 @@ mod tests {
 
     #[test]
     fn unknown_command_still_validates() {
-        let proto = Protocol::get();
+        let pair = embedded_pair();
         let pad = mt64::generate_pad(1, true);
 
         // Pick an absent command; IDs can become assigned in later game versions.
         let unknown_cmd = (0..=u16::MAX)
-            .find(|&cmd| proto.entry_by_cmd(cmd).is_none())
+            .find(|&cmd| pair.schema_by_cmd(cmd).is_none())
             .expect("protocol has an unassigned command ID");
         let mut body = Vec::new();
         write_tag(&mut body, 1, 0);
         write_varint(&mut body, 7);
         let payload = frame(unknown_cmd, 0, &body, &pad);
         let raw = split_frame(&payload).unwrap();
-        assert!(decode_frame(&raw, &pad, proto).unwrap().is_none());
+        assert!(decode_frame(&raw, &pad, pair).unwrap().is_none());
 
         // Garbage body fails strict parse.
         let garbage = [0xFFu8; 16];
         let payload = frame(unknown_cmd, 0, &garbage, &pad);
         let raw = split_frame(&payload).unwrap();
         assert!(matches!(
-            decode_frame(&raw, &pad, proto),
+            decode_frame(&raw, &pad, pair),
             Err(MessageError::BadProto)
         ));
     }
 
     #[test]
     fn wrong_pad_fails_parse() {
-        let proto = Protocol::get();
+        let pair = embedded_pair();
         let pad_a = mt64::generate_pad(1, true);
         let pad_b = mt64::generate_pad(2, true);
 
@@ -191,7 +192,7 @@ mod tests {
 
         // Decoding with the wrong pad almost certainly breaks the varint
         // stream; assert we do not silently accept it.
-        match decode_frame(&raw, &pad_b, proto) {
+        match decode_frame(&raw, &pad_b, pair) {
             Ok(Some(m)) => {
                 // If it happened to parse, the field must be garbage.
                 assert_ne!(crate::proto::get_varint(&m.fields, 13), Some(5));
