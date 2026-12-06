@@ -10,11 +10,11 @@
 //! 4. After auth, both directions use one session pad: MT19937_64 seeded with
 //!    `client_rand ^ server_rand` (big-endian storage).
 
-use crate::assets::Datamine;
 use crate::crypto::{crandom, mt64, rsa};
 use crate::proto::{UfsField, parse_strict};
 use crate::wire::RawFrame;
 use base64::Engine;
+use protocol_pair::ProtocolPair;
 use std::collections::VecDeque;
 
 type Pad = [u8; mt64::PAD_SIZE];
@@ -90,23 +90,19 @@ impl KeyRecovery {
     /// Returns a state that knows its region and server key and is waiting
     /// to recover the client key.
     pub fn from_login(
-        datamine: &Datamine,
+        pair: &ProtocolPair,
         region_filter: Option<&str>,
         raw_body: &[u8],
         anchor: i64,
     ) -> Option<Self> {
         let b64 = base64::engine::general_purpose::STANDARD;
 
-        for (region, seed_hex) in &datamine.xor_seeds {
+        for (region, seed) in pair.regions() {
             if let Some(filter) = region_filter
                 && !filter.eq_ignore_ascii_case(region)
             {
                 continue;
             }
-            let Ok(seed) = u64::from_str_radix(seed_hex, 16) else {
-                tracing::warn!("region {region}: bad seed {seed_hex}");
-                continue;
-            };
 
             let pad = mt64::generate_pad(seed, false);
             let Some(fields) = open_with_pad(raw_body, &pad) else {
@@ -120,7 +116,7 @@ impl KeyRecovery {
             });
             if let Some(server_key) = server_key {
                 return Some(Self::RecoveringKey(Box::new(Handshake {
-                    region: region.clone(),
+                    region: region.to_owned(),
                     server_key,
                     anchor,
                     pending: VecDeque::new(),
@@ -204,19 +200,20 @@ impl KeyRecovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::embedded_pair;
     use crate::testutil::{login_body, session_body};
 
     #[test]
     fn full_key_derivation_roundtrip() {
-        let datamine = Datamine::get();
+        let pair = embedded_pair();
         let anchor: i64 = 1_750_000_000;
-        let region = datamine.xor_seeds.keys().next().unwrap();
+        let (region, _) = pair.regions().next().unwrap();
         let server_key: u64 = 0xFEDC_BA98_7654_3210;
 
         let mut recovery =
-            KeyRecovery::from_login(datamine, None, &login_body(region, server_key), anchor)
+            KeyRecovery::from_login(pair, None, &login_body(region, server_key), anchor)
                 .expect("server key extraction failed");
-        assert_eq!(recovery.region(), Some(region.as_str()));
+        assert_eq!(recovery.region(), Some(region));
         assert_eq!(recovery.server_key(), Some(server_key));
         assert!(recovery.authed());
         assert!(!recovery.ready());
@@ -259,17 +256,13 @@ mod tests {
 
     #[test]
     fn derivation_fails_outside_window() {
-        let datamine = Datamine::get();
+        let pair = embedded_pair();
         let anchor: i64 = 1_750_000_000;
-        let region = datamine.xor_seeds.keys().next().unwrap();
+        let (region, _) = pair.regions().next().unwrap();
         let server_key: u64 = 0x0123_4567_89AB_CDEF;
-        let mut recovery = KeyRecovery::from_login(
-            datamine,
-            Some(region),
-            &login_body(region, server_key),
-            anchor,
-        )
-        .unwrap();
+        let mut recovery =
+            KeyRecovery::from_login(pair, Some(region), &login_body(region, server_key), anchor)
+                .unwrap();
 
         // Client seeded 100s after anchor — outside a ±5s window.
         let (_, raw, _) = session_body(server_key, anchor + 100);

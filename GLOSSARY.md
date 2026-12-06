@@ -24,6 +24,12 @@ _Avoid_: Stale connection, old connection
 The game datagrams of one run, saved locally for troubleshooting. The app never reads a recording back.
 _Avoid_: Capture file, dump
 
+## Protocol
+
+**Protocol pair**:
+What the fetcher knows about one game version's protocol: command IDs, the field numbers it reads, per-field XOR values and region seeds. Its two halves are only valid together and are refreshed as a unit on each game patch.
+_Avoid_: Datamine (alone), nap, protocol assets
+
 ## Crypto
 
 **Session key**:

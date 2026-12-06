@@ -3,14 +3,14 @@
 
 mod capture_session;
 
-use crate::assets::Datamine;
+use crate::assets::embedded_pair;
 use crate::frame::Direction;
 use crate::inventory::{Inventory, InventoryEvent, PerSection};
 use crate::kcp::{ConnectionId, KcpStreams};
-use crate::proto::Protocol;
 use crate::wire::{self, Message, RawFrame};
 use capture_session::{CaptureSession, FrameOutcome, Phase};
 pub use capture_session::{CaptureSessionConfig, DEFAULT_BRUTE_WINDOW};
+use protocol_pair::ProtocolPair;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -50,8 +50,7 @@ pub struct Stats {
 pub struct Pipeline {
     capture_session: CaptureSession,
     kcp: KcpStreams,
-    proto: &'static Protocol,
-    datamine: &'static Datamine,
+    pair: &'static ProtocolPair,
     inventory: Inventory,
     pub stats: Stats,
 }
@@ -62,8 +61,7 @@ impl Pipeline {
         Self {
             capture_session: CaptureSession::new(config),
             kcp: KcpStreams::new(),
-            proto: Protocol::get(),
-            datamine: Datamine::get(),
+            pair: embedded_pair(),
             inventory: Inventory::default(),
             stats: Stats::default(),
         }
@@ -129,7 +127,7 @@ impl Pipeline {
 
     fn decode(&mut self, raw: &RawFrame) {
         if let Some(pad) = self.capture_session.session_pad() {
-            match wire::decode_frame(raw, pad, self.proto) {
+            match wire::decode_frame(raw, pad, self.pair) {
                 Ok(Some(msg)) => {
                     self.stats.decoded_messages += 1;
                     if let Err(error) = self.extract(&msg) {
@@ -147,7 +145,7 @@ impl Pipeline {
     }
 
     fn extract(&mut self, msg: &Message) -> Result<(), String> {
-        if let Some(event) = InventoryEvent::decode(msg, self.datamine, self.proto)? {
+        if let Some(event) = InventoryEvent::decode(msg, self.pair)? {
             self.inventory.apply(event);
         }
         Ok(())
@@ -389,11 +387,11 @@ mod tests {
     #[test]
     fn empty_inventory_responses_still_complete_capture() {
         let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
-        let dm = Datamine::get();
+        let responses = embedded_pair().inventory();
         for cmd in [
-            dm.cmd_get_equip_data_sc_rsp,
-            dm.cmd_get_avatar_data_sc_rsp,
-            dm.cmd_get_weapon_data_sc_rsp,
+            responses.discs.cmd,
+            responses.agents.cmd,
+            responses.wengines.cmd,
         ] {
             pipeline
                 .extract(&Message {

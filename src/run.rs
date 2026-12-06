@@ -2,7 +2,7 @@
 //! Shared by the console tool and the desktop worker.
 mod capture_loop;
 
-use crate::assets::{Datamine, IdMaps};
+use crate::assets::{IdMaps, embedded_pair};
 use crate::capture::{self, CaptureError, DatagramSource};
 use crate::inventory::PerSection;
 use crate::pipeline::{CaptureSessionConfig, CaptureSnapshot, DEFAULT_BRUTE_WINDOW, Pipeline};
@@ -67,9 +67,9 @@ impl Default for Options {
     }
 }
 
-/// Regions the bundled protocol assets can decode, in display order.
+/// Regions the bundled protocol pair can decode, in display order.
 pub fn regions() -> impl Iterator<Item = &'static str> {
-    Datamine::get().xor_seeds.keys().map(String::as_str)
+    embedded_pair().regions().map(|(region, _)| region)
 }
 
 fn parse_region(s: &str) -> Result<String, String> {

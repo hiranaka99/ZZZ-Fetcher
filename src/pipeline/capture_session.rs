@@ -1,11 +1,12 @@
 //! Capture-session ownership: login probing, connection retirement, and key
 //! recovery coordination for incoming frames.
 
-use crate::assets::Datamine;
+use crate::assets::embedded_pair;
 use crate::crypto::mt64;
 use crate::crypto::session::KeyRecovery;
 use crate::kcp::ConnectionId;
 use crate::wire::RawFrame;
+use protocol_pair::ProtocolPair;
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
@@ -60,7 +61,7 @@ pub enum FrameOutcome {
 #[derive(Debug)]
 pub struct CaptureSession {
     config: CaptureSessionConfig,
-    datamine: &'static Datamine,
+    pair: &'static ProtocolPair,
     recovery: KeyRecovery,
     active_connection: Option<ConnectionId>,
     retired_connections: BTreeSet<ConnectionId>,
@@ -72,7 +73,7 @@ impl CaptureSession {
     pub fn new(config: CaptureSessionConfig) -> Self {
         Self {
             config,
-            datamine: Datamine::get(),
+            pair: embedded_pair(),
             recovery: KeyRecovery::default(),
             active_connection: None,
             retired_connections: BTreeSet::new(),
@@ -107,7 +108,7 @@ impl CaptureSession {
         raw: &RawFrame,
         arrival_unix: i64,
     ) -> Option<FrameOutcome> {
-        let bundled_command = self.datamine.cmd_player_get_token_sc_rsp;
+        let bundled_command = self.pair.login_command();
         let expected = raw.cmd == bundled_command;
         let new_connection = self.active_connection != Some(connection);
         // A game update can renumber the login command. Until key recovery
@@ -119,7 +120,7 @@ impl CaptureSession {
         }
         let anchor = self.config.anchor_override.unwrap_or(arrival_unix);
         let Some(login) = KeyRecovery::from_login(
-            self.datamine,
+            self.pair,
             self.config.region_filter.as_deref(),
             &raw.body,
             anchor,
@@ -214,7 +215,7 @@ mod tests {
     }
 
     fn login_cmd() -> u16 {
-        Datamine::get().cmd_player_get_token_sc_rsp
+        embedded_pair().login_command()
     }
 
     fn login_frame(region: &str, server_key: u64) -> RawFrame {
