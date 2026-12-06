@@ -1,7 +1,6 @@
 //! Live capture policy shared with deterministic test-only datagram sources.
 use super::{CaptureError, DatagramSource, Poll};
 use crate::pipeline::Pipeline;
-use std::io::Write;
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
@@ -58,7 +57,6 @@ pub fn run(
     pipeline: &mut Pipeline,
     source: &mut dyn DatagramSource,
     options: RunOptions,
-    mut recording: Option<&mut dyn Write>,
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(crate::pipeline::CaptureSnapshot),
 ) -> CaptureEnd {
@@ -92,14 +90,6 @@ pub fn run(
         }
         match source.poll() {
             Ok(Poll::Datagram(record)) => {
-                if let Some(writer) = &mut recording {
-                    let result = serde_json::to_writer(&mut **writer, &record)
-                        .map_err(std::io::Error::other)
-                        .and_then(|()| writeln!(writer));
-                    if let Err(e) = result {
-                        break CaptureEnd::Failed(CaptureError::io("write recording", e));
-                    }
-                }
                 pipeline.feed_datagram(record.direction, &record.payload, record.timestamp);
             }
             Ok(Poll::Idle) => {}
@@ -108,20 +98,12 @@ pub fn run(
         }
     };
     progress(pipeline.snapshot());
-    // Always finish the source, including recording failures and cancellation.
-    let finished = source.finish();
-    let flushed = recording.map_or(Ok(()), |writer| {
-        writer
-            .flush()
-            .map_err(|e| CaptureError::io("flush recording", e))
-    });
-    for result in [finished, flushed] {
-        if let Err(error) = result {
-            if matches!(end, CaptureEnd::Failed(_)) {
-                tracing::warn!("capture cleanup also failed: {error}");
-            } else {
-                end = CaptureEnd::Failed(error);
-            }
+    // Always finish the source, including after failures and cancellation.
+    if let Err(error) = source.finish() {
+        if matches!(end, CaptureEnd::Failed(_)) {
+            tracing::warn!("capture cleanup also failed: {error}");
+        } else {
+            end = CaptureEnd::Failed(error);
         }
     }
     end
@@ -162,7 +144,6 @@ mod tests {
                 &mut pipeline,
                 &mut source,
                 RunOptions::default(),
-                None,
                 || false,
                 |snapshot| snapshots.push(snapshot),
             ),
@@ -200,7 +181,6 @@ mod tests {
                 &mut pipeline,
                 &mut source,
                 RunOptions::default(),
-                None,
                 || false,
                 |_| {},
             ),
@@ -213,7 +193,6 @@ mod tests {
                 &mut pipeline,
                 &mut source,
                 RunOptions::default(),
-                None,
                 || true,
                 |_| {},
             ),
@@ -240,35 +219,33 @@ mod tests {
     }
 
     #[test]
-    fn recording_failure_finishes_source_and_flushes_without_masking_original_error() {
-        struct Writer {
-            flushed: bool,
-        }
-        impl Write for Writer {
-            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("disk failure"))
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                self.flushed = true;
-                Ok(())
-            }
-        }
+    fn a_cleanup_failure_never_masks_the_failure_that_ended_the_capture() {
         let mut source =
-            ScriptedSource::new(crate::testutil::datagrams(&fixture()).into_iter().map(Ok))
-                .failing_finish("cleanup failure");
-        let finished = source.finished();
-        let mut writer = Writer { flushed: false };
+            ScriptedSource::new([Err(disconnected())]).failing_finish("cleanup failure");
         let end = run(
             &mut Pipeline::new(CaptureSessionConfig::default()),
             &mut source,
             RunOptions::default(),
-            Some(&mut writer),
             || false,
             |_| {},
         );
         assert!(
-            matches!(end, CaptureEnd::Failed(error) if error.to_string().contains("write recording"))
+            matches!(end, CaptureEnd::Failed(error) if error.to_string().contains("disconnected"))
         );
-        assert!(finished.get() && writer.flushed);
+    }
+
+    #[test]
+    fn a_cleanup_failure_after_a_clean_end_fails_the_capture() {
+        let mut source = ScriptedSource::new([]).failing_finish("cleanup failure");
+        let end = run(
+            &mut Pipeline::new(CaptureSessionConfig::default()),
+            &mut source,
+            RunOptions::default(),
+            || false,
+            |_| {},
+        );
+        assert!(
+            matches!(end, CaptureEnd::Failed(error) if error.to_string().contains("cleanup failure"))
+        );
     }
 }

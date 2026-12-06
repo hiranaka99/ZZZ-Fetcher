@@ -2,6 +2,7 @@
 mod runner;
 use crate::frame;
 pub use runner::{CaptureEnd, LiveLimits, RunOptions, run};
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, thiserror::Error)]
@@ -134,6 +135,47 @@ impl DatagramSource for LiveSource {
     }
 }
 
+/// Saves every datagram it passes on as one JSON line of a recording.
+///
+/// A datagram that cannot be saved is not passed on: the poll fails instead.
+/// Finishing always finishes the inner source and flushes the recording.
+pub struct Recording<S, W> {
+    source: S,
+    writer: W,
+}
+impl<S, W> Recording<S, W> {
+    pub fn new(source: S, writer: W) -> Self {
+        Self { source, writer }
+    }
+}
+impl<S: DatagramSource, W: Write> DatagramSource for Recording<S, W> {
+    fn poll(&mut self) -> Result<Poll, CaptureError> {
+        let polled = self.source.poll()?;
+        if let Poll::Datagram(datagram) = &polled {
+            serde_json::to_writer(&mut self.writer, datagram)
+                .map_err(std::io::Error::other)
+                .and_then(|()| writeln!(self.writer))
+                .map_err(|e| CaptureError::io("write recording", e))?;
+        }
+        Ok(polled)
+    }
+    fn finish(&mut self) -> Result<(), CaptureError> {
+        let finished = self.source.finish();
+        let flushed = self
+            .writer
+            .flush()
+            .map_err(|e| CaptureError::io("flush recording", e));
+        match (finished, flushed) {
+            (Err(error), Err(also)) => {
+                tracing::warn!("capture cleanup also failed: {also}");
+                Err(error)
+            }
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+}
+
 /// Parse a user-supplied anchor: unix seconds or RFC3339 / `YYYY-MM-DD HH:MM:SS` (local).
 pub fn parse_anchor(s: &str) -> Result<i64, String> {
     if let Ok(unix) = s.parse::<i64>() {
@@ -158,6 +200,58 @@ pub fn parse_anchor(s: &str) -> Result<i64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{ScriptedSource, datagrams, fixture};
+
+    /// A disk that refuses every write and remembers being flushed.
+    struct FullDisk {
+        flushed: bool,
+    }
+    impl Write for FullDisk {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk failure"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushed = true;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn recording_saves_each_datagram_as_one_line_and_passes_it_on() {
+        let fixture = fixture();
+        let mut recording = Recording::new(ScriptedSource::fixture(), Vec::new());
+        let mut passed_on = 0;
+        while let Poll::Datagram(_) = recording.poll().unwrap() {
+            passed_on += 1;
+        }
+        recording.finish().unwrap();
+        let lines: Vec<serde_json::Value> = recording
+            .writer
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        assert_eq!(passed_on, fixture.datagrams.len());
+        assert_eq!(lines.len(), fixture.datagrams.len());
+        assert_eq!(lines[0]["timestamp"], fixture.anchor);
+        assert_eq!(
+            lines[0]["payload"],
+            serde_json::json!(fixture.datagrams[0].payload)
+        );
+    }
+
+    #[test]
+    fn a_failed_write_withholds_the_datagram_and_cleanup_still_runs() {
+        let source = ScriptedSource::new(datagrams(&fixture()).into_iter().map(Ok))
+            .failing_finish("cleanup failure");
+        let finished = source.finished();
+        let mut recording = Recording::new(source, FullDisk { flushed: false });
+        let error = recording.poll().err().expect("the write must fail");
+        assert!(error.to_string().contains("write recording"), "{error}");
+        let cleanup = recording.finish().unwrap_err();
+        assert!(cleanup.to_string().contains("cleanup failure"), "{cleanup}");
+        assert!(finished.get() && recording.writer.flushed);
+    }
 
     #[test]
     fn parses_unix_anchor() {

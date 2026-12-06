@@ -1,7 +1,7 @@
 //! One capture run, from opening the capture source to the saved export.
 //! Shared by the console tool and the desktop worker.
 use crate::assets::{Datamine, IdMaps};
-use crate::capture::{self, CaptureEnd, CaptureError};
+use crate::capture::{self, CaptureEnd, CaptureError, DatagramSource};
 use crate::inventory::PerSection;
 use crate::pipeline::{CaptureSessionConfig, CaptureSnapshot, DEFAULT_BRUTE_WINDOW, Pipeline};
 use crate::{export, persist};
@@ -150,7 +150,7 @@ pub fn run(
     });
 
     // Validate/create recordings before starting the privileged capture source.
-    let mut recording = options
+    let recording = options
         .record
         .as_ref()
         .map(|path| {
@@ -162,17 +162,20 @@ pub fn run(
                 })
         })
         .transpose()?;
-    let mut source = capture::LiveSource::open().map_err(RunError::Start)?;
+    let source = capture::LiveSource::open().map_err(RunError::Start)?;
+    let mut source: Box<dyn DatagramSource> = match recording {
+        Some(writer) => Box::new(capture::Recording::new(source, writer)),
+        None => Box::new(source),
+    };
     let end = capture::run(
         &mut pipeline,
-        &mut source,
+        source.as_mut(),
         capture::RunOptions {
             limits: Some(capture::LiveLimits {
                 timeout: Duration::from_secs(options.timeout),
                 grace: Duration::from_secs(options.grace),
             }),
         },
-        recording.as_mut().map(|w| w as &mut dyn io::Write),
         || stop.load(Ordering::Relaxed),
         progress,
     );
