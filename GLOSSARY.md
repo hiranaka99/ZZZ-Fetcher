@@ -20,6 +20,10 @@ _Avoid_: Stream, conv
 A connection whose capture session has been replaced by a later login. Its traffic is ignored.
 _Avoid_: Stale connection, old connection
 
+**Recording**:
+The game datagrams of one run, saved locally for troubleshooting. The app never reads a recording back.
+_Avoid_: Capture file, dump
+
 ## Crypto
 
 **Session key**:

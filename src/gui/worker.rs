@@ -162,9 +162,14 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
             // Caught here, while the subscriber is installed, so that a panic
             // reaches the log file and not only the window.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run::run(&options, &stop, |snapshot| {
-                    *progress.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
-                })
+                run::run(
+                    &options,
+                    crate::capture::LiveSource::open,
+                    &stop,
+                    |snapshot| {
+                        *progress.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
+                    },
+                )
             }));
             match outcome {
                 Ok(Ok(report)) => {
