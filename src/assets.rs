@@ -38,7 +38,7 @@ pub fn embedded_pair() -> &'static ProtocolPair {
 }
 
 /// ID -> ZOD key maps, vendored from the zenless-optimizer datamine
-/// (`libs/zzz/dm/src/dm/{character,disc,wengine}` in frzyc/genshin-optimizer).
+/// (`libs/zzz/dm/src/dm/{character,disc,wengine}` in hiranaka99/zzz-optimizer).
 /// These are the exact keys the optimizer's schemas accept; refresh them from
 /// that repo when new content ships.
 #[derive(Debug)]

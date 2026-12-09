@@ -10,19 +10,19 @@ The static client RSA key is maintained separately in `src/crypto/rsa.rs`.
 The `protocol-pair` crate (`crates/protocol-pair`) parses the pair and checks
 that its halves agree; the app and `cargo xtask update-assets` share that check.
 
-Optimizer IDs and rules are pinned to
-[genshin-optimizer](https://github.com/frzyc/genshin-optimizer) revision
-`2c13fc40c4694fd8beae513493c4c8a7537173c6`, version `1.15.0+zo` (game 3.3 content).
+Optimizer IDs and rules are pinned to the
+[zzz-optimizer](https://github.com/hiranaka99/zzz-optimizer) fork of
+genshin-optimizer, revision `cdb8a63af60920fbde10a6f283a02e2957bda97d`,
+version `1.15.0+zo` (game 3.3 content). The fork carries new game content ahead
+of the upstream release, so items it does not know yet are skipped with warnings.
 `characterMap.json` combines optimizer character keys and specialties into one
-required metadata record per game ID. Specialties come from the deployed bundle
-`index-DwI82wMc.js`, pinned to the
-[zenless-optimizer `gh-pages`](https://github.com/frzyc/zenless-optimizer/tree/gh-pages)
-commit that built the optimizer revision (the live site's bundle URL changes on
-every deploy); the extraction logic is checked in. The current
-optimizer derives specialty from the character key instead of storing it, but
-exports retain the field for compatibility with earlier importers. Items missing
-from the ID maps are skipped with warnings until optimizer metadata supports
-them.
+required metadata record per game ID. Specialties come from each character's
+`libs/zzz/stats/Data/Characters/<Key>.json` at the pinned revision; the
+`characterStats` source URL holds a `{key}` placeholder and its hash covers the
+whole set. Every ID in the character map needs a stats file, so a refresh fails
+while new characters are only partly added. The current optimizer derives
+specialty from the character key instead of storing it, but exports retain the
+field for compatibility with earlier importers.
 `optimizer-contract.json` is generated from the pinned optimizer's TypeScript
 constants and checked against Rust export rules by the test suite.
 
@@ -39,8 +39,8 @@ Reproduce the current snapshot from its pinned sources:
 cargo xtask update-assets --refresh
 ```
 
-For a game/optimizer update, review and change the revisions, source URLs,
-bundle URL and version labels in `lock.json`, then run:
+For a game/optimizer update, review and change the revisions, source URLs and
+version labels in `lock.json`, then run:
 
 ```powershell
 cargo xtask update-assets --refresh --accept-new-hashes

@@ -5,12 +5,17 @@ use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Per-character source: its URL holds `{key}` and is fetched once for every
+/// character in `characterIds`. Its pinned hash covers the whole set.
+const CHARACTER_STATS: &str = "characterStats";
+const KEY_PLACEHOLDER: &str = "{key}";
 
 const ROLES: &[&str] = &[
     "attack", "stun", "anomaly", "support", "defense", "rupture", "armorer",
@@ -109,6 +114,13 @@ struct CharacterMeta {
     specialty: String,
 }
 
+/// The fields read from an optimizer `Data/Characters/<Key>.json` stats file.
+#[derive(Debug, Deserialize)]
+struct CharacterStats {
+    id: String,
+    specialty: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DiscRollRule {
@@ -173,9 +185,14 @@ pub fn run(root: &Path, args: Args) -> Result {
         } else {
             &lock.optimizer_revision
         };
-        if name != "optimizerBundle" && !pin.url.contains(revision.as_str()) {
+        if !pin.url.contains(revision.as_str()) {
             return Err(format!(
                 "source URL does not match its pinned revision: {name}"
+            ));
+        }
+        if (name == CHARACTER_STATS) != pin.url.contains(KEY_PLACEHOLDER) {
+            return Err(format!(
+                "only {CHARACTER_STATS} may use the {KEY_PLACEHOLDER} URL placeholder: {name}"
             ));
         }
     }
@@ -464,6 +481,17 @@ fn fetch_bytes(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Records a fetched source's checksum, refusing an unreviewed change.
+fn accept_checksum(name: &str, pin: &mut SourcePin, checksum: String, accept: bool) -> Result {
+    if !accept && pin.sha256.as_deref() != Some(checksum.as_str()) {
+        return Err(format!(
+            "source checksum changed: {name}; review pins before --accept-new-hashes"
+        ));
+    }
+    pin.sha256 = Some(checksum);
+    Ok(())
+}
+
 fn refresh(
     assets_dir: &Path,
     lock_path: &Path,
@@ -477,14 +505,11 @@ fn refresh(
 
     let mut sources: HashMap<String, Vec<u8>> = HashMap::new();
     for (name, pin) in lock.sources.iter_mut() {
-        let data = fetch_bytes(&agent, &pin.url)?;
-        let checksum = digest(&data);
-        if !accept_hashes && pin.sha256.as_deref() != Some(checksum.as_str()) {
-            return Err(format!(
-                "source checksum changed: {name}; review pins before --accept-new-hashes"
-            ));
+        if name == CHARACTER_STATS {
+            continue;
         }
-        pin.sha256 = Some(checksum);
+        let data = fetch_bytes(&agent, &pin.url)?;
+        accept_checksum(name, pin, digest(&data), accept_hashes)?;
         sources.insert(name.to_owned(), data);
     }
 
@@ -494,39 +519,43 @@ fn refresh(
     let keys: BTreeMap<String, String> = serde_json::from_slice(char_ids_bytes)
         .map_err(|err| format!("invalid characterIds JSON: {err}"))?;
 
-    let bundle_bytes = sources
-        .get("optimizerBundle")
-        .ok_or_else(|| "missing source optimizerBundle".to_owned())?;
-    let bundle = std::str::from_utf8(bundle_bytes)
-        .map_err(|err| format!("optimizerBundle is not valid UTF-8: {err}"))?;
-    let char_re = Regex::new(
-        r#""([^"\\]+)":\{"id":"(\d+)","rarity":"[AS]","attribute":"[^"\\]+","specialty":"([^"\\]+)""#,
-    )
-    .map_err(|err| err.to_string())?;
-    let mut metadata: HashMap<String, CharacterMeta> = HashMap::new();
-    for cap in char_re.captures_iter(bundle) {
-        let key = &cap[1];
-        let game_id = &cap[2];
-        let role = &cap[3];
-        if keys.get(game_id).map(String::as_str) == Some(key) {
-            metadata.insert(
-                game_id.to_owned(),
-                CharacterMeta {
-                    key: key.to_owned(),
-                    specialty: role.to_owned(),
-                },
-            );
+    let stats_pin = lock
+        .sources
+        .iter_mut()
+        .find_map(|(name, pin)| (name == CHARACTER_STATS).then_some(pin))
+        .ok_or_else(|| format!("missing source {CHARACTER_STATS}"))?;
+    let mut manifest = String::new();
+    let mut metadata: Vec<(String, CharacterMeta)> = Vec::with_capacity(keys.len());
+    for (game_id, key) in &keys {
+        let url = stats_pin.url.replace(KEY_PLACEHOLDER, key);
+        let data = fetch_bytes(&agent, &url)
+            .map_err(|err| format!("no optimizer stats for character {key} ({game_id}): {err}"))?;
+        let stats: CharacterStats = serde_json::from_slice(&data)
+            .map_err(|err| format!("invalid optimizer stats for {key}: {err}"))?;
+        if stats.id != *game_id {
+            return Err(format!(
+                "optimizer stats for {key} name game id {}, expected {game_id}",
+                stats.id
+            ));
         }
+        manifest.push_str(&format!("{key} {}\n", digest(&data)));
+        metadata.push((
+            game_id.to_owned(),
+            CharacterMeta {
+                key: key.to_owned(),
+                specialty: stats.specialty,
+            },
+        ));
     }
-    let metadata_keys: HashSet<&String> = metadata.keys().collect();
-    let expected_keys: HashSet<&String> = keys.keys().collect();
-    if metadata_keys != expected_keys {
-        return Err("optimizer bundle character coverage changed; update extractor".to_owned());
-    }
+    accept_checksum(
+        CHARACTER_STATS,
+        stats_pin,
+        digest(manifest.as_bytes()),
+        accept_hashes,
+    )?;
 
-    let mut sorted_metadata: Vec<(String, CharacterMeta)> = metadata.into_iter().collect();
-    sorted_metadata.sort_by_key(|(id, _)| id.parse::<u64>().unwrap_or(u64::MAX));
-    let character_map_bytes = encoded(&OrderedMap(sorted_metadata))?;
+    metadata.sort_by_key(|(id, _)| id.parse::<u64>().unwrap_or(u64::MAX));
+    let character_map_bytes = encoded(&OrderedMap(metadata))?;
 
     let disc_rules = std::str::from_utf8(
         sources
