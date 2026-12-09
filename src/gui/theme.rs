@@ -234,7 +234,7 @@ fn visuals() -> egui::Visuals {
     visuals.faint_bg_color = RAIL;
     visuals.extreme_bg_color = FIELD;
     visuals.text_edit_bg_color = Some(FIELD);
-    visuals.code_bg_color = GROUND;
+    visuals.code.bg_color = GROUND;
     visuals.warn_fg_color = WARNING;
     visuals.error_fg_color = ERROR;
     visuals.hyperlink_color = Color32::from_rgb(132, 176, 255);
