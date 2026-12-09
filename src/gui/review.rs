@@ -31,8 +31,8 @@ pub fn capture_when_settled(ctx: &egui::Context) {
     ctx.request_repaint();
     if ctx.cumulative_frame_nr() == 12 {
         ctx.request_screenshot(move |image| {
-            let mut bytes = format!("P6\n{} {}\n255\n", image.size[0], image.size[1]).into_bytes();
-            for pixel in &image.pixels {
+            let mut bytes = format!("P6\n{} {}\n255\n", image.width(), image.height()).into_bytes();
+            for pixel in image.pixels() {
                 bytes.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b()]);
             }
             std::fs::write(path, bytes).expect("write renderer preview");
