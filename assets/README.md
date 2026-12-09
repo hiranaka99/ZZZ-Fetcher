@@ -8,16 +8,19 @@ The protocol pair `datamine.json` / `nap.json` comes from
 `444d2ccf3bae448d6a205e5d35107e85d462875a`, targeting game 3.3.
 The static client RSA key is maintained separately in `src/crypto/rsa.rs`.
 
-Optimizer IDs and rules are pinned to
-[genshin-optimizer](https://github.com/frzyc/genshin-optimizer) revision
-`2ce06b88a442531b49d84cbed15204a4a03d078a`, version `1.14.2+zo`.
+Optimizer IDs and rules are pinned to the
+[zzz-optimizer](https://github.com/hiranaka99/zzz-optimizer) fork of
+genshin-optimizer, revision `cdb8a63af60920fbde10a6f283a02e2957bda97d`,
+version `1.15.0+zo`. The fork carries new game content ahead of the upstream
+release, so items it does not know yet are skipped with warnings.
 `characterMap.json` combines optimizer character keys and specialties into one
-required metadata record per game ID. Specialties come from the pinned deployed
-bundle `index-PNKCtfVP.js`; the extraction logic is checked in. The current
-optimizer derives specialty from the character key instead of storing it, but
-exports retain the field for compatibility with earlier importers. The published
-ID maps are unchanged from the previous snapshot; unknown items are skipped with
-warnings until optimizer metadata supports them.
+required metadata record per game ID. Specialties come from each character's
+`libs/zzz/stats/Data/Characters/<Key>.json` at the pinned revision; the
+`characterStats` source URL holds a `{key}` placeholder and its hash covers the
+whole set. Every ID in the character map needs a stats file, so a refresh fails
+while new characters are only partly added. The current optimizer derives
+specialty from the character key instead of storing it, but exports retain the
+field for compatibility with earlier importers.
 `optimizer-contract.json` is generated from the pinned optimizer's TypeScript
 constants and checked against Rust export rules by the test suite.
 
@@ -34,8 +37,8 @@ Reproduce the current snapshot from its pinned sources:
 cargo xtask update-assets --refresh
 ```
 
-For a game/optimizer update, review and change the revisions, source URLs,
-bundle URL and version labels in `lock.json`, then run:
+For a game/optimizer update, review and change the revisions, source URLs and
+version labels in `lock.json`, then run:
 
 ```powershell
 cargo xtask update-assets --refresh --accept-new-hashes

@@ -238,5 +238,13 @@
   "1621": {
     "key": "Roxy",
     "specialty": "stun"
+  },
+  "1631": {
+    "key": "Severian",
+    "specialty": "attack"
+  },
+  "1641": {
+    "key": "Phoenix",
+    "specialty": "anomaly"
   }
 }
