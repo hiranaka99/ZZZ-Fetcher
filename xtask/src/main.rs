@@ -1,4 +1,5 @@
 mod build;
+mod check;
 mod check_optimizer;
 mod generate_fixture;
 mod generate_icon;
@@ -14,7 +15,7 @@ pub type Result<T = ()> = std::result::Result<T, String>;
 #[derive(Parser)]
 #[command(
     name = "xtask",
-    about = "Build, asset, fixture, icon, preview, and optimizer checks for ZZZ-Fetcher"
+    about = "Build, check, asset, fixture, icon, preview, and optimizer checks for ZZZ-Fetcher"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -25,6 +26,8 @@ struct Cli {
 enum Task {
     /// Build the release executable and copy it to the project root as ZZZ-Fetcher.exe
     Build,
+    /// Run formatting, strict Clippy, and workspace tests (matching CI)
+    Check(check::Args),
     /// Render developer-only native UI previews into .impeccable/review/usability
     PreviewUi(preview_ui::Args),
     /// Reproduce pinned assets from upstream sources or validate them offline
@@ -42,6 +45,7 @@ fn main() -> ExitCode {
     let root = repo_root();
     let outcome = match cli.command {
         Task::Build => build::run(&root),
+        Task::Check(args) => check::run(&root, args),
         Task::PreviewUi(args) => preview_ui::run(&root, args),
         Task::UpdateAssets(args) => update_assets::run(&root, args),
         Task::GenerateFixture(args) => generate_fixture::run(&root, args),

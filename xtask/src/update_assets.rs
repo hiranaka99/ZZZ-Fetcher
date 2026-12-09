@@ -5,7 +5,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -140,26 +140,6 @@ struct OptimizerContract {
     milestone_max_level: Vec<u32>,
     skill_caps_by_level: Vec<u32>,
     core_caps_by_level: Vec<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ProtoEntry {
-    name: String,
-    #[serde(default)]
-    cmd_id: Option<u64>,
-    #[serde(default)]
-    fields: Vec<ProtoField>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ProtoField {
-    number: u64,
-    #[serde(rename = "type")]
-    ty: String,
-    #[serde(default)]
-    is_native_type: bool,
-    #[serde(default)]
-    is_enum: bool,
 }
 
 struct StageDir(PathBuf);
@@ -429,145 +409,15 @@ fn extract_contract(
 }
 
 fn validate(files: &HashMap<String, Vec<u8>>) -> Result {
-    let load_value = |name: &str| -> Result<serde_json::Value> {
-        let bytes = files
+    let bundled = |name: &str| -> Result<&[u8]> {
+        files
             .get(name)
-            .ok_or_else(|| format!("missing bundled asset: {name}"))?;
-        serde_json::from_slice(bytes).map_err(|err| format!("invalid JSON in {name}: {err}"))
+            .map(Vec::as_slice)
+            .ok_or_else(|| format!("missing bundled asset: {name}"))
     };
-
-    let dm = load_value("datamine.json")?;
-    let nap_bytes = files
-        .get("nap.json")
-        .ok_or_else(|| "missing bundled asset: nap.json".to_owned())?;
-    let entries: Vec<ProtoEntry> =
-        serde_json::from_slice(nap_bytes).map_err(|err| format!("invalid nap.json: {err}"))?;
-
-    let mut by_name: HashMap<&str, &ProtoEntry> = HashMap::with_capacity(entries.len());
-    let mut by_cmd: HashMap<u64, &ProtoEntry> = HashMap::new();
-    let mut command_count = 0usize;
-    for entry in &entries {
-        by_name.insert(entry.name.as_str(), entry);
-        if let Some(cmd_id) = entry.cmd_id {
-            command_count += 1;
-            by_cmd.insert(cmd_id, entry);
-        }
-    }
-    if by_name.len() != entries.len() || by_cmd.len() != command_count {
-        return Err("duplicate protocol names/commands".to_owned());
-    }
-
-    let mut visited: HashSet<&str> = HashSet::new();
-    fn walk<'a>(
-        entry: &'a ProtoEntry,
-        by_name: &HashMap<&'a str, &'a ProtoEntry>,
-        visited: &mut HashSet<&'a str>,
-    ) -> Result {
-        if !visited.insert(entry.name.as_str()) {
-            return Ok(());
-        }
-        for field in &entry.fields {
-            if !field.is_native_type && !field.is_enum {
-                let target = by_name
-                    .get(field.ty.as_str())
-                    .ok_or_else(|| format!("missing protocol type {}", field.ty))?;
-                walk(target, by_name, visited)?;
-            }
-        }
-        Ok(())
-    }
-
-    let dm_u64 = |key: &str| -> Result<u64> {
-        dm.get(key)
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| format!("missing integer datamine.{key}"))
-    };
-    let dm_map = |key: &str| -> Result<&serde_json::Map<String, serde_json::Value>> {
-        dm.get(key)
-            .and_then(serde_json::Value::as_object)
-            .ok_or_else(|| format!("missing object datamine.{key}"))
-    };
-
-    let token_cmd = dm_u64("cmdPlayerGetTokenScRsp")?;
-    let token_entry = by_cmd
-        .get(&token_cmd)
-        .ok_or_else(|| format!("missing command {token_cmd} in nap.json"))?;
-    walk(token_entry, &by_name, &mut visited)?;
-
-    let layouts = [
-        ("cmdGetEquipDataScRsp", "equipData", "discs", "discInfo"),
-        (
-            "cmdGetWeaponDataScRsp",
-            "weaponData",
-            "weapons",
-            "weaponInfo",
-        ),
-        ("cmdGetAvatarDataScRsp", "agentData", "agents", "agentInfo"),
-    ];
-    for (command, wrapper, items, layout) in layouts {
-        let cmd_id = dm_u64(command)?;
-        let entry = by_cmd
-            .get(&cmd_id)
-            .ok_or_else(|| format!("missing command {command} ({cmd_id}) in nap.json"))?;
-        walk(entry, &by_name, &mut visited)?;
-
-        let status_fields = entry.fields.iter().filter(|f| f.ty == "int32").count();
-        if status_fields != 1 {
-            return Err(format!("ambiguous status field in {command}"));
-        }
-
-        let item_field_num = dm_map(wrapper)?
-            .get(items)
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| format!("missing datamine.{wrapper}.{items}"))?;
-        let nested = entry
-            .fields
-            .iter()
-            .find(|f| f.number == item_field_num)
-            .ok_or_else(|| format!("missing field {item_field_num} in {command}"))?;
-        let nested_entry = by_name
-            .get(nested.ty.as_str())
-            .ok_or_else(|| format!("missing nested type {}", nested.ty))?;
-        let fields: HashMap<u64, &ProtoField> =
-            nested_entry.fields.iter().map(|f| (f.number, f)).collect();
-
-        let layout_map = dm_map(layout)?;
-        for value in layout_map.values() {
-            let num = value
-                .as_u64()
-                .ok_or_else(|| format!("non-integer field number in {layout}"))?;
-            if !fields.contains_key(&num) {
-                return Err(format!("datamine field mismatch in {layout}"));
-            }
-        }
-
-        // Check all nested layouts used by extraction, not just the root list.
-        for (name, kind) in [
-            ("mainStat", "discStat"),
-            ("subStats", "discStat"),
-            ("skills", "agentSkill"),
-            ("dressed_equips", "agentEquip"),
-        ] {
-            if let Some(num_val) = layout_map.get(name) {
-                let num = num_val
-                    .as_u64()
-                    .ok_or_else(|| format!("non-integer field number {layout}.{name}"))?;
-                let child_ty = fields[&num].ty.as_str();
-                let child = by_name
-                    .get(child_ty)
-                    .ok_or_else(|| format!("missing nested type {child_ty}"))?;
-                let child_numbers: HashSet<u64> = child.fields.iter().map(|f| f.number).collect();
-                for value in dm_map(kind)?.values() {
-                    let field_num = value
-                        .as_u64()
-                        .ok_or_else(|| format!("non-integer field number in {kind}"))?;
-                    if !child_numbers.contains(&field_num) {
-                        return Err(format!("datamine field mismatch in {kind}"));
-                    }
-                }
-            }
-        }
-    }
+    // The app runs the same check on the pair it embeds.
+    protocol_pair::ProtocolPair::parse(bundled("datamine.json")?, bundled("nap.json")?)
+        .map_err(|err| format!("incompatible protocol pair: {err}"))?;
 
     let characters: BTreeMap<String, CharacterMeta> = serde_json::from_slice(
         files

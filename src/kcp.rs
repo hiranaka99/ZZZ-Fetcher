@@ -40,6 +40,12 @@ struct Stream {
     discarded_fragments: u64,
 }
 
+impl Stream {
+    fn buffered(&self) -> usize {
+        self.rcv_buf.len() + self.rcv_queue.len()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ConnectionId {
     pub conversation: u32,
@@ -61,11 +67,11 @@ pub struct Diagnostics {
     pub discarded_fragments: u64,
 }
 
-/// Independent reassembly state per (conversation, token, direction).
+/// Independent reassembly state per connection and direction.
 #[derive(Debug, Default)]
 pub struct KcpStreams {
-    incoming: BTreeMap<(u32, u32), Stream>,
-    outgoing: BTreeMap<(u32, u32), Stream>,
+    incoming: BTreeMap<ConnectionId, Stream>,
+    outgoing: BTreeMap<ConnectionId, Stream>,
 }
 
 impl KcpStreams {
@@ -96,20 +102,22 @@ impl KcpStreams {
             }
 
             if (CMD_PUSH..=CMD_WINS).contains(&cmd) {
-                let conv = u32::from_le_bytes(h[0..4].try_into().unwrap());
-                let token = u32::from_le_bytes(h[4..8].try_into().unwrap());
+                let connection = ConnectionId {
+                    conversation: u32::from_le_bytes(h[0..4].try_into().unwrap()),
+                    token: u32::from_le_bytes(h[4..8].try_into().unwrap()),
+                };
                 // UNA is the sender's next expected sequence in the opposite
                 // direction. Below it, missing capture segments have already
                 // reached the game and will not be retransmitted by KCP.
-                let peer = peers.entry((conv, token)).or_default();
+                let peer = peers.entry(connection).or_default();
                 if peer
                     .peer_una
-                    .is_none_or(|old| una.wrapping_sub(old) as i32 > 0)
+                    .is_none_or(|old| una.wrapping_sub(old).cast_signed() > 0)
                 {
                     peer.peer_una = Some(una);
                 }
                 if cmd == CMD_PUSH && len > 0 {
-                    let stream = streams.entry((conv, token)).or_default();
+                    let stream = streams.entry(connection).or_default();
                     let payload = data[offset + HEADER_SIZE..offset + HEADER_SIZE + len].to_vec();
                     push_segment(stream, sn, frg, payload);
                 }
@@ -126,31 +134,38 @@ impl KcpStreams {
         ]
         .into_iter()
         .flat_map(|(direction, streams)| {
-            streams
-                .iter_mut()
-                .flat_map(move |(&(conversation, token), stream)| {
-                    drain_available(stream, direction)
-                        .into_iter()
-                        .map(move |payload| ReassembledMessage {
-                            connection: ConnectionId {
-                                conversation,
-                                token,
-                            },
-                            direction,
-                            payload,
-                        })
-                })
+            streams.iter_mut().flat_map(move |(&connection, stream)| {
+                drain_available(stream, direction)
+                    .into_iter()
+                    .map(move |payload| ReassembledMessage {
+                        connection,
+                        direction,
+                        payload,
+                    })
+            })
         })
         .collect()
     }
 
-    pub fn diagnostics(&self) -> Diagnostics {
-        let buffered = |streams: &BTreeMap<_, Stream>| {
-            streams
-                .values()
-                .map(|s| s.rcv_buf.len() + s.rcv_queue.len())
-                .sum()
+    /// Drop any reassembly streams held for `connection` in both directions.
+    pub fn forget(&mut self, connection: ConnectionId) {
+        self.incoming.remove(&connection);
+        self.outgoing.remove(&connection);
+    }
+
+    /// Count buffered fragments held for `connection` in `direction`.
+    #[must_use]
+    pub fn buffered(&self, connection: ConnectionId, direction: Direction) -> usize {
+        let streams = match direction {
+            Direction::Incoming => &self.incoming,
+            Direction::Outgoing => &self.outgoing,
         };
+        streams.get(&connection).map_or(0, Stream::buffered)
+    }
+
+    pub fn diagnostics(&self) -> Diagnostics {
+        let buffered =
+            |streams: &BTreeMap<ConnectionId, Stream>| streams.values().map(Stream::buffered).sum();
         Diagnostics {
             buffered_incoming: buffered(&self.incoming),
             buffered_outgoing: buffered(&self.outgoing),
@@ -173,7 +188,7 @@ impl KcpStreams {
 fn push_segment(stream: &mut Stream, sn: u32, frg: u8, data: Vec<u8>) {
     if stream
         .last_delivered
-        .is_some_and(|last| sn.wrapping_sub(last) as i32 <= 0)
+        .is_some_and(|last| sn.wrapping_sub(last).cast_signed() <= 0)
         || stream.rcv_buf.contains_key(&sn)
         || stream.rcv_queue.iter().any(|seg| seg.sn == sn)
     {
@@ -184,7 +199,7 @@ fn push_segment(stream: &mut Stream, sn: u32, frg: u8, data: Vec<u8>) {
         stream.rcv_nxt_known = true;
     }
 
-    let diff = sn.wrapping_sub(stream.rcv_nxt) as i32;
+    let diff = sn.wrapping_sub(stream.rcv_nxt).cast_signed();
     if diff >= 0 && !stream.rcv_buf.contains_key(&sn) {
         stream.rcv_buf.insert(sn, Segment { sn, frg, data });
         promote(stream);
@@ -220,7 +235,7 @@ fn drain_available(stream: &mut Stream, direction: Direction) -> Vec<Vec<u8>> {
         let distance = oldest.wrapping_sub(stream.rcv_nxt);
         let mut next = if let Some(una) = stream
             .peer_una
-            .filter(|&una| una.wrapping_sub(stream.rcv_nxt) as i32 > 0)
+            .filter(|&una| una.wrapping_sub(stream.rcv_nxt).cast_signed() > 0)
         {
             stream
                 .rcv_nxt
@@ -235,15 +250,15 @@ fn drain_available(stream: &mut Stream, direction: Direction) -> Vec<Vec<u8>> {
         // to that damaged message too. Discard it through its final sequence.
         if let Some(first) = stream.rcv_queue.front() {
             let after_message = first.sn.wrapping_add(u32::from(first.frg)).wrapping_add(1);
-            if after_message.wrapping_sub(next) as i32 > 0 {
+            if after_message.wrapping_sub(next).cast_signed() > 0 {
                 next = after_message;
             }
         }
-        let before = stream.rcv_buf.len() + stream.rcv_queue.len();
+        let before = stream.buffered();
         stream.rcv_queue.clear();
         stream
             .rcv_buf
-            .retain(|&sn, _| sn.wrapping_sub(next) as i32 >= 0);
+            .retain(|&sn, _| sn.wrapping_sub(next).cast_signed() >= 0);
         let discarded = before - stream.rcv_buf.len();
         stream.recovered_gaps += 1;
         stream.discarded_fragments += discarded as u64;
@@ -275,8 +290,8 @@ fn drain_messages(stream: &mut Stream) -> Vec<Vec<u8>> {
         }
 
         // Verify the fragment sequence: frg must run N-1, N-2, ..., 0.
-        let complete =
-            (0..expected_count).all(|i| stream.rcv_queue[i].frg == (expected_count - 1 - i) as u8);
+        let complete = (0..expected_count)
+            .all(|i| usize::from(stream.rcv_queue[i].frg) == expected_count - 1 - i);
 
         if !complete {
             // Corrupted sequence — drop the head and resync.
@@ -296,6 +311,76 @@ fn drain_messages(stream: &mut Stream) -> Vec<Vec<u8>> {
 }
 
 #[cfg(test)]
+pub mod testutil {
+    use super::{CMD_PUSH, ConnectionId, HEADER_SIZE};
+
+    fn header(connection: ConnectionId, cmd: u8, sn: u32) -> Vec<u8> {
+        let mut d = vec![0u8; HEADER_SIZE];
+        d[0..4].copy_from_slice(&connection.conversation.to_le_bytes());
+        d[4..8].copy_from_slice(&connection.token.to_le_bytes());
+        d[8] = cmd;
+        d[16..20].copy_from_slice(&sn.to_le_bytes());
+        d
+    }
+
+    fn map_segments(datagram: &[u8], mut edit: impl FnMut(&mut [u8])) -> Vec<u8> {
+        let mut out = datagram.to_vec();
+        let mut offset = 0;
+        while out.len() - offset >= HEADER_SIZE {
+            let len =
+                u32::from_le_bytes(out[offset + 24..offset + 28].try_into().unwrap()) as usize;
+            if out.len() - offset - HEADER_SIZE < len {
+                break;
+            }
+            edit(&mut out[offset..offset + HEADER_SIZE]);
+            offset += HEADER_SIZE + len;
+        }
+        out
+    }
+
+    /// Build a raw KCP push datagram for `connection`.
+    pub fn push(connection: ConnectionId, sn: u32, frg: u8, data: &[u8]) -> Vec<u8> {
+        let mut d = header(connection, CMD_PUSH, sn);
+        d[9] = frg;
+        d[10..12].copy_from_slice(&10u16.to_le_bytes()); // wnd
+        d[24..28].copy_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        d.extend_from_slice(data);
+        d
+    }
+
+    /// Build a raw KCP acknowledgement datagram for `connection`.
+    pub fn ack(connection: ConnectionId, sn: u32, una: u32) -> Vec<u8> {
+        let mut d = header(connection, 82, sn);
+        d[20..24].copy_from_slice(&una.to_le_bytes());
+        d
+    }
+
+    /// Read the connection identifier from a KCP datagram's first header.
+    pub fn connection_of(datagram: &[u8]) -> ConnectionId {
+        ConnectionId {
+            conversation: u32::from_le_bytes(datagram[0..4].try_into().unwrap()),
+            token: u32::from_le_bytes(datagram[4..8].try_into().unwrap()),
+        }
+    }
+
+    /// Return a copy of `datagram` tagged with `connection`.
+    pub fn with_connection(datagram: &[u8], connection: ConnectionId) -> Vec<u8> {
+        map_segments(datagram, |h| {
+            h[0..4].copy_from_slice(&connection.conversation.to_le_bytes());
+            h[4..8].copy_from_slice(&connection.token.to_le_bytes());
+        })
+    }
+
+    /// Return a copy of `datagram` with every segment's `sn` shifted by `delta`.
+    pub fn with_shifted_sn(datagram: &[u8], delta: u32) -> Vec<u8> {
+        map_segments(datagram, |h| {
+            let sn = u32::from_le_bytes(h[16..20].try_into().unwrap());
+            h[16..20].copy_from_slice(&sn.wrapping_add(delta).to_le_bytes());
+        })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     impl KcpStreams {
@@ -309,24 +394,26 @@ mod tests {
 
     /// Build a raw KCP push datagram.
     fn push(sn: u32, frg: u8, data: &[u8]) -> Vec<u8> {
-        let mut d = vec![0u8; HEADER_SIZE];
-        d[0..4].copy_from_slice(&1u32.to_le_bytes()); // conv
-        d[4..8].copy_from_slice(&2u32.to_le_bytes()); // token
-        d[8] = CMD_PUSH;
-        d[9] = frg;
-        d[10..12].copy_from_slice(&10u16.to_le_bytes()); // wnd
-        d[16..20].copy_from_slice(&sn.to_le_bytes());
-        d[24..28].copy_from_slice(&(data.len() as u32).to_le_bytes());
-        d.extend_from_slice(data);
-        d
+        testutil::push(
+            ConnectionId {
+                conversation: 1,
+                token: 2,
+            },
+            sn,
+            frg,
+            data,
+        )
     }
 
     fn ack(sn: u32) -> Vec<u8> {
-        let mut d = vec![0u8; HEADER_SIZE];
-        d[0..4].copy_from_slice(&1u32.to_le_bytes());
-        d[8] = 82; // ack
-        d[16..20].copy_from_slice(&sn.to_le_bytes());
-        d
+        testutil::ack(
+            ConnectionId {
+                conversation: 1,
+                token: 0,
+            },
+            sn,
+            0,
+        )
     }
 
     #[test]
@@ -563,7 +650,15 @@ mod tests {
         let m = kcp.receive_payloads(&out1, Direction::Outgoing);
         assert_eq!(m, vec![b"done".to_vec()]);
         // Incoming still holds its lone fragment, waiting for the partner.
-        assert_eq!(kcp.incoming[&(1, 2)].rcv_queue.len(), 1);
+        assert_eq!(
+            kcp.incoming[&ConnectionId {
+                conversation: 1,
+                token: 2
+            }]
+                .rcv_queue
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -591,16 +686,65 @@ mod tests {
     fn desync_resync_after_overflow() {
         let mut kcp = KcpStreams::new();
         // Fill the buffer past MAX_RCV_BUF with non-contiguous segments.
-        for i in 0..(MAX_RCV_BUF as u32 + 10) {
-            let d = push(1000 + i * 2, 0, &[i as u8]);
+        for i in 0..(u32::try_from(MAX_RCV_BUF).unwrap() + 10) {
+            let d = push(1000 + i * 2, 0, &i.to_le_bytes()[..1]);
             kcp.receive_payloads(&d, Direction::Incoming);
         }
         // After resync, rcv_nxt points into a gap. Pushing exactly the next
         // expected sn must be accepted and emitted (the buffer already holds
         // the following segment, which is promoted alongside it).
-        let next_sn = kcp.incoming[&(1, 2)].rcv_nxt;
+        let next_sn = kcp.incoming[&ConnectionId {
+            conversation: 1,
+            token: 2,
+        }]
+            .rcv_nxt;
         let d = push(next_sn, 0, b"next");
         let m = kcp.receive_payloads(&d, Direction::Incoming);
         assert!(m.iter().any(|x| x == b"next"));
+    }
+
+    #[test]
+    fn forgetting_a_connection_clears_both_directions_without_touching_others() {
+        let mut kcp = KcpStreams::new();
+        let conn_a = ConnectionId {
+            conversation: 1,
+            token: 2,
+        };
+        let conn_b = ConnectionId {
+            conversation: 3,
+            token: 4,
+        };
+
+        for conn in [conn_a, conn_b] {
+            assert!(
+                kcp.receive(&testutil::push(conn, 0, 1, b"first "), Direction::Incoming)
+                    .is_empty()
+            );
+            assert!(
+                kcp.receive(&testutil::push(conn, 0, 1, b"out "), Direction::Outgoing)
+                    .is_empty()
+            );
+            assert_eq!(kcp.buffered(conn, Direction::Incoming), 1);
+            assert_eq!(kcp.buffered(conn, Direction::Outgoing), 1);
+        }
+
+        kcp.forget(conn_a);
+        assert_eq!(kcp.buffered(conn_a, Direction::Incoming), 0);
+        assert_eq!(kcp.buffered(conn_a, Direction::Outgoing), 0);
+        assert_eq!(kcp.buffered(conn_b, Direction::Incoming), 1);
+        assert_eq!(kcp.buffered(conn_b, Direction::Outgoing), 1);
+
+        let in_b = kcp.receive(&testutil::push(conn_b, 1, 0, b"msg"), Direction::Incoming);
+        assert_eq!(in_b.len(), 1);
+        assert_eq!(in_b[0].connection, conn_b);
+        assert_eq!(in_b[0].payload, b"first msg");
+
+        let out_b = kcp.receive(&testutil::push(conn_b, 1, 0, b"done"), Direction::Outgoing);
+        assert_eq!(out_b.len(), 1);
+        assert_eq!(out_b[0].connection, conn_b);
+        assert_eq!(out_b[0].payload, b"out done");
+
+        assert_eq!(kcp.buffered(conn_b, Direction::Incoming), 0);
+        assert_eq!(kcp.buffered(conn_b, Direction::Outgoing), 0);
     }
 }

@@ -1,8 +1,7 @@
 //! Validated inventory responses and capture coverage.
-use crate::assets::Datamine;
 use crate::data::{AgentInfo, DiscInfo, ExtractionError, WeaponInfo};
-use crate::proto::Protocol;
 use crate::wire::Message;
+use protocol_pair::{InventoryResponses, ProtocolPair};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::{Index, IndexMut};
@@ -19,14 +18,19 @@ impl Section {
     pub const ALL: [Self; 3] = [Self::Discs, Self::Agents, Self::Wengines];
 
     /// The section an inventory response command belongs to.
-    pub fn of_command(cmd: u16, dm: &Datamine) -> Option<Self> {
-        Self::ALL.into_iter().find(|section| {
-            cmd == match section {
-                Self::Discs => dm.cmd_get_equip_data_sc_rsp,
-                Self::Agents => dm.cmd_get_avatar_data_sc_rsp,
-                Self::Wengines => dm.cmd_get_weapon_data_sc_rsp,
-            }
-        })
+    pub fn of_command(cmd: u16, responses: &InventoryResponses) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|section| section.response_fields(responses).0 == cmd)
+    }
+
+    /// The command and status field of this section's response.
+    fn response_fields(self, responses: &InventoryResponses) -> (u16, u32) {
+        match self {
+            Self::Discs => (responses.discs.cmd, responses.discs.status_field),
+            Self::Agents => (responses.agents.cmd, responses.agents.status_field),
+            Self::Wengines => (responses.wengines.cmd, responses.wengines.status_field),
+        }
     }
 
     pub fn singular(self) -> &'static str {
@@ -124,16 +128,13 @@ pub enum InventoryEvent {
 }
 
 impl InventoryEvent {
-    pub fn decode(msg: &Message, dm: &Datamine, proto: &Protocol) -> Result<Option<Self>, String> {
-        let Some(section) = Section::of_command(msg.cmd, dm) else {
+    pub fn decode(msg: &Message, pair: &ProtocolPair) -> Result<Option<Self>, String> {
+        let responses = pair.inventory();
+        let Some(section) = Section::of_command(msg.cmd, responses) else {
             return Ok(None);
         };
         // Missing scalar fields are protobuf zero; nonzero status is not inventory.
-        let status = proto
-            .entry_by_cmd(msg.cmd)
-            .ok_or("missing inventory schema")?
-            .status_field()
-            .ok_or_else(|| format!("command {}: ambiguous response status schema", msg.cmd))?;
+        let (_, status) = section.response_fields(responses);
         if let Some(field) = msg.fields.iter().find(|f| f.number == status) {
             let value = field
                 .as_varint()
@@ -141,14 +142,22 @@ impl InventoryEvent {
             if value != 0 {
                 return Err(format!(
                     "command {} returned status {}",
-                    msg.cmd, value as i32
+                    msg.cmd,
+                    // Negative int32 statuses are sign-extended to 64 bits on the wire.
+                    value.cast_signed()
                 ));
             }
         }
         let event: Result<Self, ExtractionError> = match section {
-            Section::Discs => DiscInfo::from_message(&msg.fields, dm).map(Self::Discs),
-            Section::Agents => AgentInfo::from_message(&msg.fields, dm).map(Self::Agents),
-            Section::Wengines => WeaponInfo::from_message(&msg.fields, dm).map(Self::Wengines),
+            Section::Discs => {
+                DiscInfo::from_message(&msg.fields, &responses.discs).map(Self::Discs)
+            }
+            Section::Agents => {
+                AgentInfo::from_message(&msg.fields, &responses.agents).map(Self::Agents)
+            }
+            Section::Wengines => {
+                WeaponInfo::from_message(&msg.fields, &responses.wengines).map(Self::Wengines)
+            }
         };
         event
             .map(Some)
@@ -204,10 +213,9 @@ mod tests {
     use crate::proto::{FieldValue, UfsField};
     #[test]
     fn empty_success_is_distinct_from_error_or_malformed_inventory() {
-        let dm = Datamine::get();
-        let proto = Protocol::get();
-        let cmd = dm.cmd_get_weapon_data_sc_rsp;
-        let status = proto.entry_by_cmd(cmd).unwrap().status_field().unwrap();
+        let pair = crate::assets::embedded_pair();
+        let wengines = &pair.inventory().wengines;
+        let (cmd, status) = (wengines.cmd, wengines.status_field);
         let failed = Message {
             cmd,
             fields: vec![UfsField {
@@ -215,22 +223,22 @@ mod tests {
                 value: FieldValue::Varint(1),
             }],
         };
-        assert!(InventoryEvent::decode(&failed, dm, proto).is_err());
+        assert!(InventoryEvent::decode(&failed, pair).is_err());
         let malformed = Message {
             cmd,
             fields: vec![UfsField {
-                number: dm.weapon_data.weapons,
+                number: wengines.items_field,
                 value: FieldValue::Message(vec![]),
             }],
         };
-        assert!(InventoryEvent::decode(&malformed, dm, proto).is_err());
+        assert!(InventoryEvent::decode(&malformed, pair).is_err());
         let mut inventory = Inventory::default();
         assert!(inventory.wengines.is_none());
         let empty = Message {
             cmd,
             fields: vec![],
         };
-        inventory.apply(InventoryEvent::decode(&empty, dm, proto).unwrap().unwrap());
+        inventory.apply(InventoryEvent::decode(&empty, pair).unwrap().unwrap());
         assert_eq!(inventory.coverage().wengines, Some(0));
         assert!(!inventory.complete());
     }

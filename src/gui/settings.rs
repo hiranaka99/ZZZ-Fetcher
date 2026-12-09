@@ -1,6 +1,6 @@
 //! The capture form: what the user typed, and whether a run can start from it.
 use super::theme::{TEXT, action, helper_text, label_row};
-use crate::session::Options;
+use crate::run::Options;
 use eframe::egui;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -290,7 +290,7 @@ impl Settings {
         check_destination(&self.log.path, cwd, "Log")?;
         let anchor = self.anchor.trim();
         if !anchor.is_empty() {
-            crate::capture::parse_anchor(anchor).map_err(|e| format!("Anchor time: {e}"))?;
+            crate::run::parse_anchor(anchor).map_err(|e| format!("Anchor time: {e}"))?;
         }
         if paths_match(&out, &log) {
             return Err("Export and log must use different files.".into());

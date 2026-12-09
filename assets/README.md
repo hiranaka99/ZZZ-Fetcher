@@ -5,14 +5,16 @@ file hashes. Bundled JSON uses LF line endings on every platform.
 
 The protocol pair `datamine.json` / `nap.json` comes from
 [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture) revision
-`444d2ccf3bae448d6a205e5d35107e85d462875a`, targeting game 3.3.
+`f86c1876ae03b2ffe6ccd4b043a944d11c8dfb8d`, targeting game 3.4.
 The static client RSA key is maintained separately in `src/crypto/rsa.rs`.
+The `protocol-pair` crate (`crates/protocol-pair`) parses the pair and checks
+that its halves agree; the app and `cargo xtask update-assets` share that check.
 
 Optimizer IDs and rules are pinned to the
 [zzz-optimizer](https://github.com/hiranaka99/zzz-optimizer) fork of
 genshin-optimizer, revision `cdb8a63af60920fbde10a6f283a02e2957bda97d`,
-version `1.15.0+zo`. The fork carries new game content ahead of the upstream
-release, so items it does not know yet are skipped with warnings.
+version `1.15.0+zo` (game 3.3 content). The fork carries new game content ahead
+of the upstream release, so items it does not know yet are skipped with warnings.
 `characterMap.json` combines optimizer character keys and specialties into one
 required metadata record per game ID. Specialties come from each character's
 `libs/zzz/stats/Data/Characters/<Key>.json` at the pinned revision; the
