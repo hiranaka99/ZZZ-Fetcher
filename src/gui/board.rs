@@ -268,6 +268,10 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row], metrics: Metrics, lit: &[Option<f64
             continue;
         }
         let glow = lit.map_or(0.0, |since| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a clamped 0..=1 animation fraction; f32 precision is plenty"
+            )]
             let progress = ((now - since) / SETTLE_SECONDS).clamp(0.0, 1.0) as f32;
             (1.0 - progress).powi(3)
         });

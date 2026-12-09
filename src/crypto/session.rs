@@ -1,4 +1,4 @@
-//! Per-capture session state: XOR pads and key derivation.
+//! Key recovery state machine: XOR pads and session-key derivation.
 //!
 //! Protocol flow (as reverse-engineered by the ReversedRooms community):
 //! 1. Before auth, bodies are XORed with a *region-specific* pad derived from a
@@ -7,14 +7,14 @@
 //!    the client's static public key — decryptable by us.
 //! 3. The client generated its own random key from a time-seeded .NET Random, so
 //!    we brute-force it over a small window around the capture timestamp.
-//! 4. After auth, both directions use one pad: MT19937_64 seeded with
+//! 4. After auth, both directions use one session pad: MT19937_64 seeded with
 //!    `client_rand ^ server_rand` (big-endian storage).
 
-use crate::assets::Datamine;
 use crate::crypto::{crandom, mt64, rsa};
-use crate::proto::parse_strict;
+use crate::proto::{UfsField, parse_strict};
 use crate::wire::RawFrame;
 use base64::Engine;
+use protocol_pair::ProtocolPair;
 use std::collections::VecDeque;
 
 type Pad = [u8; mt64::PAD_SIZE];
@@ -22,6 +22,13 @@ type Pad = [u8; mt64::PAD_SIZE];
 const MAX_PENDING_FRAMES: usize = 256;
 /// Shorter bodies parse as protobuf under too many wrong pads to verify a key.
 const MIN_PROBE_BODY: usize = 32;
+
+/// XOR a copy of `raw_body` with `pad` and parse it as strict protobuf.
+fn open_with_pad(raw_body: &[u8], pad: &Pad) -> Option<Vec<UfsField>> {
+    let mut dec = raw_body.to_vec();
+    mt64::xor_with_pad(&mut dec, pad);
+    parse_strict(&dec).ok()
+}
 
 #[derive(Debug)]
 pub struct Handshake {
@@ -31,17 +38,17 @@ pub struct Handshake {
     pending: VecDeque<RawFrame>,
 }
 #[derive(Debug)]
-pub struct ReadySession {
+pub struct SessionPad {
     region: String,
     server_key: u64,
     pad: Pad,
 }
 #[derive(Debug, Default)]
-pub enum Session {
+pub enum KeyRecovery {
     #[default]
     WaitingForLogin,
-    Recovering(Box<Handshake>),
-    Ready(Box<ReadySession>),
+    RecoveringKey(Box<Handshake>),
+    Ready(Box<SessionPad>),
 }
 
 impl Handshake {
@@ -54,9 +61,7 @@ impl Handshake {
             let time = self.anchor.checked_add(delta)?;
             let client_key = crandom::client_rand_key(crandom::seed_from_unix_seconds(time));
             let pad = mt64::generate_pad(self.server_key ^ client_key, true);
-            let mut dec = raw_body.to_vec();
-            mt64::xor_with_pad(&mut dec, &pad);
-            parse_strict(&dec).is_ok().then_some((delta, pad))
+            open_with_pad(raw_body, &pad).map(|_| (delta, pad))
         })
     }
 
@@ -64,7 +69,7 @@ impl Handshake {
     fn buffer(&mut self, raw: RawFrame, window_secs: i64) -> Option<Pad> {
         if self.pending.len() == MAX_PENDING_FRAMES {
             self.pending.pop_front();
-            tracing::warn!("dropping oldest buffered message during session recovery");
+            tracing::warn!("dropping oldest buffered message during key recovery");
         }
         let found = (raw.body.len() >= MIN_PROBE_BODY)
             .then(|| self.find_pad(&raw.body, window_secs))
@@ -76,38 +81,31 @@ impl Handshake {
     }
 }
 
-impl Session {
+impl KeyRecovery {
     /// Recognize a login response in a still-XORed body by testing each
     /// region's initial pad. RSA decryption of the candidate `server_rand_key`
     /// field is the validity check, so false positives are effectively
     /// impossible.
     ///
-    /// Returns a session that knows its region and server key and is waiting
+    /// Returns a state that knows its region and server key and is waiting
     /// to recover the client key.
     pub fn from_login(
-        datamine: &Datamine,
+        pair: &ProtocolPair,
         region_filter: Option<&str>,
         raw_body: &[u8],
         anchor: i64,
     ) -> Option<Self> {
         let b64 = base64::engine::general_purpose::STANDARD;
 
-        for (region, seed_hex) in &datamine.xor_seeds {
+        for (region, seed) in pair.regions() {
             if let Some(filter) = region_filter
                 && !filter.eq_ignore_ascii_case(region)
             {
                 continue;
             }
-            let Ok(seed) = u64::from_str_radix(seed_hex, 16) else {
-                tracing::warn!("region {region}: bad seed {seed_hex}");
-                continue;
-            };
 
             let pad = mt64::generate_pad(seed, false);
-            let mut dec = raw_body.to_vec();
-            mt64::xor_with_pad(&mut dec, &pad);
-
-            let Ok(fields) = parse_strict(&dec) else {
+            let Some(fields) = open_with_pad(raw_body, &pad) else {
                 continue;
             };
 
@@ -117,8 +115,8 @@ impl Session {
                 Some(u64::from_le_bytes(plain.as_slice().try_into().ok()?))
             });
             if let Some(server_key) = server_key {
-                return Some(Self::Recovering(Box::new(Handshake {
-                    region: region.clone(),
+                return Some(Self::RecoveringKey(Box::new(Handshake {
+                    region: region.to_owned(),
                     server_key,
                     anchor,
                     pending: VecDeque::new(),
@@ -140,31 +138,31 @@ impl Session {
         matches!(self, Self::Ready(_))
     }
 
-    /// Inventory decoding is available only after session recovery.
+    /// Inventory decoding is available only after key recovery.
     #[must_use]
     pub fn active_pad(&self) -> Option<&Pad> {
         match self {
-            Self::WaitingForLogin | Self::Recovering(_) => None,
-            Self::Ready(s) => Some(&s.pad),
+            Self::WaitingForLogin | Self::RecoveringKey(_) => None,
+            Self::Ready(r) => Some(&r.pad),
         }
     }
 
     pub fn region(&self) -> Option<&str> {
         match self {
             Self::WaitingForLogin => None,
-            Self::Recovering(h) => Some(&h.region),
-            Self::Ready(s) => Some(&s.region),
+            Self::RecoveringKey(h) => Some(&h.region),
+            Self::Ready(r) => Some(&r.region),
         }
     }
     pub fn server_key(&self) -> Option<u64> {
         match self {
             Self::WaitingForLogin => None,
-            Self::Recovering(h) => Some(h.server_key),
-            Self::Ready(s) => Some(s.server_key),
+            Self::RecoveringKey(h) => Some(h.server_key),
+            Self::Ready(r) => Some(r.server_key),
         }
     }
 
-    /// Take one session frame and return the frames that can now be decoded.
+    /// Take one frame and return the frames that can now be decoded.
     ///
     /// Frames seen while the client key is still unknown are buffered; the
     /// first one that verifies a candidate pad releases the whole backlog.
@@ -175,7 +173,7 @@ impl Session {
                 *self = ready;
                 vec![raw]
             }
-            Self::Recovering(mut handshake) => match handshake.buffer(raw, window_secs) {
+            Self::RecoveringKey(mut handshake) => match handshake.buffer(raw, window_secs) {
                 Some(pad) => {
                     let Handshake {
                         region,
@@ -183,7 +181,7 @@ impl Session {
                         pending,
                         ..
                     } = *handshake;
-                    *self = Self::Ready(Box::new(ReadySession {
+                    *self = Self::Ready(Box::new(SessionPad {
                         region,
                         server_key,
                         pad,
@@ -191,7 +189,7 @@ impl Session {
                     pending.into()
                 }
                 None => {
-                    *self = Self::Recovering(handshake);
+                    *self = Self::RecoveringKey(handshake);
                     Vec::new()
                 }
             },
@@ -202,61 +200,27 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::{write_tag, write_varint};
-
-    /// A login response body as the server would send it for `region`.
-    fn login_body(region: &str, server_key: u64) -> Vec<u8> {
-        let seed = u64::from_str_radix(&Datamine::get().xor_seeds[region], 16).unwrap();
-        let ciphertext = rsa::testutil::encrypt_pkcs1v15(&server_key.to_le_bytes());
-        let b64_ct = base64::engine::general_purpose::STANDARD.encode(&ciphertext);
-        // ScRsp body: field 6 (string) = b64 ciphertext, field 7 (string) = sign.
-        let mut body = Vec::new();
-        write_tag(&mut body, 6, 2);
-        write_varint(&mut body, b64_ct.len() as u64);
-        body.extend_from_slice(b64_ct.as_bytes());
-        write_tag(&mut body, 7, 2);
-        write_varint(&mut body, 4);
-        body.extend_from_slice(b"sign");
-        mt64::xor_with_pad(&mut body, &mt64::generate_pad(seed, false));
-        body
-    }
-
-    /// A post-auth body (two varints and a string) XORed with the session pad
-    /// of a client that seeded its Random at `client_time`.
-    fn session_body(server_key: u64, client_time: i64) -> (Vec<u8>, Vec<u8>, Pad) {
-        let client_key = crandom::client_rand_key(crandom::seed_from_unix_seconds(client_time));
-        let pad = mt64::generate_pad(server_key ^ client_key, true);
-        let mut plain = Vec::new();
-        write_tag(&mut plain, 1, 0);
-        write_varint(&mut plain, 12345);
-        write_tag(&mut plain, 3, 0);
-        write_varint(&mut plain, 7);
-        write_tag(&mut plain, 2, 2);
-        write_varint(&mut plain, 26);
-        plain.extend_from_slice(b"abcdefghijklmnopqrstuvwxyz");
-        let mut raw = plain.clone();
-        mt64::xor_with_pad(&mut raw, &pad);
-        (plain, raw, pad)
-    }
+    use crate::assets::embedded_pair;
+    use crate::testutil::{login_body, session_body};
 
     #[test]
     fn full_key_derivation_roundtrip() {
-        let datamine = Datamine::get();
+        let pair = embedded_pair();
         let anchor: i64 = 1_750_000_000;
-        let region = datamine.xor_seeds.keys().next().unwrap();
+        let (region, _) = pair.regions().next().unwrap();
         let server_key: u64 = 0xFEDC_BA98_7654_3210;
 
-        let mut session =
-            Session::from_login(datamine, None, &login_body(region, server_key), anchor)
+        let mut recovery =
+            KeyRecovery::from_login(pair, None, &login_body(region, server_key), anchor)
                 .expect("server key extraction failed");
-        assert_eq!(session.region(), Some(region.as_str()));
-        assert_eq!(session.server_key(), Some(server_key));
-        assert!(session.authed());
-        assert!(!session.ready());
+        assert_eq!(recovery.region(), Some(region));
+        assert_eq!(recovery.server_key(), Some(server_key));
+        assert!(recovery.authed());
+        assert!(!recovery.ready());
 
-        // Session: anchor time T, client Random seeded at T + 3.
+        // Anchor time T, client Random seeded at T + 3.
         let (plain, raw, pad) = session_body(server_key, anchor + 3);
-        let Session::Recovering(handshake) = &session else {
+        let KeyRecovery::RecoveringKey(handshake) = &recovery else {
             panic!("login must wait for key recovery");
         };
         assert_eq!(
@@ -269,8 +233,8 @@ mod tests {
             cmd: 1,
             body: vec![0; MIN_PROBE_BODY - 1],
         };
-        assert!(session.accept(short, 10).is_empty());
-        let released = session.accept(
+        assert!(recovery.accept(short, 10).is_empty());
+        let released = recovery.accept(
             RawFrame {
                 cmd: 2,
                 body: raw.clone(),
@@ -281,33 +245,33 @@ mod tests {
             released.iter().map(|frame| frame.cmd).collect::<Vec<_>>(),
             [1, 2]
         );
-        assert!(session.ready());
-        assert_eq!(session.active_pad(), Some(&pad));
+        assert!(recovery.ready());
+        assert_eq!(recovery.active_pad(), Some(&pad));
 
         // Decoding with the active pad recovers the plaintext.
         let mut dec = raw;
-        mt64::xor_with_pad(&mut dec, session.active_pad().unwrap());
+        mt64::xor_with_pad(&mut dec, recovery.active_pad().unwrap());
         assert_eq!(dec, plain);
     }
 
     #[test]
     fn derivation_fails_outside_window() {
-        let datamine = Datamine::get();
+        let pair = embedded_pair();
         let anchor: i64 = 1_750_000_000;
-        let region = datamine.xor_seeds.keys().next().unwrap();
+        let (region, _) = pair.regions().next().unwrap();
         let server_key: u64 = 0x0123_4567_89AB_CDEF;
-        let mut session = Session::from_login(
-            datamine,
-            Some(region),
-            &login_body(region, server_key),
-            anchor,
-        )
-        .unwrap();
+        let mut recovery =
+            KeyRecovery::from_login(pair, Some(region), &login_body(region, server_key), anchor)
+                .unwrap();
 
         // Client seeded 100s after anchor — outside a ±5s window.
         let (_, raw, _) = session_body(server_key, anchor + 100);
-        assert!(session.accept(RawFrame { cmd: 1, body: raw }, 5).is_empty());
-        assert!(session.authed());
-        assert!(!session.ready());
+        assert!(
+            recovery
+                .accept(RawFrame { cmd: 1, body: raw }, 5)
+                .is_empty()
+        );
+        assert!(recovery.authed());
+        assert!(!recovery.ready());
     }
 }

@@ -1,7 +1,7 @@
 //! A job on its own thread, observed by the UI without ever blocking a frame.
 use super::log_sink::{FileLog, LogEvent, UiLog};
 use crate::pipeline::CaptureSnapshot;
-use crate::session::{self, Options, RunError, RunReport};
+use crate::run::{self, Options, RunError, RunReport};
 use eframe::egui;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -121,7 +121,7 @@ impl Worker {
     }
 }
 
-/// The job behind "Start capture": one session with its own log file and
+/// The job behind "Start capture": one run with its own log file and
 /// tracing subscriber.
 pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Completion + Send {
     move |job| {
@@ -162,9 +162,14 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
             // Caught here, while the subscriber is installed, so that a panic
             // reaches the log file and not only the window.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                session::run(&options, &stop, |snapshot| {
-                    *progress.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
-                })
+                run::run(
+                    &options,
+                    crate::capture::LiveSource::open,
+                    &stop,
+                    |snapshot| {
+                        *progress.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
+                    },
+                )
             }));
             match outcome {
                 Ok(Ok(report)) => {

@@ -137,7 +137,8 @@ fn encode_ico(entries: &[(u32, Vec<u8>)]) -> Result<Vec<u8>> {
 
     let mut offset = header_len;
     for (size, png_data) in entries {
-        let dim = if *size >= 256 { 0u8 } else { *size as u8 };
+        // ICO stores 256 px as 0.
+        let dim = u8::try_from(*size).unwrap_or(0);
         let byte_len =
             u32::try_from(png_data.len()).map_err(|_| "ICO entry exceeds u32 size".to_owned())?;
         let offset_u32 =
@@ -178,6 +179,9 @@ mod tests {
         let ico = encode_ico(&entries).expect("encode ICO");
         assert_eq!(u16::from_le_bytes([ico[0], ico[1]]), 0);
         assert_eq!(u16::from_le_bytes([ico[2], ico[3]]), 1);
-        assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), SIZES.len() as u16);
+        assert_eq!(
+            u16::from_le_bytes([ico[4], ico[5]]),
+            u16::try_from(SIZES.len()).unwrap()
+        );
     }
 }

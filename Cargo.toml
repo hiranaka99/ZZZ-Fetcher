@@ -1,9 +1,29 @@
 [package]
 name = "zzz-fetcher"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2024"
 license = "MIT"
 description = "Drive disc / agent / wengine fetcher for Zenless Zone Zero via pktmon, exporting zenless-optimizer compatible ZOD JSON"
+
+[workspace]
+members = ["xtask", "crates/protocol-pair"]
+# Vendored upstream crate: patched minimally (see its ZZZ-FETCHER-PATCHES.md), not linted.
+exclude = ["vendor/pktmon"]
+# Plain `cargo build`/`cargo run` stay app-only; use `--workspace` or `-p xtask` for tooling.
+default-members = ["."]
+
+[workspace.lints.clippy]
+# Protocol parsing is full of integer conversions; make lossy ones explicit.
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_sign_loss = "warn"
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+[lints]
+workspace = true
 
 [features]
 ui-review = []
@@ -13,8 +33,9 @@ base64 = "0.22"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
-num-bigint = "0.4"
+num-bigint = "0.5"
 pktmon = { version = "0.6.2", path = "vendor/pktmon" }
+protocol-pair = { path = "crates/protocol-pair" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -23,7 +44,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "accesskit", "clipboard"] }
-rfd = { version = "0.17", default-features = false }
+rfd = { version = "0.18", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]

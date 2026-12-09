@@ -27,7 +27,7 @@ mod review {
 }
 
 use crate::pipeline::CaptureSnapshot;
-use crate::session::{Options, RunReport};
+use crate::run::{Options, RunReport};
 use board::Stop;
 use chrono::{DateTime, Local};
 use eframe::egui;

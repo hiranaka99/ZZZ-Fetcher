@@ -1,16 +1,16 @@
 {
-  "gameVersion": "3.3",
+  "gameVersion": "3.4",
   "optimizerVersion": "1.15.0+zo",
-  "protocolRevision": "444d2ccf3bae448d6a205e5d35107e85d462875a",
+  "protocolRevision": "f86c1876ae03b2ffe6ccd4b043a944d11c8dfb8d",
   "optimizerRevision": "cdb8a63af60920fbde10a6f283a02e2957bda97d",
   "sources": {
     "protocol": {
-      "url": "https://raw.githubusercontent.com/AleXu224/zzz_packet_capture/444d2ccf3bae448d6a205e5d35107e85d462875a/assets/nap.json",
-      "sha256": "8ffa529920fe01265a8538be06b821dc9b62247419c2200c837f24f4441f6df6"
+      "url": "https://raw.githubusercontent.com/AleXu224/zzz_packet_capture/f86c1876ae03b2ffe6ccd4b043a944d11c8dfb8d/assets/nap.json",
+      "sha256": "eb2b8e6a0781dc43b3b30ae2a5b94afe5ec49e1deade52ae5759fc8ce1b541b3"
     },
     "datamine": {
-      "url": "https://raw.githubusercontent.com/AleXu224/zzz_packet_capture/444d2ccf3bae448d6a205e5d35107e85d462875a/assets/datamine.json",
-      "sha256": "c7fac8e4cdf0e59cad967aa0c8a21d5db54e746902e484df632e65800f127f04"
+      "url": "https://raw.githubusercontent.com/AleXu224/zzz_packet_capture/f86c1876ae03b2ffe6ccd4b043a944d11c8dfb8d/assets/datamine.json",
+      "sha256": "359bffe84c9336c05e9670f4f3ce91b8a55c5b276d93ab3a4912c326118bc5f8"
     },
     "characterIds": {
       "url": "https://raw.githubusercontent.com/hiranaka99/zzz-optimizer/cdb8a63af60920fbde10a6f283a02e2957bda97d/libs/zzz/dm/src/dm/character/characterIdMap.json",
@@ -46,8 +46,8 @@
     }
   },
   "files": {
-    "datamine.json": "c7fac8e4cdf0e59cad967aa0c8a21d5db54e746902e484df632e65800f127f04",
-    "nap.json": "8ffa529920fe01265a8538be06b821dc9b62247419c2200c837f24f4441f6df6",
+    "datamine.json": "359bffe84c9336c05e9670f4f3ce91b8a55c5b276d93ab3a4912c326118bc5f8",
+    "nap.json": "eb2b8e6a0781dc43b3b30ae2a5b94afe5ec49e1deade52ae5759fc8ce1b541b3",
     "discIdMap.json": "752a77be4323053dc579f3461f8e8ccdecae7cb890d4aa222b6374d4697b2604",
     "wengineIdMap.json": "73837bcaeefe18ce7764887f243cf7a5c7dd184105ee773fe61ad3e284a1048d",
     "characterMap.json": "f292190178d06dba2d1855ea8a8129a5793bcd998357171312a314816ee583ac",
