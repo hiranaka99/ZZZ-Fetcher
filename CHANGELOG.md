@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Updated optimizer metadata to zzz-optimizer fork `d08dbef` (1.15.0+zo with
+  3.4 content): agents Sunbringer, Kafka and Robin, the Monument of the Star and
+  Bloodwing Nocturne disc sets, and W-Engines Dragonfire Mirage, Requiem
+  Araneae and Iridescent Starsong are now exported instead of skipped.
+
 ## version 1.4.2
 
 - Maintenance release with no change to capture, export, or the interface.

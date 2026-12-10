@@ -231,6 +231,10 @@
     "key": "Sigrid",
     "specialty": "attack"
   },
+  "1601": {
+    "key": "Sunbringer",
+    "specialty": "armorer"
+  },
   "1611": {
     "key": "Claret",
     "specialty": "armorer"
@@ -246,5 +250,13 @@
   "1641": {
     "key": "Phoenix",
     "specialty": "anomaly"
+  },
+  "1651": {
+    "key": "Kafka",
+    "specialty": "anomaly"
+  },
+  "1661": {
+    "key": "Robin",
+    "specialty": "defense"
   }
 }
