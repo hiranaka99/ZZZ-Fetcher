@@ -1,5 +1,17 @@
 # Changelog
 
+## version 1.4.2
+
+- Maintenance release with no change to capture, export, or the interface.
+- Updated dependencies, including the desktop UI toolkit (egui/eframe 0.38) and
+  Windows API bindings (windows-sys 0.101).
+- Optimizer ID maps and export rules now come from the
+  [zzz-optimizer](https://github.com/hiranaka99/zzz-optimizer) fork
+  (`cdb8a63`, 1.15.0+zo) instead of upstream genshin-optimizer. The bundled data
+  is byte-for-byte the same as 1.4.1.
+- Internal restructuring: the protocol assets are checked once in a shared
+  crate, and the capture loop is tested end to end with scripted traffic.
+
 ## version 1.4.1
 
 - Updated protocol commands, field layouts, and XOR data for game version 3.4
