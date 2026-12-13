@@ -1,5 +1,6 @@
 mod build;
 mod check;
+mod check_live_contract;
 mod check_optimizer;
 mod generate_fixture;
 mod generate_icon;
@@ -38,6 +39,8 @@ enum Task {
     GenerateIcon,
     /// Import a synthetic export in a headless browser and verify Zenless Optimizer storage
     CheckOptimizer(check_optimizer::Args),
+    /// Verify the Live Import v1 WebSocket schema, docs, and synthetic scenario examples
+    CheckLiveContract,
 }
 
 fn main() -> ExitCode {
@@ -51,6 +54,7 @@ fn main() -> ExitCode {
         Task::GenerateFixture(args) => generate_fixture::run(&root, args),
         Task::GenerateIcon => generate_icon::run(&root),
         Task::CheckOptimizer(args) => check_optimizer::run(&root, args),
+        Task::CheckLiveContract => check_live_contract::run(&root),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

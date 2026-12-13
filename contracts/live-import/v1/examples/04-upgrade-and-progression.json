@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "scenario": "04-upgrade-and-progression",
+  "description": "Drive Disc enhancement (level and substat roll upgrades) plus W-Engine and Agent progression. Omitted optional flags (lock, trash, potential) preserve existing local optimizer values.",
+  "steps": [
+    {
+      "step": 1,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "disc:103 upgraded from level 0 to level 15, unlocking crit_dmg_ and rolling 8 total substat upgrades. lock and trash stay omitted so local flags are preserved.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "baseSeq": 3,
+        "seq": 4,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": {
+          "upsert": [
+            {
+              "id": "disc:103",
+              "setKey": "SwingJazz",
+              "slotKey": "6",
+              "level": 15,
+              "rarity": "S",
+              "mainStatKey": "enerRegen_",
+              "location": "",
+              "substats": [
+                { "key": "atk_", "upgrades": 2 },
+                { "key": "crit_", "upgrades": 3 },
+                { "key": "hp_", "upgrades": 1 },
+                { "key": "crit_dmg_", "upgrades": 2 }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": 2,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "wengine:56 modified/leveled/overclocked and Anby promoted to 60 with updated core and skills; lock and potential stay omitted.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "baseSeq": 4,
+        "seq": 5,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "wengines": {
+          "upsert": [
+            {
+              "id": "wengine:56",
+              "key": "DemaraBatteryMarkII",
+              "level": 60,
+              "modification": 5,
+              "phase": 3,
+              "location": "Nekomata"
+            }
+          ]
+        },
+        "agents": {
+          "upsert": [
+            {
+              "id": "Anby",
+              "key": "Anby",
+              "specialty": "stun",
+              "level": 60,
+              "promotion": 5,
+              "mindscape": 6,
+              "core": 6,
+              "basic": 11,
+              "special": 12,
+              "dodge": 8,
+              "chain": 9,
+              "assist": 7
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

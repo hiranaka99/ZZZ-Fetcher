@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 1,
+  "scenario": "07-new-login-and-account-switch",
+  "description": "Within the same Fetcher Run, a new game login retires captureSession 1 (America:10000001), advances captureSession to 2 for a different verified account (Europe:20000002), and resets seq to 1.",
+  "steps": [
+    {
+      "step": 1,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "New login retires captureSession 1 and begins captureSession 2 for Europe:20000002.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 2,
+        "state": "capturing_initial_inventory",
+        "account": {
+          "status": "verified",
+          "id": "Europe:20000002",
+          "region": "Europe",
+          "uid": 20000002
+        }
+      }
+    },
+    {
+      "step": 2,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "captureSession 2 inventory finishes validating and resets latestSeq to 1.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 2,
+        "state": "ready",
+        "account": {
+          "status": "verified",
+          "id": "Europe:20000002",
+          "region": "Europe",
+          "uid": 20000002
+        },
+        "latestSeq": 1
+      }
+    },
+    {
+      "step": 3,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Fresh validated snapshot for Europe:20000002 at captureSession 2, seq 1. Optimizer sees account mismatch against a slot linked to America:10000001 and blocks auto-applying to the wrong slot.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 2,
+        "seq": 1,
+        "account": {
+          "status": "verified",
+          "id": "Europe:20000002",
+          "region": "Europe",
+          "uid": 20000002
+        },
+        "discs": [
+          {
+            "id": "disc:200",
+            "setKey": "BranchBladeSong",
+            "slotKey": "5",
+            "level": 15,
+            "rarity": "S",
+            "mainStatKey": "ice_dmg_",
+            "location": "Miyabi",
+            "substats": [
+              { "key": "crit_", "upgrades": 3 },
+              { "key": "crit_dmg_", "upgrades": 2 },
+              { "key": "atk_", "upgrades": 2 },
+              { "key": "anomProf", "upgrades": 1 }
+            ]
+          }
+        ],
+        "wengines": [
+          {
+            "id": "wengine:61",
+            "key": "HailstormShrine",
+            "level": 60,
+            "modification": 5,
+            "phase": 1,
+            "location": "Miyabi"
+          }
+        ],
+        "agents": [
+          {
+            "id": "Miyabi",
+            "key": "Miyabi",
+            "specialty": "anomaly",
+            "level": 60,
+            "promotion": 5,
+            "mindscape": 2,
+            "core": 6,
+            "basic": 12,
+            "special": 12,
+            "dodge": 10,
+            "chain": 12,
+            "assist": 10
+          }
+        ]
+      }
+    },
+    {
+      "step": 4,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Subsequent play update in captureSession 2 chains from baseSeq 1 to seq 2.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 2,
+        "baseSeq": 1,
+        "seq": 2,
+        "account": {
+          "status": "verified",
+          "id": "Europe:20000002",
+          "region": "Europe",
+          "uid": 20000002
+        },
+        "agents": {
+          "upsert": [
+            {
+              "id": "Miyabi",
+              "key": "Miyabi",
+              "specialty": "anomaly",
+              "level": 60,
+              "promotion": 5,
+              "mindscape": 3,
+              "core": 6,
+              "basic": 12,
+              "special": 12,
+              "dodge": 10,
+              "chain": 12,
+              "assist": 10
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

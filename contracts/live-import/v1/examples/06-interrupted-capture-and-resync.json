@@ -1,0 +1,207 @@
+{
+  "schemaVersion": 1,
+  "scenario": "06-interrupted-capture-and-resync",
+  "description": "Demonstrates both recoverable browser sequence gaps (resync_request answered with a fresh snapshot) and unrecoverable game packet loss (status out_of_date with requiresNewLogin: true, where resync_request receives resync_unavailable).",
+  "steps": [
+    {
+      "step": 1,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Client last applied seq 1, then receives delta baseSeq 2 -> seq 3 (missed seq 2). Client MUST NOT apply this out-of-order delta directly.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "baseSeq": 2,
+        "seq": 3,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": {
+          "upsert": [
+            {
+              "id": "disc:102",
+              "setKey": "ShockstarDisco",
+              "slotKey": "4",
+              "level": 12,
+              "rarity": "A",
+              "mainStatKey": "crit_",
+              "location": "",
+              "substats": [
+                { "key": "atk_", "upgrades": 2 },
+                { "key": "hp", "upgrades": 2 },
+                { "key": "def", "upgrades": 1 },
+                { "key": "anomProf", "upgrades": 1 }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": 2,
+      "direction": "client_to_server",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Active client requests full snapshot resynchronization after detecting sequence gap at lastAppliedSeq 1.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "resync_request",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "lastAppliedSeq": 1,
+        "reason": "sequence_gap"
+      }
+    },
+    {
+      "step": 3,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Because Fetcher still holds a healthy validated inventory at seq 3, server repairs browser state via fresh snapshot.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "seq": 3,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": [
+          {
+            "id": "disc:100",
+            "setKey": "WoodpeckerElectro",
+            "slotKey": "1",
+            "level": 15,
+            "rarity": "S",
+            "mainStatKey": "hp",
+            "location": "Anby",
+            "substats": [
+              { "key": "crit_", "upgrades": 2 },
+              { "key": "atk_", "upgrades": 1 },
+              { "key": "def", "upgrades": 2 },
+              { "key": "def_", "upgrades": 3 }
+            ]
+          },
+          {
+            "id": "disc:102",
+            "setKey": "ShockstarDisco",
+            "slotKey": "4",
+            "level": 12,
+            "rarity": "A",
+            "mainStatKey": "crit_",
+            "location": "",
+            "substats": [
+              { "key": "atk_", "upgrades": 2 },
+              { "key": "hp", "upgrades": 2 },
+              { "key": "def", "upgrades": 1 },
+              { "key": "anomProf", "upgrades": 1 }
+            ]
+          }
+        ],
+        "wengines": [
+          {
+            "id": "wengine:56",
+            "key": "DemaraBatteryMarkII",
+            "level": 50,
+            "modification": 4,
+            "phase": 2,
+            "location": "Nekomata"
+          }
+        ],
+        "agents": [
+          {
+            "id": "Nekomata",
+            "key": "Nekomata",
+            "specialty": "attack",
+            "level": 60,
+            "promotion": 5,
+            "mindscape": 3,
+            "core": 6,
+            "basic": 12,
+            "special": 11,
+            "dodge": 10,
+            "chain": 12,
+            "assist": 9
+          },
+          {
+            "id": "Anby",
+            "key": "Anby",
+            "specialty": "stun",
+            "level": 50,
+            "promotion": 4,
+            "mindscape": 6,
+            "core": 4,
+            "basic": 9,
+            "special": 9,
+            "dodge": 8,
+            "chain": 9,
+            "assist": 7
+          }
+        ]
+      }
+    },
+    {
+      "step": 4,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Later, game traffic experiences unrecoverable KCP/UDP packet loss. Server marks captureSession 1 out_of_date with requiresNewLogin: true.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "state": "out_of_date",
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "latestSeq": 3,
+        "reason": "packet_loss",
+        "message": "Game sync packets were dropped; reconnect cannot recover missing data. Log in again for a fresh validated snapshot.",
+        "requiresNewLogin": true
+      }
+    },
+    {
+      "step": 5,
+      "direction": "client_to_server",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Browser requests manual resync while captureSession 1 is out_of_date.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "resync_request",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "lastAppliedSeq": 3,
+        "reason": "manual"
+      }
+    },
+    {
+      "step": 6,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Server refuses to serve a stale snapshot; a new login is required.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "error",
+        "code": "resync_unavailable",
+        "message": "Capture session 1 is out_of_date; log in again for a fresh validated snapshot.",
+        "fatal": false
+      }
+    }
+  ]
+}
