@@ -37,7 +37,8 @@ Every protocol assumption below was derived structurally from the bundled 3.4 pr
 
 - **Current assumption**:
   - Verified on 3.4 by dismantling a single Drive Disc and logging in again. Command `3283`, bag `#2`, packed uint32 field `#8` (`NDNFNDCELJO`) contained exactly the one disc UID absent from the next full snapshot. Replay with this mapping produced the same inventory before and after the second login.
-  - `protocol-pair` enables disc removals only for the verified command, bag and field signature. W-Engine removals remain unverified and disabled.
+  - Verified on 3.4 by refining a W-Engine from Phase 1 to Phase 2 with one duplicate. The same bag update reported the upgraded copy in `#4` and the consumed copy in packed uint32 field `#14` (`AAJFGOLCHOD`). Only the consumed UID was absent at the next login. Replay emitted one delta for both changes and matched the full inventory on login.
+  - `protocol-pair` checks the command, bag and field signature independently for each removal list. Unknown mappings stay disabled.
   - `MCNHNCBOFMK` (`cmd 3283` `#2`) exposes seven `repeated uint32` (`xor_value: 0`) candidates, alongside `#13` (`BBNLFICOOAN`, `repeated uint32`) on `KPLLEIEDNMF`:
     - `#5` (`OMIEHJDKPAA`)
     - `#6` (`FLFMKBNGJJP`)
@@ -48,7 +49,7 @@ Every protocol assumption below was derived structurally from the bundled 3.4 pr
     - `#14` (`AAJFGOLCHOD`)
 - **What to verify in real gameplay**:
   - Verify bulk disc dismantling and confirm that the optimizer removes only the intended copies before the next login.
-  - For W-Engine consumption, compare removed UIDs against the next full inventory and confirm wire encoding before enabling another field. Repeat verification after any relevant schema change.
+  - Confirm the optimizer applies both refinement changes before the next login. Check multi-copy refinement and W-Engine dismantling separately. Repeat verification after any relevant schema change.
 
 ## 5. Lock / Trash / Potential Field Candidates
 
