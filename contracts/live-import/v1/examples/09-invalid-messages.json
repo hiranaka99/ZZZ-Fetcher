@@ -1,0 +1,419 @@
+{
+  "schemaVersion": 1,
+  "scenario": "09-invalid-messages",
+  "description": "Negative test cases covering disallowed origins/paths, unsupported protocol versions, malformed wire envelopes, unverifiable snapshots, optimizer-contract violations, and equipment assignment conflicts.",
+  "cases": [
+    {
+      "name": "handshake_missing_origin",
+      "direction": "handshake",
+      "expectedRejection": "http_403",
+      "origin": "",
+      "path": "/ws",
+      "note": "Upgrade request without Origin header must be rejected with HTTP 403."
+    },
+    {
+      "name": "handshake_disallowed_origin_loopback_ip",
+      "direction": "handshake",
+      "expectedRejection": "http_403",
+      "origin": "http://127.0.0.1:4200",
+      "path": "/ws",
+      "note": "Only exact http://localhost:4200 and http://localhost:4300 are permitted."
+    },
+    {
+      "name": "handshake_disallowed_origin_trailing_slash",
+      "direction": "handshake",
+      "expectedRejection": "http_403",
+      "origin": "http://localhost:4200/",
+      "path": "/ws",
+      "note": "Trailing slash must not match allowed origins."
+    },
+    {
+      "name": "handshake_disallowed_origin_https",
+      "direction": "handshake",
+      "expectedRejection": "http_403",
+      "origin": "https://localhost:4300",
+      "path": "/ws",
+      "note": "HTTPS origin is not allowed for local dev/preview contract."
+    },
+    {
+      "name": "handshake_wrong_path",
+      "direction": "handshake",
+      "expectedRejection": "http_404",
+      "origin": "http://localhost:4200",
+      "path": "/",
+      "note": "Only exact /ws path is upgraded."
+    },
+    {
+      "name": "client_incompatible_protocol_version",
+      "direction": "client_to_server",
+      "expectedRejection": "close_4000",
+      "note": "protocolVersion != 1 must fail as incompatible_version (close code 4000).",
+      "message": {
+        "protocolVersion": 2,
+        "type": "ping",
+        "id": "v2-ping"
+      }
+    },
+    {
+      "name": "client_missing_protocol_version",
+      "direction": "client_to_server",
+      "expectedRejection": "close_4001",
+      "note": "Missing protocolVersion is an invalid message (close code 4001).",
+      "message": {
+        "type": "ping"
+      }
+    },
+    {
+      "name": "client_unknown_field",
+      "direction": "client_to_server",
+      "expectedRejection": "close_4001",
+      "note": "Unexpected extra fields must be rejected (additionalProperties: false).",
+      "message": {
+        "protocolVersion": 1,
+        "type": "release_lease",
+        "force": true
+      }
+    },
+    {
+      "name": "client_resync_seq_without_session",
+      "direction": "client_to_server",
+      "expectedRejection": "close_4001",
+      "note": "lastAppliedSeq > 0 requires captureSession >= 1.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "resync_request",
+        "lastAppliedSeq": 2,
+        "reason": "sequence_gap"
+      }
+    },
+    {
+      "name": "server_active_lease_missing_origin",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "Active lease must carry activeOrigin and activeClientId.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "lease",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "role": "active",
+        "activeClientId": "client-1"
+      }
+    },
+    {
+      "name": "server_out_of_date_missing_requires_new_login",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "out_of_date status must explicitly set requiresNewLogin: true.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "captureSession": 1,
+        "state": "out_of_date",
+        "reason": "packet_loss",
+        "message": "Game packets dropped."
+      }
+    },
+    {
+      "name": "server_snapshot_unverifiable_account",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "Snapshots are forbidden for unverifiable accounts.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "captureSession": 1,
+        "seq": 1,
+        "account": {
+          "status": "unverifiable",
+          "reason": "missing_account_uid",
+          "message": "Login response did not include a verified UID."
+        },
+        "discs": [],
+        "wengines": [],
+        "agents": []
+      }
+    },
+    {
+      "name": "server_snapshot_disc_invalid_main_stat_for_slot",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "Slot 1 discs must have mainStatKey hp.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "captureSession": 1,
+        "seq": 1,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": [
+          {
+            "id": "disc:100",
+            "setKey": "WoodpeckerElectro",
+            "slotKey": "1",
+            "level": 15,
+            "rarity": "S",
+            "mainStatKey": "atk",
+            "location": "",
+            "substats": [
+              { "key": "crit_", "upgrades": 2 },
+              { "key": "atk_", "upgrades": 2 },
+              { "key": "def", "upgrades": 2 },
+              { "key": "def_", "upgrades": 2 }
+            ]
+          }
+        ],
+        "wengines": [],
+        "agents": []
+      }
+    },
+    {
+      "name": "server_snapshot_disc_level_exceeds_rarity_cap",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "A-rank discs cannot exceed level 12.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "captureSession": 1,
+        "seq": 1,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": [
+          {
+            "id": "disc:100",
+            "setKey": "WoodpeckerElectro",
+            "slotKey": "1",
+            "level": 15,
+            "rarity": "A",
+            "mainStatKey": "hp",
+            "location": "",
+            "substats": [
+              { "key": "crit_", "upgrades": 2 },
+              { "key": "atk_", "upgrades": 2 },
+              { "key": "def", "upgrades": 2 },
+              { "key": "def_", "upgrades": 1 }
+            ]
+          }
+        ],
+        "wengines": [],
+        "agents": []
+      }
+    },
+    {
+      "name": "server_snapshot_disc_substat_upgraded_before_four_unlocked",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "A disc with fewer than 4 substats cannot have upgrades > 1 on any substat.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "captureSession": 1,
+        "seq": 1,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": [
+          {
+            "id": "disc:100",
+            "setKey": "WoodpeckerElectro",
+            "slotKey": "1",
+            "level": 0,
+            "rarity": "S",
+            "mainStatKey": "hp",
+            "location": "",
+            "substats": [
+              { "key": "crit_", "upgrades": 2 },
+              { "key": "atk_", "upgrades": 1 },
+              { "key": "def", "upgrades": 1 }
+            ]
+          }
+        ],
+        "wengines": [],
+        "agents": []
+      }
+    },
+    {
+      "name": "server_snapshot_two_wengines_on_same_agent",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "An agent cannot equip two W-Engines simultaneously.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "captureSession": 1,
+        "seq": 1,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": [],
+        "wengines": [
+          {
+            "id": "wengine:55",
+            "key": "LunarPleniluna",
+            "level": 60,
+            "modification": 5,
+            "phase": 5,
+            "location": "Nekomata"
+          },
+          {
+            "id": "wengine:56",
+            "key": "SteelCushion",
+            "level": 60,
+            "modification": 5,
+            "phase": 1,
+            "location": "Nekomata"
+          }
+        ],
+        "agents": [
+          {
+            "id": "Nekomata",
+            "key": "Nekomata",
+            "specialty": "attack",
+            "level": 60,
+            "promotion": 5,
+            "mindscape": 3,
+            "core": 6,
+            "basic": 12,
+            "special": 11,
+            "dodge": 10,
+            "chain": 12,
+            "assist": 9
+          }
+        ]
+      }
+    },
+    {
+      "name": "server_snapshot_agent_skill_exceeds_level_cap",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "A level 10 agent has skill cap 1 and cannot have basic: 3.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "captureSession": 1,
+        "seq": 1,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": [],
+        "wengines": [],
+        "agents": [
+          {
+            "id": "Nekomata",
+            "key": "Nekomata",
+            "specialty": "attack",
+            "level": 10,
+            "promotion": 0,
+            "mindscape": 0,
+            "core": 0,
+            "basic": 3,
+            "special": 1,
+            "dodge": 1,
+            "chain": 1,
+            "assist": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "server_delta_non_contiguous_seq",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "Delta seq must equal baseSeq + 1.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "captureSession": 1,
+        "baseSeq": 1,
+        "seq": 3,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": {
+          "remove": ["disc:102"]
+        }
+      }
+    },
+    {
+      "name": "server_delta_empty_changes",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "Delta must carry at least one upsert or removal.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "captureSession": 1,
+        "baseSeq": 1,
+        "seq": 2,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        }
+      }
+    },
+    {
+      "name": "server_delta_upsert_and_remove_same_id",
+      "direction": "server_to_client",
+      "expectedRejection": "close_4001",
+      "note": "An item ID cannot be both upserted and removed in the same delta.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000009",
+        "captureSession": 1,
+        "baseSeq": 1,
+        "seq": 2,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "wengines": {
+          "upsert": [
+            {
+              "id": "wengine:58",
+              "key": "LunarPleniluna",
+              "level": 1,
+              "modification": 0,
+              "phase": 1,
+              "location": ""
+            }
+          ],
+          "remove": ["wengine:58"]
+        }
+      }
+    }
+  ]
+}

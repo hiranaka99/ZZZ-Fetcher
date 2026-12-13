@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
+live-import-contract = { path = "../crates/live-import-contract" }
 num-bigint = "0.5"
 png = "0.18"
 protocol-pair = { path = "../crates/protocol-pair" }

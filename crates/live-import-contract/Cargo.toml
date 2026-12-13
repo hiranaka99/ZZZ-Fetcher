@@ -1,0 +1,15 @@
+[package]
+name = "live-import-contract"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Shared Live Import v1 WebSocket wire contract, validation rules, and types for ZZZ-Fetcher"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

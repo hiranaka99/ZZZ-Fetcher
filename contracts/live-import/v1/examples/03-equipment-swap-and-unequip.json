@@ -1,0 +1,122 @@
+{
+  "schemaVersion": 1,
+  "scenario": "03-equipment-swap-and-unequip",
+  "description": "Atomic equipment swap across agents (moving identical copy disc:101 onto Nekomata while disc:100 moves to Anby, and swapping W-Engines) followed by unequipping disc:102.",
+  "steps": [
+    {
+      "step": 1,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Atomic swap delta: disc:101 equips on Nekomata, disc:100 moves to Anby, wengine:56 moves to Nekomata, wengine:55 becomes unequipped.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "baseSeq": 1,
+        "seq": 2,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": {
+          "upsert": [
+            {
+              "id": "disc:100",
+              "setKey": "WoodpeckerElectro",
+              "slotKey": "1",
+              "level": 15,
+              "rarity": "S",
+              "mainStatKey": "hp",
+              "location": "Anby",
+              "substats": [
+                { "key": "crit_", "upgrades": 2 },
+                { "key": "atk_", "upgrades": 1 },
+                { "key": "def", "upgrades": 2 },
+                { "key": "def_", "upgrades": 3 }
+              ]
+            },
+            {
+              "id": "disc:101",
+              "setKey": "WoodpeckerElectro",
+              "slotKey": "1",
+              "level": 15,
+              "rarity": "S",
+              "mainStatKey": "hp",
+              "location": "Nekomata",
+              "substats": [
+                { "key": "crit_", "upgrades": 2 },
+                { "key": "atk_", "upgrades": 1 },
+                { "key": "def", "upgrades": 2 },
+                { "key": "def_", "upgrades": 3 }
+              ]
+            }
+          ]
+        },
+        "wengines": {
+          "upsert": [
+            {
+              "id": "wengine:55",
+              "key": "LunarPleniluna",
+              "level": 60,
+              "modification": 5,
+              "phase": 5,
+              "location": ""
+            },
+            {
+              "id": "wengine:56",
+              "key": "DemaraBatteryMarkII",
+              "level": 50,
+              "modification": 4,
+              "phase": 2,
+              "location": "Nekomata"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": 2,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Unequip disc:102 from Anby by setting location to empty string.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "baseSeq": 2,
+        "seq": 3,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": {
+          "upsert": [
+            {
+              "id": "disc:102",
+              "setKey": "ShockstarDisco",
+              "slotKey": "4",
+              "level": 12,
+              "rarity": "A",
+              "mainStatKey": "crit_",
+              "location": "",
+              "substats": [
+                { "key": "atk_", "upgrades": 2 },
+                { "key": "hp", "upgrades": 2 },
+                { "key": "def", "upgrades": 1 },
+                { "key": "anomProf", "upgrades": 1 }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

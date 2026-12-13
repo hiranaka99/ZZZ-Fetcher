@@ -1,0 +1,374 @@
+{
+  "schemaVersion": 1,
+  "scenario": "08-competing-tabs-and-handover",
+  "description": "Single-tab lease across http://localhost:4200 and http://localhost:4300: standby tab learns which origin is active without receiving inventory, standby control requests fail with not_active_tab, and release_lease promotes the standby tab with a fresh snapshot before any further delta.",
+  "steps": [
+    {
+      "step": 1,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "First tab connects from port 4200.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "hello",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "clientId": "client-1",
+        "serverName": "ZZZ-Fetcher",
+        "serverVersion": "1.4.2",
+        "gameVersion": "3.4",
+        "optimizerVersion": "1.15.0+zo"
+      }
+    },
+    {
+      "step": 2,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "tab-4200 becomes active lease holder.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "lease",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "role": "active",
+        "activeOrigin": "http://localhost:4200",
+        "activeClientId": "client-1"
+      }
+    },
+    {
+      "step": 3,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "tab-4200 receives ready status.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "captureSession": 1,
+        "state": "ready",
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "latestSeq": 1
+      }
+    },
+    {
+      "step": 4,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Only the active tab receives the snapshot.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "captureSession": 1,
+        "seq": 1,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": [
+          {
+            "id": "disc:100",
+            "setKey": "WoodpeckerElectro",
+            "slotKey": "1",
+            "level": 15,
+            "rarity": "S",
+            "mainStatKey": "hp",
+            "location": "Nekomata",
+            "substats": [
+              { "key": "crit_", "upgrades": 2 },
+              { "key": "atk_", "upgrades": 1 },
+              { "key": "def", "upgrades": 2 },
+              { "key": "def_", "upgrades": 3 }
+            ]
+          }
+        ],
+        "wengines": [
+          {
+            "id": "wengine:55",
+            "key": "LunarPleniluna",
+            "level": 60,
+            "modification": 5,
+            "phase": 5,
+            "location": "Nekomata"
+          }
+        ],
+        "agents": [
+          {
+            "id": "Nekomata",
+            "key": "Nekomata",
+            "specialty": "attack",
+            "level": 60,
+            "promotion": 5,
+            "mindscape": 3,
+            "core": 6,
+            "basic": 12,
+            "special": 11,
+            "dodge": 10,
+            "chain": 12,
+            "assist": 9
+          }
+        ]
+      }
+    },
+    {
+      "step": 5,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "Second tab connects from preview origin port 4300.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "hello",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "clientId": "client-2",
+        "serverName": "ZZZ-Fetcher",
+        "serverVersion": "1.4.2",
+        "gameVersion": "3.4",
+        "optimizerVersion": "1.15.0+zo"
+      }
+    },
+    {
+      "step": 6,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "tab-4300 enters standby and learns that http://localhost:4200 holds the active lease.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "lease",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "role": "standby",
+        "activeOrigin": "http://localhost:4200",
+        "activeClientId": "client-1"
+      }
+    },
+    {
+      "step": 7,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "tab-4300 receives status only; server sends NO snapshot or delta while tab-4300 is standby.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "captureSession": 1,
+        "state": "ready",
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "latestSeq": 1
+      }
+    },
+    {
+      "step": 8,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Live delta seq 2 is delivered solely to active tab-4200.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "captureSession": 1,
+        "baseSeq": 1,
+        "seq": 2,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "wengines": {
+          "upsert": [
+            {
+              "id": "wengine:55",
+              "key": "LunarPleniluna",
+              "level": 60,
+              "modification": 5,
+              "phase": 5,
+              "location": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": 9,
+      "direction": "client_to_server",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "Standby tab-4300 sends resync_request while not holding active lease.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "resync_request",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "reason": "manual"
+      }
+    },
+    {
+      "step": 10,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "Server rejects standby control request with non-fatal not_active_tab error.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "error",
+        "code": "not_active_tab",
+        "message": "Only the active tab may request a snapshot resync.",
+        "fatal": false
+      }
+    },
+    {
+      "step": 11,
+      "direction": "client_to_server",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Active tab-4200 releases its lease cleanly to hand over to another tab.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "release_lease",
+        "runId": "run-10000000-0000-4000-8000-000000000008"
+      }
+    },
+    {
+      "step": 12,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "tab-4200 is demoted to standby and informed that http://localhost:4300 is now active.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "lease",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "role": "standby",
+        "activeOrigin": "http://localhost:4300",
+        "activeClientId": "client-2"
+      }
+    },
+    {
+      "step": 13,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "tab-4300 is promoted to active lease holder.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "lease",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "role": "active",
+        "activeOrigin": "http://localhost:4300",
+        "activeClientId": "client-2"
+      }
+    },
+    {
+      "step": 14,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "Promoted tab-4300 receives a fresh snapshot at seq 2 before any subsequent delta.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "captureSession": 1,
+        "seq": 2,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": [
+          {
+            "id": "disc:100",
+            "setKey": "WoodpeckerElectro",
+            "slotKey": "1",
+            "level": 15,
+            "rarity": "S",
+            "mainStatKey": "hp",
+            "location": "Nekomata",
+            "substats": [
+              { "key": "crit_", "upgrades": 2 },
+              { "key": "atk_", "upgrades": 1 },
+              { "key": "def", "upgrades": 2 },
+              { "key": "def_", "upgrades": 3 }
+            ]
+          }
+        ],
+        "wengines": [
+          {
+            "id": "wengine:55",
+            "key": "LunarPleniluna",
+            "level": 60,
+            "modification": 5,
+            "phase": 5,
+            "location": ""
+          }
+        ],
+        "agents": [
+          {
+            "id": "Nekomata",
+            "key": "Nekomata",
+            "specialty": "attack",
+            "level": 60,
+            "promotion": 5,
+            "mindscape": 3,
+            "core": 6,
+            "basic": 12,
+            "special": 11,
+            "dodge": 10,
+            "chain": 12,
+            "assist": 9
+          }
+        ]
+      }
+    },
+    {
+      "step": 15,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "Next live delta seq 3 streams only to newly active tab-4300.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "captureSession": 1,
+        "baseSeq": 2,
+        "seq": 3,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "wengines": {
+          "upsert": [
+            {
+              "id": "wengine:55",
+              "key": "LunarPleniluna",
+              "level": 60,
+              "modification": 5,
+              "phase": 5,
+              "location": "Nekomata"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

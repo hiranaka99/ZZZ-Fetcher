@@ -6,7 +6,7 @@ license = "MIT"
 description = "Drive disc / agent / wengine fetcher for Zenless Zone Zero via pktmon, exporting zenless-optimizer compatible ZOD JSON"
 
 [workspace]
-members = ["xtask", "crates/protocol-pair"]
+members = ["xtask", "crates/protocol-pair", "crates/live-import-contract"]
 # Vendored upstream crate: patched minimally (see its ZZZ-FETCHER-PATCHES.md), not linted.
 exclude = ["vendor/pktmon"]
 # Plain `cargo build`/`cargo run` stay app-only; use `--workspace` or `-p xtask` for tooling.

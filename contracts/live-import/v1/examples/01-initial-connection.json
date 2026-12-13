@@ -1,0 +1,263 @@
+{
+  "schemaVersion": 1,
+  "scenario": "01-initial-connection",
+  "description": "Allowed tab connects before game login, observes waiting_for_login, exchanges ping/pong, then receives verified login status and initial complete inventory snapshot with stable IDs and omitted unknown optional flags.",
+  "steps": [
+    {
+      "step": 1,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Server greets tab immediately after WebSocket upgrade.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "hello",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "clientId": "client-1",
+        "serverName": "ZZZ-Fetcher",
+        "serverVersion": "1.4.2",
+        "gameVersion": "3.4",
+        "optimizerVersion": "1.15.0+zo"
+      }
+    },
+    {
+      "step": 2,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "First connected tab acquires the single-tab active lease.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "lease",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "role": "active",
+        "activeOrigin": "http://localhost:4200",
+        "activeClientId": "client-1"
+      }
+    },
+    {
+      "step": 3,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "No game login has occurred yet; captureSession is 0.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 0,
+        "state": "waiting_for_login"
+      }
+    },
+    {
+      "step": 4,
+      "direction": "client_to_server",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Browser sends application-level heartbeat ping.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "ping",
+        "id": "hb-1"
+      }
+    },
+    {
+      "step": 5,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Server echoes heartbeat id in pong.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "pong",
+        "id": "hb-1"
+      }
+    },
+    {
+      "step": 6,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Verified login starts captureSession 1 while inventory sections finish arriving.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "state": "capturing_initial_inventory",
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        }
+      }
+    },
+    {
+      "step": 7,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "All three inventory sections validated; captureSession 1 is ready at seq 1.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "state": "ready",
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "latestSeq": 1
+      }
+    },
+    {
+      "step": 8,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Complete initial snapshot. Identical disc:100/disc:101 and wengine:56/wengine:57 stay distinct via IDs; unknown lock/trash/potential fields are omitted.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "seq": 1,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": [
+          {
+            "id": "disc:100",
+            "setKey": "WoodpeckerElectro",
+            "slotKey": "1",
+            "level": 15,
+            "rarity": "S",
+            "mainStatKey": "hp",
+            "location": "Nekomata",
+            "substats": [
+              { "key": "crit_", "upgrades": 2 },
+              { "key": "atk_", "upgrades": 1 },
+              { "key": "def", "upgrades": 2 },
+              { "key": "def_", "upgrades": 3 }
+            ]
+          },
+          {
+            "id": "disc:101",
+            "setKey": "WoodpeckerElectro",
+            "slotKey": "1",
+            "level": 15,
+            "rarity": "S",
+            "mainStatKey": "hp",
+            "location": "",
+            "substats": [
+              { "key": "crit_", "upgrades": 2 },
+              { "key": "atk_", "upgrades": 1 },
+              { "key": "def", "upgrades": 2 },
+              { "key": "def_", "upgrades": 3 }
+            ]
+          },
+          {
+            "id": "disc:102",
+            "setKey": "ShockstarDisco",
+            "slotKey": "4",
+            "level": 12,
+            "rarity": "A",
+            "mainStatKey": "crit_",
+            "location": "Anby",
+            "substats": [
+              { "key": "atk_", "upgrades": 2 },
+              { "key": "hp", "upgrades": 2 },
+              { "key": "def", "upgrades": 1 },
+              { "key": "anomProf", "upgrades": 1 }
+            ]
+          },
+          {
+            "id": "disc:103",
+            "setKey": "SwingJazz",
+            "slotKey": "6",
+            "level": 0,
+            "rarity": "S",
+            "mainStatKey": "enerRegen_",
+            "location": "",
+            "substats": [
+              { "key": "atk_", "upgrades": 1 },
+              { "key": "crit_", "upgrades": 1 },
+              { "key": "hp_", "upgrades": 1 }
+            ]
+          }
+        ],
+        "wengines": [
+          {
+            "id": "wengine:55",
+            "key": "LunarPleniluna",
+            "level": 60,
+            "modification": 5,
+            "phase": 5,
+            "location": "Nekomata"
+          },
+          {
+            "id": "wengine:56",
+            "key": "DemaraBatteryMarkII",
+            "level": 50,
+            "modification": 4,
+            "phase": 2,
+            "location": "Anby"
+          },
+          {
+            "id": "wengine:57",
+            "key": "DemaraBatteryMarkII",
+            "level": 50,
+            "modification": 4,
+            "phase": 2,
+            "location": ""
+          },
+          {
+            "id": "wengine:58",
+            "key": "LunarPleniluna",
+            "level": 1,
+            "modification": 0,
+            "phase": 1,
+            "location": ""
+          }
+        ],
+        "agents": [
+          {
+            "id": "Nekomata",
+            "key": "Nekomata",
+            "specialty": "attack",
+            "level": 60,
+            "promotion": 5,
+            "mindscape": 3,
+            "core": 6,
+            "basic": 12,
+            "special": 11,
+            "dodge": 10,
+            "chain": 12,
+            "assist": 9
+          },
+          {
+            "id": "Anby",
+            "key": "Anby",
+            "specialty": "stun",
+            "level": 50,
+            "promotion": 4,
+            "mindscape": 6,
+            "core": 4,
+            "basic": 9,
+            "special": 9,
+            "dodge": 8,
+            "chain": 9,
+            "assist": 7
+          }
+        ]
+      }
+    }
+  ]
+}

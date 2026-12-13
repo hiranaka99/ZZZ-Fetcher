@@ -1,0 +1,736 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hiranaka99/ZZZ-Fetcher/contracts/live-import/v1/schema.json",
+  "title": "ZZZ-Fetcher Live Import WebSocket Wire Contract v1",
+  "oneOf": [
+    { "$ref": "#/$defs/ServerMessage" },
+    { "$ref": "#/$defs/ClientMessage" }
+  ],
+  "$defs": {
+    "AllowedOrigin": {
+      "type": "string",
+      "enum": [
+        "http://localhost:4200",
+        "http://localhost:4300"
+      ]
+    },
+    "NonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "TrimmedNonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(.*\\S)?$"
+    },
+    "ProtocolVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "PositiveSeq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "CaptureSession": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "VerifiedAccountIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "id", "region", "uid"],
+      "properties": {
+        "status": { "const": "verified" },
+        "id": {
+          "type": "string",
+          "pattern": "^[^:\\s][^:]*:[1-9][0-9]*$"
+        },
+        "region": { "$ref": "#/$defs/NonEmptyString" },
+        "uid": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
+    },
+    "UnverifiableReason": {
+      "type": "string",
+      "enum": [
+        "missing_account_uid",
+        "fallback_login_command",
+        "protocol_mismatch"
+      ]
+    },
+    "UnverifiableAccountIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reason", "message"],
+      "properties": {
+        "status": { "const": "unverifiable" },
+        "reason": { "$ref": "#/$defs/UnverifiableReason" },
+        "message": { "$ref": "#/$defs/NonEmptyString" }
+      }
+    },
+    "AccountIdentity": {
+      "oneOf": [
+        { "$ref": "#/$defs/VerifiedAccountIdentity" },
+        { "$ref": "#/$defs/UnverifiableAccountIdentity" }
+      ]
+    },
+    "DiscId": {
+      "type": "string",
+      "pattern": "^disc:[1-9][0-9]*$"
+    },
+    "WengineId": {
+      "type": "string",
+      "pattern": "^wengine:[1-9][0-9]*$"
+    },
+    "Location": {
+      "type": "string",
+      "pattern": "^(|\\S(.*\\S)?)$"
+    },
+    "DiscSlotKey": {
+      "type": "string",
+      "enum": ["1", "2", "3", "4", "5", "6"]
+    },
+    "DiscRarityKey": {
+      "type": "string",
+      "enum": ["B", "A", "S"]
+    },
+    "DiscMainStatKey": {
+      "type": "string",
+      "enum": [
+        "hp",
+        "atk",
+        "def",
+        "hp_",
+        "atk_",
+        "def_",
+        "crit_",
+        "crit_dmg_",
+        "pen_",
+        "anomProf",
+        "anomMas_",
+        "impact_",
+        "enerRegen_",
+        "physical_dmg_",
+        "fire_dmg_",
+        "ice_dmg_",
+        "electric_dmg_",
+        "ether_dmg_",
+        "wind_dmg_"
+      ]
+    },
+    "DiscSubstatKey": {
+      "type": "string",
+      "enum": [
+        "hp",
+        "atk",
+        "def",
+        "hp_",
+        "atk_",
+        "def_",
+        "pen",
+        "crit_",
+        "crit_dmg_",
+        "anomProf"
+      ]
+    },
+    "Specialty": {
+      "type": "string",
+      "enum": [
+        "attack",
+        "stun",
+        "anomaly",
+        "support",
+        "defense",
+        "rupture",
+        "armorer"
+      ]
+    },
+    "LiveSubstat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "upgrades"],
+      "properties": {
+        "key": { "$ref": "#/$defs/DiscSubstatKey" },
+        "upgrades": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6
+        }
+      }
+    },
+    "LiveDisc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "setKey",
+        "slotKey",
+        "level",
+        "rarity",
+        "mainStatKey",
+        "location",
+        "substats"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/DiscId" },
+        "setKey": { "$ref": "#/$defs/TrimmedNonEmptyString" },
+        "slotKey": { "$ref": "#/$defs/DiscSlotKey" },
+        "level": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15
+        },
+        "rarity": { "$ref": "#/$defs/DiscRarityKey" },
+        "mainStatKey": { "$ref": "#/$defs/DiscMainStatKey" },
+        "location": { "$ref": "#/$defs/Location" },
+        "substats": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/LiveSubstat" }
+        },
+        "lock": { "type": "boolean" },
+        "trash": { "type": "boolean" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "rarity": { "const": "B" } } },
+          "then": { "properties": { "level": { "maximum": 9 } } }
+        },
+        {
+          "if": { "properties": { "rarity": { "const": "A" } } },
+          "then": { "properties": { "level": { "maximum": 12 } } }
+        },
+        {
+          "if": { "properties": { "rarity": { "const": "S" } } },
+          "then": { "properties": { "level": { "maximum": 15 } } }
+        },
+        {
+          "if": { "properties": { "slotKey": { "const": "1" } } },
+          "then": { "properties": { "mainStatKey": { "const": "hp" } } }
+        },
+        {
+          "if": { "properties": { "slotKey": { "const": "2" } } },
+          "then": { "properties": { "mainStatKey": { "const": "atk" } } }
+        },
+        {
+          "if": { "properties": { "slotKey": { "const": "3" } } },
+          "then": { "properties": { "mainStatKey": { "const": "def" } } }
+        },
+        {
+          "if": { "properties": { "slotKey": { "const": "4" } } },
+          "then": {
+            "properties": {
+              "mainStatKey": {
+                "enum": ["hp_", "atk_", "def_", "crit_", "crit_dmg_", "anomProf"]
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "slotKey": { "const": "5" } } },
+          "then": {
+            "properties": {
+              "mainStatKey": {
+                "enum": [
+                  "hp_",
+                  "atk_",
+                  "def_",
+                  "pen_",
+                  "electric_dmg_",
+                  "fire_dmg_",
+                  "ice_dmg_",
+                  "physical_dmg_",
+                  "ether_dmg_",
+                  "wind_dmg_"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "slotKey": { "const": "6" } } },
+          "then": {
+            "properties": {
+              "mainStatKey": {
+                "enum": ["hp_", "atk_", "def_", "anomMas_", "impact_", "enerRegen_"]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "LiveWengine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "key",
+        "level",
+        "modification",
+        "phase",
+        "location"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/WengineId" },
+        "key": { "$ref": "#/$defs/TrimmedNonEmptyString" },
+        "level": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "modification": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "phase": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "location": { "$ref": "#/$defs/Location" },
+        "lock": { "type": "boolean" }
+      }
+    },
+    "LiveAgent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "key",
+        "specialty",
+        "level",
+        "promotion",
+        "mindscape",
+        "core",
+        "basic",
+        "special",
+        "dodge",
+        "chain",
+        "assist"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/TrimmedNonEmptyString" },
+        "key": { "$ref": "#/$defs/TrimmedNonEmptyString" },
+        "specialty": { "$ref": "#/$defs/Specialty" },
+        "level": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "promotion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "mindscape": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6
+        },
+        "core": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6
+        },
+        "basic": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "special": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "dodge": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "chain": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "assist": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "potential": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6
+        }
+      }
+    },
+    "HelloMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "type",
+        "runId",
+        "clientId",
+        "serverName",
+        "serverVersion",
+        "gameVersion",
+        "optimizerVersion"
+      ],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "hello" },
+        "runId": { "$ref": "#/$defs/NonEmptyString" },
+        "clientId": { "$ref": "#/$defs/NonEmptyString" },
+        "serverName": { "$ref": "#/$defs/NonEmptyString" },
+        "serverVersion": { "$ref": "#/$defs/NonEmptyString" },
+        "gameVersion": { "$ref": "#/$defs/NonEmptyString" },
+        "optimizerVersion": { "$ref": "#/$defs/NonEmptyString" }
+      }
+    },
+    "LeaseMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocolVersion", "type", "runId", "role"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "lease" },
+        "runId": { "$ref": "#/$defs/NonEmptyString" },
+        "role": {
+          "type": "string",
+          "enum": ["active", "standby"]
+        },
+        "activeOrigin": { "$ref": "#/$defs/AllowedOrigin" },
+        "activeClientId": { "$ref": "#/$defs/NonEmptyString" }
+      },
+      "if": { "properties": { "role": { "const": "active" } } },
+      "then": { "required": ["activeOrigin", "activeClientId"] }
+    },
+    "OutOfDateReason": {
+      "type": "string",
+      "enum": [
+        "packet_loss",
+        "incomplete_initial_inventory",
+        "decode_error",
+        "capture_interrupted"
+      ]
+    },
+    "StatusMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocolVersion", "type", "runId", "captureSession", "state"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "status" },
+        "runId": { "$ref": "#/$defs/NonEmptyString" },
+        "captureSession": { "$ref": "#/$defs/CaptureSession" },
+        "state": {
+          "type": "string",
+          "enum": [
+            "waiting_for_login",
+            "capturing_initial_inventory",
+            "ready",
+            "unverifiable_account",
+            "out_of_date"
+          ]
+        },
+        "account": { "$ref": "#/$defs/AccountIdentity" },
+        "latestSeq": { "$ref": "#/$defs/PositiveSeq" },
+        "reason": { "$ref": "#/$defs/OutOfDateReason" },
+        "message": { "$ref": "#/$defs/NonEmptyString" },
+        "requiresNewLogin": { "type": "boolean" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "state": { "const": "waiting_for_login" } } },
+          "then": {
+            "properties": {
+              "captureSession": { "const": 0 },
+              "requiresNewLogin": { "const": false }
+            },
+            "not": {
+              "anyOf": [
+                { "required": ["account"] },
+                { "required": ["latestSeq"] },
+                { "required": ["reason"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": { "properties": { "state": { "const": "capturing_initial_inventory" } } },
+          "then": {
+            "properties": {
+              "captureSession": { "minimum": 1 },
+              "account": { "$ref": "#/$defs/VerifiedAccountIdentity" },
+              "requiresNewLogin": { "const": false }
+            },
+            "not": {
+              "anyOf": [
+                { "required": ["latestSeq"] },
+                { "required": ["reason"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": { "properties": { "state": { "const": "ready" } } },
+          "then": {
+            "required": ["account", "latestSeq"],
+            "properties": {
+              "captureSession": { "minimum": 1 },
+              "account": { "$ref": "#/$defs/VerifiedAccountIdentity" },
+              "requiresNewLogin": { "const": false }
+            },
+            "not": { "required": ["reason"] }
+          }
+        },
+        {
+          "if": { "properties": { "state": { "const": "unverifiable_account" } } },
+          "then": {
+            "required": ["account"],
+            "properties": {
+              "captureSession": { "minimum": 1 },
+              "account": { "$ref": "#/$defs/UnverifiableAccountIdentity" }
+            },
+            "not": {
+              "anyOf": [
+                { "required": ["latestSeq"] },
+                { "required": ["reason"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": { "properties": { "state": { "const": "out_of_date" } } },
+          "then": {
+            "required": ["reason", "message", "requiresNewLogin"],
+            "properties": {
+              "captureSession": { "minimum": 1 },
+              "requiresNewLogin": { "const": true }
+            }
+          }
+        }
+      ]
+    },
+    "SnapshotMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "type",
+        "runId",
+        "captureSession",
+        "seq",
+        "account",
+        "discs",
+        "wengines",
+        "agents"
+      ],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "snapshot" },
+        "runId": { "$ref": "#/$defs/NonEmptyString" },
+        "captureSession": { "$ref": "#/$defs/PositiveSeq" },
+        "seq": { "$ref": "#/$defs/PositiveSeq" },
+        "account": { "$ref": "#/$defs/VerifiedAccountIdentity" },
+        "discs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LiveDisc" }
+        },
+        "wengines": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LiveWengine" }
+        },
+        "agents": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LiveAgent" }
+        }
+      }
+    },
+    "DiscSectionDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "upsert": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LiveDisc" }
+        },
+        "remove": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DiscId" }
+        }
+      }
+    },
+    "WengineSectionDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "upsert": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LiveWengine" }
+        },
+        "remove": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/WengineId" }
+        }
+      }
+    },
+    "AgentSectionDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "upsert": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LiveAgent" }
+        },
+        "remove": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TrimmedNonEmptyString" }
+        }
+      }
+    },
+    "DeltaMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "type",
+        "runId",
+        "captureSession",
+        "baseSeq",
+        "seq",
+        "account"
+      ],
+      "anyOf": [
+        { "required": ["discs"] },
+        { "required": ["wengines"] },
+        { "required": ["agents"] }
+      ],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "delta" },
+        "runId": { "$ref": "#/$defs/NonEmptyString" },
+        "captureSession": { "$ref": "#/$defs/PositiveSeq" },
+        "baseSeq": { "$ref": "#/$defs/PositiveSeq" },
+        "seq": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "account": { "$ref": "#/$defs/VerifiedAccountIdentity" },
+        "discs": { "$ref": "#/$defs/DiscSectionDelta" },
+        "wengines": { "$ref": "#/$defs/WengineSectionDelta" },
+        "agents": { "$ref": "#/$defs/AgentSectionDelta" }
+      }
+    },
+    "ErrorMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocolVersion", "type", "code", "message", "fatal"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "error" },
+        "code": {
+          "type": "string",
+          "enum": [
+            "incompatible_version",
+            "invalid_message",
+            "not_active_tab",
+            "resync_unavailable",
+            "internal_error"
+          ]
+        },
+        "message": { "$ref": "#/$defs/NonEmptyString" },
+        "fatal": { "type": "boolean" },
+        "closeCode": {
+          "type": "integer",
+          "enum": [1000, 1001, 1003, 4000, 4001]
+        }
+      },
+      "if": { "properties": { "fatal": { "const": false } } },
+      "then": { "not": { "required": ["closeCode"] } }
+    },
+    "PongMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocolVersion", "type"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "pong" },
+        "id": { "$ref": "#/$defs/NonEmptyString" }
+      }
+    },
+    "ResyncRequestMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocolVersion", "type", "reason"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "resync_request" },
+        "runId": { "$ref": "#/$defs/NonEmptyString" },
+        "captureSession": { "$ref": "#/$defs/PositiveSeq" },
+        "lastAppliedSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["sequence_gap", "state_mismatch", "manual"]
+        }
+      },
+      "if": {
+        "required": ["lastAppliedSeq"],
+        "properties": {
+          "lastAppliedSeq": { "minimum": 1 }
+        }
+      },
+      "then": {
+        "required": ["captureSession"]
+      }
+    },
+    "ReleaseLeaseMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocolVersion", "type"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "release_lease" },
+        "runId": { "$ref": "#/$defs/NonEmptyString" }
+      }
+    },
+    "PingMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocolVersion", "type"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "ping" },
+        "id": { "$ref": "#/$defs/NonEmptyString" }
+      }
+    },
+    "ServerMessage": {
+      "oneOf": [
+        { "$ref": "#/$defs/HelloMessage" },
+        { "$ref": "#/$defs/LeaseMessage" },
+        { "$ref": "#/$defs/StatusMessage" },
+        { "$ref": "#/$defs/SnapshotMessage" },
+        { "$ref": "#/$defs/DeltaMessage" },
+        { "$ref": "#/$defs/ErrorMessage" },
+        { "$ref": "#/$defs/PongMessage" }
+      ]
+    },
+    "ClientMessage": {
+      "oneOf": [
+        { "$ref": "#/$defs/ResyncRequestMessage" },
+        { "$ref": "#/$defs/ReleaseLeaseMessage" },
+        { "$ref": "#/$defs/PingMessage" }
+      ]
+    }
+  }
+}
