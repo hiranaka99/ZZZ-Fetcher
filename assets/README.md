@@ -1,7 +1,9 @@
 # Asset maintenance
 
 `lock.json` pins upstream revisions, URLs, source SHA-256 hashes and bundled
-file hashes. Bundled JSON uses LF line endings on every platform.
+file hashes. Bundled JSON uses LF line endings on every platform. Upstream
+copyright and license notices for the bundled data are in
+[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
 The protocol pair `datamine.json` / `nap.json` comes from
 [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture) revision
