@@ -66,11 +66,11 @@ receiving game packets, reassembling messages, recovering the login and session
 keys, and collecting inventory.
 
 The `KCP:` log line separates incoming/outgoing messages and buffered fragments.
-If the capture misses a segment that the game has already received, the peer's
-cumulative acknowledgement allows reassembly to continue beyond the gap.
-Incomplete messages affected by a gap are discarded, not reconstructed with
-missing bytes. If an inventory response was damaged, a fresh login capture may
-still be necessary. Live compatibility needs confirmation with a real login.
+Fetcher gives late packets 150 ms to fill a gap before skipping data the game
+has already acknowledged. It discards incomplete messages. Live Import can
+continue when the missing fragments belong entirely to one identified
+non-inventory message. A gap that could include a login or inventory change
+pauses updates until a fresh complete inventory arrives.
 
 For an idle or failed capture, enable **Save diagnostic recording** in **More
 settings…** before starting. The desktop app keeps existing recordings and
@@ -94,8 +94,10 @@ change may still require updating the bundled assets.
 
 ## How capture works
 
-1. **Capture** — Live PktMon stream, filtered to
-   the game's UDP port `20501`.
+1. **Capture** — PktMon reads the game's UDP port `20501`. If Npcap is
+   installed and available, Fetcher also listens for incoming packets from
+   that port using Npcap. The log shows when this extra capture is active.
+   Diagnostic recordings may include both copies of a packet.
 2. **Reassembly** — KCP stream reassembly per direction, then message framing
    (12-byte header + XORed protobuf body).
 3. **Crypto** — the server's random key arrives RSA-encrypted in

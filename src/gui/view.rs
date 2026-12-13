@@ -121,9 +121,9 @@ impl Desktop {
                         "Receiving Drive Discs, Agents and W-Engines during login without opening screens.",
                     ),
                     LiveHealth::Live if live.active_origin.is_some() => (
-                        "Live Import active",
+                        "Optimizer connected",
                         SUCCESS,
-                        "Streaming updates to Zenless Optimizer. Closing the browser leaves capture running; choose Stop capture to save a ZOD backup.",
+                        "Check Settings → Live Import in Zenless Optimizer. Link your database once for automatic updates. Look for the Live status.",
                     ),
                     LiveHealth::Live => (
                         "Live Import ready",
@@ -1029,7 +1029,7 @@ fn live_status_lines(live: &LiveSnapshot, sites: &str) -> Vec<(Mark, Color32, St
             Mark::Arrived,
             TEXT,
             format!(
-                "Capture session {} live (seq {}) · Closing browser leaves capture running · ZOD backup ready for Stop",
+                "Capture session {} ready (seq {}) · Closing browser leaves capture running · ZOD backup ready for Stop",
                 live.capture_session, live.published_seq
             ),
         ),
@@ -1251,7 +1251,7 @@ mod tests {
         let unverifiable = LiveSnapshot {
             health: LiveHealth::UnverifiableAccount,
             has_backup_candidate: false,
-            ..live
+            ..live.clone()
         };
         let unv_lines = live_status_lines(&unverifiable, &sites);
         assert!(unv_lines[1].2.contains("standard JSON export"));
@@ -1318,6 +1318,9 @@ mod tests {
         };
         let export_row = desktop.row(Stop::Export);
         assert_eq!(export_row.status, "On Stop");
+        desktop.progress.live = Some(live);
+        assert_eq!(desktop.guidance().status, "Optimizer connected");
+        assert!(desktop.guidance().next_step.contains("Link your database"));
         desktop.request_stop();
         assert_eq!(desktop.row(Stop::Export).status, "Saving");
         assert_eq!(desktop.guidance().status, "Stopping Live Import");

@@ -4,6 +4,8 @@ use crate::frame;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+mod npcap;
+
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
     #[error("{context}: {source}")]
@@ -52,6 +54,8 @@ pub trait DatagramSource {
 
 pub struct LiveSource {
     capture: pktmon::Capture,
+    supplement: Option<npcap::Supplement>,
+    pending: Option<frame::UdpDatagram>,
     logged_loss: pktmon::CaptureLoss,
     reported_loss: pktmon::CaptureLoss,
     loss_warning_at: Option<Instant>,
@@ -70,6 +74,7 @@ impl LiveSource {
                 ..Default::default()
             })
             .map_err(|e| CaptureError::Backend(e.to_string()))?;
+        let supplement = npcap::Supplement::open();
         capture
             .start()
             .map_err(|e| CaptureError::Backend(e.to_string()))?;
@@ -87,6 +92,8 @@ impl LiveSource {
         );
         Ok(Self {
             capture,
+            supplement,
+            pending: None,
             logged_loss: pktmon::CaptureLoss::default(),
             reported_loss: pktmon::CaptureLoss::default(),
             loss_warning_at: None,
@@ -109,18 +116,32 @@ impl DatagramSource for LiveSource {
             self.logged_loss = loss;
             self.loss_warning_at = Some(Instant::now());
         }
-        match self.capture.next_packet_timeout(Duration::from_millis(250)) {
-            Ok(packet) => Ok(match frame::from_pktmon(&packet.payload) {
-                Some(datagram) => Poll::Datagram(TimedDatagram {
-                    direction: datagram.direction,
-                    timestamp: chrono::Utc::now().timestamp(),
-                    payload: datagram.payload,
-                }),
-                None => Poll::Idle,
-            }),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(Poll::Idle),
-            Err(e) => Err(CaptureError::Backend(e.to_string())),
-        }
+        // Alternate during bursts so neither source can starve the other.
+        // KCP suppresses duplicate segments using the connection and sequence.
+        let datagram = if let Some(pending) = self.pending.take() {
+            Some(pending)
+        } else {
+            self.pending = self.supplement.as_mut().and_then(npcap::Supplement::poll);
+            let timeout = if self.pending.is_some() {
+                Duration::ZERO
+            } else if self.supplement.is_some() {
+                Duration::from_millis(25)
+            } else {
+                Duration::from_millis(250)
+            };
+            match self.capture.next_packet_timeout(timeout) {
+                Ok(packet) => frame::from_pktmon(&packet.payload),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => self.pending.take(),
+                Err(e) => return Err(CaptureError::Backend(e.to_string())),
+            }
+        };
+        Ok(datagram.map_or(Poll::Idle, |datagram| {
+            Poll::Datagram(TimedDatagram {
+                direction: datagram.direction,
+                timestamp: chrono::Utc::now().timestamp(),
+                payload: datagram.payload,
+            })
+        }))
     }
     fn take_capture_loss(&mut self) -> Option<String> {
         let loss = self.capture.loss()?;
@@ -134,6 +155,7 @@ impl DatagramSource for LiveSource {
         ))
     }
     fn finish(&mut self) -> Result<(), CaptureError> {
+        self.supplement = None;
         let stopped = self
             .capture
             .stop()

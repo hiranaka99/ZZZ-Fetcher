@@ -4859,6 +4859,7 @@ dependencies = [
  "ctrlc",
  "eframe",
  "embed-resource",
+ "libloading",
  "live-import-contract",
  "num-bigint",
  "pktmon",

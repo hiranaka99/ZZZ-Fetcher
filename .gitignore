@@ -12,6 +12,7 @@
 *.pcapng
 /zzz_export.json
 *.capture.jsonl
+/zzz-capture*.jsonl
 *.log
 
 # Local configuration.

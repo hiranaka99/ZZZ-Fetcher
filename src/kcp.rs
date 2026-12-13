@@ -13,6 +13,7 @@
 use crate::frame::Direction;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 pub const HEADER_SIZE: usize = 28;
 const CMD_PUSH: u8 = 81;
@@ -20,12 +21,16 @@ const CMD_PUSH: u8 = 81;
 /// (84) all carry the sender's cumulative acknowledgement.
 const CMD_WINS: u8 = 84;
 const MAX_RCV_BUF: usize = 1024;
+// PktMon can deliver the game's ACK before the incoming packet it acknowledges.
+// Only wait on holes, never on a contiguous message.
+const REORDER_WINDOW: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone)]
 struct Segment {
     sn: u32,
     frg: u8,
     data: Vec<u8>,
+    received_at: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -53,10 +58,18 @@ pub struct ConnectionId {
 }
 
 #[derive(Debug)]
-pub struct ReassembledMessage {
-    pub connection: ConnectionId,
-    pub direction: Direction,
-    pub payload: Vec<u8>,
+pub enum KcpEvent {
+    Message {
+        connection: ConnectionId,
+        direction: Direction,
+        payload: Vec<u8>,
+    },
+    Gap {
+        connection: ConnectionId,
+        direction: Direction,
+        /// First fragment and countdown only when the gap stays inside one message.
+        interrupted: Option<(Vec<u8>, u8)>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -81,8 +94,9 @@ impl KcpStreams {
     }
 
     /// Feed one UDP datagram (raw bytes after the UDP header) and return all
-    /// fully reassembled messages in order.
-    pub fn receive(&mut self, data: &[u8], direction: Direction) -> Vec<ReassembledMessage> {
+    /// fully reassembled messages and capture gaps in stream order.
+    pub fn receive(&mut self, data: &[u8], direction: Direction) -> Vec<KcpEvent> {
+        let now = Instant::now();
         let (streams, peers) = match direction {
             Direction::Incoming => (&mut self.incoming, &mut self.outgoing),
             Direction::Outgoing => (&mut self.outgoing, &mut self.incoming),
@@ -119,32 +133,36 @@ impl KcpStreams {
                 if cmd == CMD_PUSH && len > 0 {
                     let stream = streams.entry(connection).or_default();
                     let payload = data[offset + HEADER_SIZE..offset + HEADER_SIZE + len].to_vec();
-                    push_segment(stream, sn, frg, payload);
+                    push_segment(
+                        stream,
+                        Segment {
+                            sn,
+                            frg,
+                            data: payload,
+                            received_at: now,
+                        },
+                    );
                 }
             }
 
             offset += HEADER_SIZE + len;
         }
 
-        // An outgoing ACK can release incoming messages (and vice versa).
-        // Carry each message's direction rather than using the triggering packet.
-        [
+        self.drain(now)
+    }
+
+    /// Also called on idle polls so an acknowledged hole cannot stall a quiet stream.
+    pub fn drain(&mut self, now: Instant) -> Vec<KcpEvent> {
+        let mut events = Vec::new();
+        for (direction, streams) in [
             (Direction::Incoming, &mut self.incoming),
             (Direction::Outgoing, &mut self.outgoing),
-        ]
-        .into_iter()
-        .flat_map(|(direction, streams)| {
-            streams.iter_mut().flat_map(move |(&connection, stream)| {
-                drain_available(stream, direction)
-                    .into_iter()
-                    .map(move |payload| ReassembledMessage {
-                        connection,
-                        direction,
-                        payload,
-                    })
-            })
-        })
-        .collect()
+        ] {
+            for (&connection, stream) in streams {
+                drain_available(stream, connection, direction, now, &mut events);
+            }
+        }
+        events
     }
 
     /// Drop any reassembly streams held for `connection` in both directions.
@@ -169,6 +187,7 @@ impl KcpStreams {
     }
 
     /// Count capture gaps skipped for `connection` in `direction`.
+    #[cfg(test)]
     #[must_use]
     pub fn recovered_gaps(&self, connection: ConnectionId, direction: Direction) -> u64 {
         self.stream(connection, direction)
@@ -197,7 +216,8 @@ impl KcpStreams {
     }
 }
 
-fn push_segment(stream: &mut Stream, sn: u32, frg: u8, data: Vec<u8>) {
+fn push_segment(stream: &mut Stream, segment: Segment) {
+    let sn = segment.sn;
     if stream
         .last_delivered
         .is_some_and(|last| sn.wrapping_sub(last).cast_signed() <= 0)
@@ -212,10 +232,7 @@ fn push_segment(stream: &mut Stream, sn: u32, frg: u8, data: Vec<u8>) {
     }
 
     let diff = sn.wrapping_sub(stream.rcv_nxt).cast_signed();
-    if diff >= 0 && !stream.rcv_buf.contains_key(&sn) {
-        stream.rcv_buf.insert(sn, Segment { sn, frg, data });
-        promote(stream);
-    } else if diff < 0 && !stream.rcv_buf.contains_key(&sn) {
+    if diff < 0 {
         // Late segment (UDP reordering or a KCP retransmission of a datagram
         // we missed): pull the promoted queue back into the buffer so this
         // segment lands in sn order. Already delivered segments were rejected
@@ -223,28 +240,45 @@ fn push_segment(stream: &mut Stream, sn: u32, frg: u8, data: Vec<u8>) {
         while let Some(seg) = stream.rcv_queue.pop_front() {
             stream.rcv_buf.insert(seg.sn, seg);
         }
-        stream.rcv_buf.insert(sn, Segment { sn, frg, data });
         stream.rcv_nxt = sn;
-        promote(stream);
     }
+    stream.rcv_buf.insert(sn, segment);
+    promote(stream);
 }
 
 /// A passive capture must not wait forever for a segment that only the
 /// capture missed. Preserve normal reordering/retransmission until the peer's
 /// cumulative acknowledgement proves the gap was received, or the bounded
 /// receive buffer overflows. Never join fragments across that gap.
-fn drain_available(stream: &mut Stream, direction: Direction) -> Vec<Vec<u8>> {
-    let mut messages = Vec::new();
+fn drain_available(
+    stream: &mut Stream,
+    connection: ConnectionId,
+    direction: Direction,
+    now: Instant,
+    events: &mut Vec<KcpEvent>,
+) {
     loop {
-        messages.extend(drain_messages(stream));
-        let Some(&oldest) = stream
+        events.extend(
+            drain_messages(stream)
+                .into_iter()
+                .map(|payload| KcpEvent::Message {
+                    connection,
+                    direction,
+                    payload,
+                }),
+        );
+        let Some(oldest) = stream
             .rcv_buf
-            .keys()
-            .min_by_key(|&&sn| sn.wrapping_sub(stream.rcv_nxt))
+            .values()
+            .min_by_key(|seg| seg.sn.wrapping_sub(stream.rcv_nxt))
         else {
             break;
         };
-        let distance = oldest.wrapping_sub(stream.rcv_nxt);
+        let overflow = stream.rcv_buf.len() > MAX_RCV_BUF;
+        if !overflow && now.duration_since(oldest.received_at) < REORDER_WINDOW {
+            break;
+        }
+        let distance = oldest.sn.wrapping_sub(stream.rcv_nxt);
         let mut next = if let Some(una) = stream
             .peer_una
             .filter(|&una| una.wrapping_sub(stream.rcv_nxt).cast_signed() > 0)
@@ -252,21 +286,40 @@ fn drain_available(stream: &mut Stream, direction: Direction) -> Vec<Vec<u8>> {
             stream
                 .rcv_nxt
                 .wrapping_add(distance.min(una.wrapping_sub(stream.rcv_nxt)))
-        } else if stream.rcv_buf.len() > MAX_RCV_BUF {
-            oldest
+        } else if overflow {
+            oldest.sn
         } else {
             break;
         };
 
         // If the gap interrupted a known message, its observed tail belongs
         // to that damaged message too. Discard it through its final sequence.
-        if let Some(first) = stream.rcv_queue.front() {
+        let before = stream.buffered();
+        let mut interrupted = None;
+        if let Some(first) = stream.rcv_queue.pop_front() {
             let after_message = first.sn.wrapping_add(u32::from(first.frg)).wrapping_add(1);
-            if after_message.wrapping_sub(next).cast_signed() > 0 {
+            if after_message.wrapping_sub(next).cast_signed() >= 0 {
                 next = after_message;
+                // A contradictory countdown could conceal another message.
+                let consistent = |seg: &Segment| {
+                    seg.sn.wrapping_add(u32::from(seg.frg)).wrapping_add(1) == after_message
+                };
+                if stream.rcv_queue.iter().all(consistent)
+                    && stream
+                        .rcv_buf
+                        .values()
+                        .filter(|seg| seg.sn.wrapping_sub(next).cast_signed() < 0)
+                        .all(consistent)
+                {
+                    interrupted = Some((first.data, first.frg));
+                }
             }
         }
-        let before = stream.buffered();
+        events.push(KcpEvent::Gap {
+            connection,
+            direction,
+            interrupted,
+        });
         stream.rcv_queue.clear();
         stream
             .rcv_buf
@@ -281,7 +334,6 @@ fn drain_available(stream: &mut Stream, direction: Direction) -> Vec<Vec<u8>> {
         stream.last_delivered = Some(next.wrapping_sub(1));
         promote(stream);
     }
-    messages
 }
 
 fn promote(stream: &mut Stream) {
@@ -399,7 +451,10 @@ mod tests {
         fn receive_payloads(&mut self, data: &[u8], direction: Direction) -> Vec<Vec<u8>> {
             self.receive(data, direction)
                 .into_iter()
-                .map(|m| m.payload)
+                .filter_map(|event| match event {
+                    KcpEvent::Message { payload, .. } => Some(payload),
+                    KcpEvent::Gap { .. } => None,
+                })
                 .collect()
         }
     }
@@ -565,17 +620,15 @@ mod tests {
         let mut acknowledgement = ack(2);
         acknowledgement[4..8].copy_from_slice(&2u32.to_le_bytes());
         acknowledgement[20..24].copy_from_slice(&3u32.to_le_bytes());
-        let recovered = kcp.receive(&acknowledgement, Direction::Outgoing);
-        assert_eq!(recovered.len(), 1);
-        assert_eq!(recovered[0].payload, b"inventory");
-        assert_eq!(recovered[0].direction, Direction::Incoming);
-        assert_eq!(
-            recovered[0].connection,
-            ConnectionId {
-                conversation: 1,
-                token: 2
-            }
+        assert!(
+            kcp.receive(&acknowledgement, Direction::Outgoing)
+                .is_empty()
         );
+        let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
+        assert!(matches!(recovered.as_slice(), [
+            KcpEvent::Gap { interrupted: None, .. },
+            KcpEvent::Message { connection: ConnectionId { conversation: 1, token: 2 }, direction: Direction::Incoming, payload }
+        ] if payload == b"inventory"));
         assert_eq!(
             kcp.receive_payloads(&push(3, 0, b"next"), Direction::Incoming),
             vec![b"next".to_vec()]
@@ -600,11 +653,34 @@ mod tests {
         let mut acknowledgement = ack(5);
         acknowledgement[4..8].copy_from_slice(&2u32.to_le_bytes());
         acknowledgement[20..24].copy_from_slice(&6u32.to_le_bytes());
-        assert_eq!(
-            kcp.receive_payloads(&acknowledgement, Direction::Outgoing),
-            vec![b"whole inventory".to_vec()]
+        assert!(
+            kcp.receive(&acknowledgement, Direction::Outgoing)
+                .is_empty()
         );
+        let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
+        assert!(matches!(recovered.as_slice(), [
+            KcpEvent::Gap { interrupted: Some((first, 2)), .. },
+            KcpEvent::Message { payload, .. }
+        ] if first == b"damaged first" && payload == b"whole inventory"));
         assert_eq!(kcp.diagnostics().discarded_fragments, 2);
+    }
+
+    #[test]
+    fn gap_extending_past_a_fragmented_message_is_not_attributed_to_it() {
+        let mut kcp = KcpStreams::new();
+        let conn = ConnectionId {
+            conversation: 1,
+            token: 2,
+        };
+        kcp.receive(&push(0, 1, b"first"), Direction::Incoming);
+        // Missing both the tail at 1 and an unidentified message at 2.
+        kcp.receive(&push(3, 0, b"next"), Direction::Incoming);
+        kcp.receive(&testutil::ack(conn, 3, 4), Direction::Outgoing);
+        let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
+        assert!(matches!(recovered.as_slice(), [
+            KcpEvent::Gap { interrupted: None, .. },
+            KcpEvent::Message { payload, .. }
+        ] if payload == b"next"));
     }
 
     #[test]
@@ -626,6 +702,7 @@ mod tests {
             kcp.receive(&acknowledgement, Direction::Outgoing)
                 .is_empty()
         );
+        assert!(kcp.drain(Instant::now() + REORDER_WINDOW).is_empty());
         assert_eq!(
             kcp.receive_payloads(&push(1, 0, b"first"), Direction::Incoming),
             vec![b"first".to_vec(), b"second".to_vec()]
@@ -644,10 +721,14 @@ mod tests {
             kcp.receive(&acknowledgement, Direction::Outgoing)
                 .is_empty()
         );
-        assert_eq!(
-            kcp.receive_payloads(&push(0, 0, b"inventory"), Direction::Incoming),
-            vec![b"inventory".to_vec()]
+        assert!(
+            kcp.receive(&push(0, 0, b"inventory"), Direction::Incoming)
+                .is_empty()
         );
+        let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
+        assert!(matches!(recovered.as_slice(), [
+            KcpEvent::Gap { .. }, KcpEvent::Message { payload, .. }
+        ] if payload == b"inventory"));
         assert_eq!(kcp.diagnostics().recovered_gaps, 1);
     }
 
@@ -747,14 +828,14 @@ mod tests {
         assert_eq!(kcp.buffered(conn_b, Direction::Outgoing), 1);
 
         let in_b = kcp.receive(&testutil::push(conn_b, 1, 0, b"msg"), Direction::Incoming);
-        assert_eq!(in_b.len(), 1);
-        assert_eq!(in_b[0].connection, conn_b);
-        assert_eq!(in_b[0].payload, b"first msg");
+        assert!(
+            matches!(in_b.as_slice(), [KcpEvent::Message { connection, payload, .. }] if *connection == conn_b && payload == b"first msg")
+        );
 
         let out_b = kcp.receive(&testutil::push(conn_b, 1, 0, b"done"), Direction::Outgoing);
-        assert_eq!(out_b.len(), 1);
-        assert_eq!(out_b[0].connection, conn_b);
-        assert_eq!(out_b[0].payload, b"out done");
+        assert!(
+            matches!(out_b.as_slice(), [KcpEvent::Message { connection, payload, .. }] if *connection == conn_b && payload == b"out done")
+        );
 
         assert_eq!(kcp.buffered(conn_b, Direction::Incoming), 0);
         assert_eq!(kcp.buffered(conn_b, Direction::Outgoing), 0);
@@ -779,6 +860,7 @@ mod tests {
         kcp.receive(&testutil::push(conn_a, 0, 0, b"out0"), Direction::Outgoing);
         kcp.receive(&testutil::push(conn_a, 2, 0, b"out2"), Direction::Outgoing);
         kcp.receive(&testutil::ack(conn_a, 2, 3), Direction::Incoming);
+        kcp.drain(Instant::now() + REORDER_WINDOW);
         assert_eq!(kcp.recovered_gaps(conn_a, Direction::Outgoing), 1);
         assert_eq!(kcp.recovered_gaps(conn_a, Direction::Incoming), 0);
         assert_eq!(kcp.recovered_gaps(conn_b, Direction::Incoming), 0);
@@ -787,6 +869,7 @@ mod tests {
         kcp.receive(&testutil::push(conn_b, 0, 0, b"in0"), Direction::Incoming);
         kcp.receive(&testutil::push(conn_b, 2, 0, b"in2"), Direction::Incoming);
         kcp.receive(&testutil::ack(conn_b, 2, 3), Direction::Outgoing);
+        kcp.drain(Instant::now() + REORDER_WINDOW);
         assert_eq!(kcp.recovered_gaps(conn_b, Direction::Incoming), 1);
         assert_eq!(kcp.recovered_gaps(conn_a, Direction::Incoming), 0);
 

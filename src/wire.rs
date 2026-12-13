@@ -3,7 +3,7 @@
 //! Header layout (verified against AleXu224/zzz_packet_capture):
 //! ```text
 //! offset size field
-//!      0   u32  magic bytes (raw, unused)
+//!      0   u32  magic bytes (checked when identifying incomplete frames)
 //!      4   u16  commandId    (big-endian on the wire)
 //!      6   u16  headLength   (big-endian; extra header bytes after the fixed 12)
 //!      8   u32  bodyLength   (big-endian)
@@ -18,6 +18,19 @@ use protocol_pair::ProtocolPair;
 use thiserror::Error;
 
 pub const HEADER_SIZE: usize = 12;
+
+/// Identify a damaged multi-fragment frame only when its magic and declared
+/// length (including the four-byte trailer) agree with the KCP countdown.
+pub fn fragmented_command(first: &[u8], remaining: u8) -> Option<u16> {
+    if first.len() < HEADER_SIZE || !first.starts_with(&0x01234567u32.to_be_bytes()) {
+        return None;
+    }
+    let head = u16::from_be_bytes([first[6], first[7]]);
+    let body = u32::from_be_bytes(first[8..12].try_into().unwrap());
+    let length = (HEADER_SIZE + 4 + usize::from(head)).checked_add(body as usize)?;
+    (remaining > 0 && length.div_ceil(first.len()) == usize::from(remaining) + 1)
+        .then(|| u16::from_be_bytes([first[4], first[5]]))
+}
 
 #[derive(Debug, Error)]
 pub enum MessageError {
@@ -111,6 +124,19 @@ mod tests {
         mt64::xor_with_pad(&mut xored, pad);
         p.extend_from_slice(&xored);
         p
+    }
+
+    #[test]
+    fn fragmented_command_requires_a_matching_header_and_fragment_count() {
+        let mut first = [0; 32];
+        first[..4].copy_from_slice(&0x01234567u32.to_be_bytes());
+        first[4..6].copy_from_slice(&1234u16.to_be_bytes());
+        first[8..12].copy_from_slice(&60u32.to_be_bytes());
+        assert_eq!(fragmented_command(&first, 2), Some(1234));
+        assert_eq!(fragmented_command(&first, 1), None);
+        assert_eq!(fragmented_command(&first[..11], 2), None);
+        first[0] = 0xff;
+        assert_eq!(fragmented_command(&first, 2), None);
     }
 
     #[test]
