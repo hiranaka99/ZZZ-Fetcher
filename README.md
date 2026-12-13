@@ -44,21 +44,28 @@ launches), or pass `--allow-origin https://optimizer.example` for one launch:
 2. **Open Zenless Optimizer** (local, or a site you allowed)
    and enable Live Import (you can connect before or after logging into the game).
 3. **Log in to the game.** Drive Discs, Agents, and W-Engines arrive automatically
-   without opening inventory screens. After the initial snapshot validates, updates
-   stream as you upgrade gear, equip/unequip items, or dismantle.
-4. **Single-tab coordination.** Only one browser tab across all allowed sites
+   without opening inventory screens.
+4. **Link your database on the first import.** In Zenless Optimizer, open
+   **Settings → Live Import**. If you see **Review required**, check the account
+   and database slot. Choose **Back up, link and mirror** when available to
+   match gear automatically and remove website-only gear after a local backup.
+   The optimizer remembers the link for future logins. On older versions,
+   use **Review inventory** for manual matching.
+   Check that the status says **Live**. Fetcher can tell
+   when a browser connects, but only the optimizer can confirm the database link.
+5. **Single-tab coordination.** Only one browser tab across all allowed sites
    holds the active lease at a time; extra tabs wait on standby
    and take over if the active tab disconnects or releases its lease.
-5. **Browser disconnects vs. capture gaps.** Closing or refreshing the browser
+6. **Browser disconnects vs. capture gaps.** Closing or refreshing the browser
    leaves capture running so a returning tab resyncs from the latest validated
    snapshot. If game packet loss or a validation error marks Live Import **Out of date**,
    log in to the game again so a new capture session collects a fresh snapshot.
-6. **Stopping safely saves one backup.** Live Import ignores auto-stop and runs
+7. **Stopping safely saves one backup.** Live Import ignores auto-stop and runs
    until you click **Stop capture**, close the window, or press Ctrl+C. On Stop,
    ZZZ-Fetcher closes the WebSocket listener cleanly and saves **one** ZOD JSON
    backup from the current capture session's last complete, validated snapshot; if no
    valid snapshot arrived in that capture session, any existing export file is left untouched.
-7. **Manual JSON fallback.** If an account identity cannot be verified
+8. **Manual JSON fallback.** If an account identity cannot be verified
    (**Unverifiable account**), turn off **Live Import**, run a standard file
    export, and upload the JSON via **Settings → Upload**.
 
@@ -79,6 +86,7 @@ launches), or pass `--allow-origin https://optimizer.example` for one launch:
 | A section says **Not received** | Return to the login screen, start a new capture, then log in again. Stopping early can save a partial export. |
 | The app can’t save a file | Choose an existing writable folder with **Browse…**. Check the log destination under **More settings… → Log and export details** too. |
 | Live Import says **Out of date** | Return to the login screen and log in again so a new capture session collects a fresh snapshot. |
+| Fetcher is connected but gear hasn't updated | Check **Settings → Live Import** in the optimizer. Complete any pending review and select the linked database. Adding a separate copy leaves the old item in place. |
 | Live Import says **Unverifiable account** | Turn off **Live Import**, run a standard file export, and upload the JSON via **Settings → Upload**. |
 
 If no inventory arrives, the app leaves any previous export untouched. Use
@@ -91,6 +99,8 @@ bundled data and doesn’t identify your installed game version.
 ## Privacy and account risk
 
 ZZZ-Fetcher needs administrator access to use Windows Packet Monitor (PktMon).
+If Npcap is already installed, Fetcher also uses it to catch incoming game
+packets that PktMon can miss. No extra installation is required.
 It reads a copy of live game traffic locally. It sends no packets to the game
 server, doesn’t read game memory, and doesn’t modify the game client.
 

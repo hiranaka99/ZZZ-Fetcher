@@ -127,11 +127,12 @@ pub(super) fn capture(
                 }
             }
             Ok(Poll::Idle) => {
+                pipeline.poll_pending(Instant::now());
                 if let Some(loss) = source.take_capture_loss() {
                     pipeline.note_capture_loss(loss);
-                    if forward_live_events(pipeline, live_server) && live_server.is_some() {
-                        progress(snapshot(pipeline, live_server));
-                    }
+                }
+                if forward_live_events(pipeline, live_server) && live_server.is_some() {
+                    progress(snapshot(pipeline, live_server));
                 }
             }
             Ok(Poll::Ended) => {

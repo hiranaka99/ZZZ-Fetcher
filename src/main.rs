@@ -182,7 +182,7 @@ impl ConsoleLiveReporter {
                     live.capture_session
                 ))),
                 LiveHealth::Live => notes.push(ConsoleNote::Info(format!(
-                    "Live Import is live (capture session {}, seq {}) — updates stream until Ctrl+C to save a ZOD backup",
+                    "Inventory ready (capture session {}, seq {}). Check Settings → Live Import in Zenless Optimizer. Link your database once for automatic updates. Ctrl+C saves a ZOD backup.",
                     live.capture_session, live.published_seq
                 ))),
                 LiveHealth::OutOfDate { reason, detail, .. } => notes.push(ConsoleNote::Warn(
@@ -380,6 +380,11 @@ mod tests {
         );
         assert!(connected.iter().any(|n| n.text().contains("standby")));
         assert!(connected.iter().any(|n| n.text().contains("Ctrl+C")));
+        assert!(
+            connected
+                .iter()
+                .any(|n| n.text().contains("Link your database"))
+        );
 
         // Browser disconnects; capture continues.
         let live = snap.live.as_mut().unwrap();

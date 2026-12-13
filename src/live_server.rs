@@ -2134,14 +2134,16 @@ mod tests {
         ));
 
         // Partial sections do not emit Ready prematurely.
+        let mut housekeeper = WeaponInfo {
+            id: 13106,
+            phase: 2,
+            ..test_wengine(55, 1, 0)
+        };
         tracker.on_inventory_event(
             InventoryEvent::Discs(vec![test_disc(100, 0), test_disc(101, 0)]),
             maps,
         );
-        tracker.on_inventory_event(
-            InventoryEvent::Wengines(vec![test_wengine(55, 60, 5)]),
-            maps,
-        );
+        tracker.on_inventory_event(InventoryEvent::Wengines(vec![housekeeper.clone()]), maps);
         drain_tracker(&mut tracker, &server);
         assert_eq!(
             server.status().state,
@@ -2173,6 +2175,8 @@ mod tests {
         assert_eq!(snap.discs[0].lock, None);
         assert_eq!(snap.discs[0].trash, None);
         assert_eq!(snap.wengines[0].lock, None);
+        assert_eq!(snap.wengines[0].key, "Housekeeper");
+        assert_eq!(snap.wengines[0].phase, 2);
         assert_eq!(snap.agents[0].potential, None);
 
         // Play update emits Delta(baseSeq: 1, seq: 2).
@@ -2196,10 +2200,28 @@ mod tests {
         assert_eq!(delta.discs.upsert[0].id, "disc:101");
         assert_eq!(delta.discs.upsert[0].level, 3);
 
+        // A phase upgrade changes neither the engine's level nor its identity.
+        housekeeper.phase = 5;
+        tracker.on_inventory_event(
+            InventoryEvent::Sync(SyncUpdate {
+                wengines: vec![housekeeper],
+                ..Default::default()
+            }),
+            maps,
+        );
+        drain_tracker(&mut tracker, &server);
+        let ServerMessage::Delta(upgrade) = recv_server_msg(&mut ws) else {
+            panic!("expected phase upgrade");
+        };
+        assert_eq!(upgrade.base_seq, delta.seq);
+        assert_eq!(upgrade.wengines.upsert.len(), 1);
+        assert_eq!(upgrade.wengines.upsert[0].id, snap.wengines[0].id);
+        assert_eq!(upgrade.wengines.upsert[0].phase, 5);
+
         let st = server.status();
         assert_eq!(st.state, SessionState::Ready);
         assert_eq!(st.capture_session, 1);
-        assert_eq!(st.published_seq, 2);
+        assert_eq!(st.published_seq, 3);
 
         drop(ws);
         server.shutdown();

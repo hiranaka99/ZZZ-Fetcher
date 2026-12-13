@@ -9,7 +9,7 @@ use crate::frame::Direction;
 use crate::inventory::{
     Inventory, InventoryEvent, LiveEvent, LiveHealth, LiveTracker, PerSection, Section,
 };
-use crate::kcp::{ConnectionId, KcpStreams};
+use crate::kcp::{ConnectionId, KcpEvent, KcpStreams};
 use crate::wire::{self, Message, RawFrame};
 use capture_session::{CaptureSession, FrameOutcome, Phase};
 pub use capture_session::{CaptureSessionConfig, DEFAULT_BRUTE_WINDOW};
@@ -69,7 +69,6 @@ pub struct Pipeline {
     pair: &'static ProtocolPair,
     inventory: Inventory,
     live_tracker: LiveTracker,
-    last_active_gaps: u64,
     pub stats: Stats,
 }
 
@@ -82,7 +81,6 @@ impl Pipeline {
             pair: embedded_pair(),
             inventory: Inventory::default(),
             live_tracker: LiveTracker::default(),
-            last_active_gaps: 0,
             stats: Stats::default(),
         }
     }
@@ -90,20 +88,52 @@ impl Pipeline {
     /// Feed one UDP datagram (raw bytes after the UDP header).
     pub fn feed_datagram(&mut self, direction: Direction, payload: &[u8], arrival_unix: i64) {
         self.stats.datagrams += 1;
-        for message in self.kcp.receive(payload, direction) {
-            self.stats.kcp_messages += 1;
-            match message.direction {
-                Direction::Incoming => self.stats.incoming_messages += 1,
-                Direction::Outgoing => self.stats.outgoing_messages += 1,
+        let events = self.kcp.receive(payload, direction);
+        self.process_events(events, arrival_unix);
+    }
+
+    pub fn poll_pending(&mut self, now: std::time::Instant) {
+        let events = self.kcp.drain(now);
+        self.process_events(events, chrono::Utc::now().timestamp());
+    }
+
+    fn process_events(&mut self, events: Vec<KcpEvent>, arrival_unix: i64) {
+        for event in events {
+            match event {
+                KcpEvent::Message {
+                    connection,
+                    direction,
+                    payload,
+                } => {
+                    self.stats.kcp_messages += 1;
+                    match direction {
+                        Direction::Incoming => self.stats.incoming_messages += 1,
+                        Direction::Outgoing => self.stats.outgoing_messages += 1,
+                    }
+                    self.process_message(connection, &payload, direction, arrival_unix);
+                }
+                KcpEvent::Gap {
+                    connection,
+                    direction: Direction::Incoming,
+                    interrupted,
+                } if self.capture_session.active_connection() == Some(connection) => {
+                    let cmd = interrupted
+                        .and_then(|(first, remaining)| wire::fragmented_command(&first, remaining));
+                    if let Some(cmd) = cmd
+                        && cmd != self.pair.login_command()
+                        && !self.is_live_inventory_command(cmd)
+                    {
+                        tracing::info!(
+                            "KCP gap confined to non-inventory command {cmd}; continuing Live Import"
+                        );
+                        continue;
+                    }
+                    self.live_tracker
+                        .note_capture_loss("incoming KCP capture gap on active connection");
+                }
+                KcpEvent::Gap { .. } => {}
             }
-            self.process_message(
-                message.connection,
-                &message.payload,
-                message.direction,
-                arrival_unix,
-            );
         }
-        self.check_active_kcp_gaps();
     }
 
     fn process_message(
@@ -131,8 +161,6 @@ impl Pipeline {
                         self.kcp.forget(retired);
                     }
                     self.inventory = Inventory::default();
-                    self.last_active_gaps =
-                        self.kcp.recovered_gaps(connection, Direction::Incoming);
                     self.live_tracker
                         .on_login(started.number, started.account.clone());
                     tracing::info!(
@@ -143,7 +171,6 @@ impl Pipeline {
                 }
             }
             FrameOutcome::Frames(frames) => {
-                self.check_active_kcp_gaps();
                 if self.capture_session.session_pad().is_some() {
                     self.live_tracker.on_key_ready();
                 }
@@ -151,18 +178,6 @@ impl Pipeline {
                     self.decode(&raw);
                 }
             }
-        }
-    }
-
-    fn check_active_kcp_gaps(&mut self) {
-        let Some(connection) = self.capture_session.active_connection() else {
-            return;
-        };
-        let gaps = self.kcp.recovered_gaps(connection, Direction::Incoming);
-        if gaps > self.last_active_gaps {
-            self.last_active_gaps = gaps;
-            self.live_tracker
-                .note_capture_loss("incoming KCP capture gap on active connection");
         }
     }
 
@@ -386,6 +401,7 @@ mod tests {
         let connection = crate::kcp::testutil::connection_of(&datagrams[0].payload);
         let ack = crate::kcp::testutil::ack(connection, 0, 13);
         pipeline.feed_datagram(Direction::Outgoing, &ack, anchor);
+        pipeline.poll_pending(std::time::Instant::now() + std::time::Duration::from_secs(1));
         assert_eq!(pipeline.snapshot().stage, CaptureStage::Complete);
         assert!(pipeline.complete());
         assert_eq!(counts(&pipeline), (1, 1, 1));
@@ -622,31 +638,114 @@ mod tests {
         assert!(pipeline.drain_live_events().is_empty());
     }
 
+    fn live_pipeline() -> (Pipeline, LiveSessionBuilder) {
+        let anchor = 1_750_000_000;
+        let conn = ConnectionId {
+            conversation: 10,
+            token: 1,
+        };
+        let mut builder = LiveSessionBuilder::new(conn, "Europe", 0x1111_2222_3333_4444, anchor);
+        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
+        for pkt in [
+            builder.login(Some(777), Some(0)),
+            builder.dummy_probe(),
+            builder.wengines_rsp(&[(55, 12001, 50)]),
+            builder.discs_rsp(&[(100, 31041, 0)]),
+            builder.agents_rsp(&[(1021, 50, 55, &[100])]),
+        ] {
+            pipeline.feed_datagram(Direction::Incoming, &pkt, anchor);
+        }
+        assert_eq!(pipeline.live_health(), &LiveHealth::Live);
+        pipeline.drain_live_events();
+        (pipeline, builder)
+    }
+
+    #[test]
+    fn late_capture_after_peer_ack_keeps_live_import_current() {
+        let (mut pipeline, mut builder) = live_pipeline();
+        let (conn, anchor) = (builder.conn, builder.anchor);
+        let late = builder.player_sync(&[(101, 31042, 0)], &[], &[]);
+        let next = builder.player_sync(&[(102, 31043, 0)], &[], &[]);
+        pipeline.feed_datagram(Direction::Incoming, &next, anchor);
+        let ack = crate::kcp::testutil::ack(conn, 0, builder.next_sn);
+        pipeline.feed_datagram(Direction::Outgoing, &ack, anchor);
+        assert!(pipeline.drain_live_events().is_empty());
+        pipeline.feed_datagram(Direction::Incoming, &late, anchor);
+        pipeline.feed_datagram(Direction::Incoming, &next, anchor);
+        pipeline.feed_datagram(Direction::Incoming, &late, anchor);
+        assert_eq!(pipeline.live_health(), &LiveHealth::Live);
+        assert_eq!(pipeline.last_good_inventory().unwrap().discs.len(), 3);
+        assert!(matches!(
+            pipeline.drain_live_events().as_slice(),
+            [LiveEvent::Delta { .. }, LiveEvent::Delta { .. }]
+        ));
+    }
+
+    fn feed_damaged_message(pipeline: &mut Pipeline, builder: &mut LiveSessionBuilder, cmd: u16) {
+        let (conn, anchor) = (builder.conn, builder.anchor);
+        // A three-fragment game frame with a missing middle fragment.
+        let sn = builder.next_sn;
+        let mut first = vec![0; 1172];
+        first[..4].copy_from_slice(&0x01234567u32.to_be_bytes());
+        first[4..6].copy_from_slice(&cmd.to_be_bytes());
+        first[8..12].copy_from_slice(&2400u32.to_be_bytes());
+        builder.next_sn += 3;
+        for pkt in [
+            crate::kcp::testutil::push(conn, sn, 2, &first),
+            crate::kcp::testutil::push(conn, sn + 2, 0, &[0; 72]),
+            builder.player_sync(&[(101, 31042, 0)], &[], &[]),
+        ] {
+            pipeline.feed_datagram(Direction::Incoming, &pkt, anchor);
+        }
+        let ack = crate::kcp::testutil::ack(conn, 0, builder.next_sn);
+        pipeline.feed_datagram(Direction::Outgoing, &ack, anchor);
+        pipeline.poll_pending(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn missing_middle_of_unrelated_message_does_not_interrupt_live_import() {
+        let (mut pipeline, mut builder) = live_pipeline();
+        feed_damaged_message(&mut pipeline, &mut builder, 9999);
+        assert_eq!(pipeline.live_health(), &LiveHealth::Live);
+        assert_eq!(pipeline.last_good_inventory().unwrap().discs.len(), 2);
+        assert!(matches!(
+            pipeline.drain_live_events().as_slice(),
+            [LiveEvent::Delta { .. }]
+        ));
+    }
+
+    #[test]
+    fn damaged_inventory_or_login_stops_publication_before_the_next_sync() {
+        let pair = embedded_pair();
+        for cmd in [
+            pair.inventory().wengines.cmd,
+            pair.inventory().discs.cmd,
+            pair.inventory().agents.cmd,
+            pair.player_sync().unwrap().cmd,
+            pair.login_command(),
+        ] {
+            let (mut pipeline, mut builder) = live_pipeline();
+            feed_damaged_message(&mut pipeline, &mut builder, cmd);
+            assert!(matches!(
+                pipeline.live_health(),
+                LiveHealth::OutOfDate { .. }
+            ));
+            assert_eq!(pipeline.last_good_inventory().unwrap().discs.len(), 1);
+            assert!(matches!(
+                pipeline.drain_live_events().as_slice(),
+                [LiveEvent::StatusChanged { .. }]
+            ));
+        }
+    }
+
     #[test]
     fn kcp_gap_and_validation_error_retain_last_good_mark_out_of_date_and_recover_on_full_sections()
     {
         use crate::inventory::{LiveEvent, LiveHealth, OutOfDateReason};
 
-        let anchor = 1_750_000_000;
-        let conn1 = ConnectionId {
-            conversation: 10,
-            token: 1,
-        };
-        let mut b1 = LiveSessionBuilder::new(conn1, "Europe", 0x1111_2222_3333_4444, anchor);
-        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
-
-        for pkt in [
-            b1.login(Some(777), Some(0)),
-            b1.dummy_probe(),
-            b1.wengines_rsp(&[(55, 12001, 50)]),
-            b1.discs_rsp(&[(100, 31041, 0)]),
-            b1.agents_rsp(&[(1021, 50, 55, &[100])]),
-        ] {
-            pipeline.feed_datagram(Direction::Incoming, &pkt, anchor);
-        }
-        assert_eq!(pipeline.live_health(), &LiveHealth::Live);
+        let (mut pipeline, mut b1) = live_pipeline();
+        let (conn1, anchor) = (b1.conn, b1.anchor);
         let saved_good = pipeline.last_good_inventory().unwrap().clone();
-        pipeline.drain_live_events();
 
         // Simulate an active-connection incoming KCP gap before a PlayerSyncScNotify.
         b1.next_sn += 1; // skip one sequence number
@@ -654,6 +753,7 @@ mod tests {
         pipeline.feed_datagram(Direction::Incoming, &post_gap_sync, anchor);
         let ack = crate::kcp::testutil::ack(conn1, 0, b1.next_sn);
         pipeline.feed_datagram(Direction::Outgoing, &ack, anchor);
+        pipeline.poll_pending(std::time::Instant::now() + std::time::Duration::from_secs(1));
 
         assert!(matches!(
             pipeline.live_health(),
