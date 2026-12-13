@@ -25,8 +25,6 @@ pub struct VerifiedAccount {
 }
 
 impl VerifiedAccount {
-    // Exposed for Live Import consumers (#36) and verified in unit tests.
-    #[allow(dead_code)]
     #[must_use]
     pub fn id(&self) -> String {
         format!("{}:{}", self.region, self.uid)

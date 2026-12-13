@@ -184,7 +184,8 @@ impl ConsoleLiveReporter {
                 ))),
                 LiveHealth::OutOfDate { reason, detail, .. } => notes.push(ConsoleNote::Warn(
                     format!(
-                        "Live Import out of date ({reason:?}: {detail}) — log into the game again to collect a fresh snapshot and restore live sync"
+                        "Live Import out of date ({}: {detail}) — log into the game again to collect a fresh snapshot and restore live sync",
+                        reason.label()
                     ),
                 )),
                 LiveHealth::UnverifiableAccount => notes.push(ConsoleNote::Warn(
@@ -355,11 +356,12 @@ mod tests {
             requires_new_login: true,
         };
         let out_of_date = reporter.observe(&snap);
-        assert!(
-            out_of_date
-                .iter()
-                .any(|n| n.is_warn() && n.text().contains("log into the game again"))
-        );
+        assert!(out_of_date.iter().any(|n| {
+            n.is_warn()
+                && n.text().contains("capture packet loss")
+                && !n.text().contains("CaptureLoss")
+                && n.text().contains("log into the game again")
+        }));
 
         // UnverifiableAccount warns user to fall back to standard JSON export.
         let live = snap.live.as_mut().unwrap();

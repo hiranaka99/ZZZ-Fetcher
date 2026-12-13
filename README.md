@@ -54,7 +54,7 @@ inventory directly to local Zenless Optimizer (`http://localhost:4200` or
    until you click **Stop capture**, close the window, or press Ctrl+C. On Stop,
    ZZZ-Fetcher closes the WebSocket listener cleanly and saves **one** ZOD JSON
    backup from the current capture session's last complete, validated snapshot; if no
-   valid snapshot arrived in that session, any existing export file is left untouched.
+   valid snapshot arrived in that capture session, any existing export file is left untouched.
 7. **Manual JSON fallback.** If an account identity cannot be verified
    (**Unverifiable account**), turn off **Live Import**, run a standard file
    export, and upload the JSON via **Settings → Upload**.

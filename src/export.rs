@@ -182,8 +182,6 @@ pub struct ValidatedDisc {
 }
 
 impl ValidatedDisc {
-    // Exposed for Live Import consumers (#36) and verified in unit tests.
-    #[allow(dead_code)]
     #[must_use]
     pub fn live_id(&self) -> String {
         format!("disc:{}", self.uid)
@@ -218,8 +216,6 @@ pub struct ValidatedWengine {
 }
 
 impl ValidatedWengine {
-    // Exposed for Live Import consumers (#36) and verified in unit tests.
-    #[allow(dead_code)]
     #[must_use]
     pub fn live_id(&self) -> String {
         format!("wengine:{}", self.uid)
@@ -314,8 +310,6 @@ impl InventoryDelta {
 impl ValidatedInventory {
     /// Convert this validated snapshot into a ZOD export (`lock`/`trash`/`potential`
     /// fall back to ZOD's required scalar defaults only at serialization time).
-    // Exposed for Live Import backup export (#36) and verified in unit tests.
-    #[allow(dead_code)]
     #[must_use]
     pub fn to_zood(&self, source: &str) -> Zood {
         Zood {

@@ -40,15 +40,17 @@ const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 const CLIENT_STALL_TIMEOUT: Duration = Duration::from_millis(500);
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(250);
 
-#[allow(dead_code)] // Consumed by run/gui integration in #37 and verified in tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveConnectionStatus {
     pub endpoint: String,
     pub active_origin: Option<String>,
+    #[cfg(test)]
     pub active_client_id: Option<String>,
     pub standby_clients: usize,
     pub published_seq: u64,
+    #[cfg(test)]
     pub capture_session: u64,
+    #[cfg(test)]
     pub state: SessionState,
 }
 
@@ -122,9 +124,9 @@ struct ServerRuntime {
     registry: Arc<Mutex<StreamRegistry>>,
 }
 
-#[allow(dead_code)] // Consumed by run/gui integration in #37 and verified in tests.
 pub struct LiveServer {
     local_addr: SocketAddr,
+    #[cfg(test)]
     endpoint: String,
     cmd_tx: mpsc::Sender<CoordinatorCmd>,
     cached_status: Arc<Mutex<LiveConnectionStatus>>,
@@ -132,7 +134,6 @@ pub struct LiveServer {
     runtime: Option<ServerRuntime>,
 }
 
-#[allow(dead_code)]
 impl LiveServer {
     pub fn bind(port: u16, run_id: String) -> io::Result<Self> {
         if run_id.trim().is_empty() {
@@ -155,10 +156,13 @@ impl LiveServer {
         let initial_status = LiveConnectionStatus {
             endpoint: endpoint.clone(),
             active_origin: None,
+            #[cfg(test)]
             active_client_id: None,
             standby_clients: 0,
             published_seq: 0,
+            #[cfg(test)]
             capture_session: 0,
+            #[cfg(test)]
             state: SessionState::WaitingForLogin,
         };
         let cached_status = Arc::new(Mutex::new(initial_status));
@@ -198,6 +202,7 @@ impl LiveServer {
 
         Ok(Self {
             local_addr,
+            #[cfg(test)]
             endpoint,
             cmd_tx,
             cached_status,
@@ -210,11 +215,13 @@ impl LiveServer {
         })
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn endpoint(&self) -> String {
         self.endpoint.clone()
@@ -532,11 +539,7 @@ fn run_client_session(
                 break;
             }
             Ok(Message::Frame(_)) => {}
-            Err(tungstenite::Error::Io(err))
-                if matches!(
-                    err.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                ) => {}
+            Err(tungstenite::Error::Io(err)) if is_retryable_io(&err) => {}
             Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
                 break;
             }
@@ -575,6 +578,13 @@ enum DrainOutcome {
     IoError,
 }
 
+fn is_retryable_io(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+    )
+}
+
 fn write_with_abort(
     ws: &mut WebSocket<TcpStream>,
     payload: String,
@@ -582,18 +592,24 @@ fn write_with_abort(
     evicted: &AtomicBool,
 ) -> bool {
     // Allow write() to return Err(WriteBufferFull) or retry flush briefly if socket is temporarily full.
-    match ws.write(Message::text(payload)) {
-        Ok(()) => true,
-        Err(tungstenite::Error::Io(err))
-            if matches!(
-                err.kind(),
-                ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-            ) =>
-        {
-            flush_with_abort(ws, stop, evicted)
+    const MAX_WRITE_ATTEMPTS: usize = 4;
+    let mut message = Message::text(payload);
+    for _ in 0..MAX_WRITE_ATTEMPTS {
+        match ws.write(message) {
+            Ok(()) => return true,
+            Err(tungstenite::Error::WriteBufferFull(unsent)) => {
+                if !flush_with_abort(ws, stop, evicted) {
+                    return false;
+                }
+                message = *unsent;
+            }
+            Err(tungstenite::Error::Io(ref err)) if is_retryable_io(err) => {
+                return flush_with_abort(ws, stop, evicted);
+            }
+            Err(_) => return false,
         }
-        Err(_) => false,
     }
+    false
 }
 
 fn flush_with_abort(
@@ -605,12 +621,7 @@ fn flush_with_abort(
     loop {
         match ws.flush() {
             Ok(()) => return true,
-            Err(tungstenite::Error::Io(err))
-                if matches!(
-                    err.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                ) =>
-            {
+            Err(tungstenite::Error::Io(ref err)) if is_retryable_io(err) => {
                 if stop.load(Ordering::Acquire)
                     || evicted.load(Ordering::Acquire)
                     || Instant::now() >= deadline
@@ -631,12 +642,8 @@ fn drain_outbound(
 ) -> DrainOutcome {
     let mut wrote_any = false;
     loop {
-        if stop.load(Ordering::Acquire) || evicted.load(Ordering::Acquire) {
-            return if stop.load(Ordering::Acquire) {
-                DrainOutcome::CloseGoingAway
-            } else {
-                DrainOutcome::Disconnected
-            };
+        if evicted.load(Ordering::Acquire) {
+            return DrainOutcome::Disconnected;
         }
         match out_rx.try_recv() {
             Ok(ClientOutbound::Text(payload)) => {
@@ -675,11 +682,7 @@ fn send_close_frame(ws: &mut WebSocket<TcpStream>, code: u16, reason: &'static s
         let deadline = Instant::now() + Duration::from_millis(50);
         while Instant::now() < deadline {
             match ws.read() {
-                Err(tungstenite::Error::Io(err))
-                    if matches!(
-                        err.kind(),
-                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                    ) => {}
+                Err(tungstenite::Error::Io(ref err)) if is_retryable_io(err) => {}
                 _ => break,
             }
         }
@@ -750,10 +753,13 @@ impl CoordinatorState {
         let next = LiveConnectionStatus {
             endpoint: self.endpoint.clone(),
             active_origin: active.map(|c| c.origin.clone()),
+            #[cfg(test)]
             active_client_id: active.map(|c| c.id.clone()),
             standby_clients: self.standby_queue.len(),
             published_seq: self.seq,
+            #[cfg(test)]
             capture_session: self.capture_session,
+            #[cfg(test)]
             state: self.current_status.state,
         };
         *self
@@ -895,11 +901,27 @@ impl CoordinatorState {
             .flatten();
 
         let _ = reply.send(client_id.clone());
-        let ok = self.send_to_client(&client_id, &hello)
-            && self.send_to_client(&client_id, &lease)
-            && self.send_to_client(&client_id, &status);
-        if ok && let Some(snapshot) = snapshot {
-            let _ = self.send_to_client(&client_id, &snapshot);
+        let encoded = [Some(&hello), Some(&lease), Some(&status), snapshot.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(encode_server_message)
+            .collect::<Result<Vec<_>, _>>();
+        let ok = match encoded {
+            Ok(payloads) => payloads
+                .into_iter()
+                .all(|payload| self.send_encoded_only(&client_id, payload)),
+            Err(_) => {
+                tracing::error!("refusing to send non-conformant Live Import message");
+                self.remove_client_raw(&client_id);
+                false
+            }
+        };
+        if role == LeaseRole::Active {
+            if ok {
+                self.broadcast_standby_leases();
+            } else {
+                self.promote_next_after_loss();
+            }
         }
         self.sync_cached_status();
     }
@@ -966,6 +988,9 @@ impl CoordinatorState {
     }
 
     fn broadcast_standby_leases(&mut self) {
+        if self.standby_queue.is_empty() {
+            return;
+        }
         let (active_origin, active_client_id) = self.active_lease_tuple();
         let lease = ServerMessage::Lease(LeaseMessage {
             protocol_version: PROTOCOL_VERSION,
@@ -983,6 +1008,22 @@ impl CoordinatorState {
         }
     }
 
+    fn send_non_fatal_error(
+        &mut self,
+        client_id: &str,
+        code: ErrorCode,
+        message: impl Into<String>,
+    ) {
+        let err = ServerMessage::Error(ErrorMessage {
+            protocol_version: PROTOCOL_VERSION,
+            code,
+            message: message.into(),
+            fatal: false,
+            close_code: None,
+        });
+        let _ = self.send_to_client(client_id, &err);
+    }
+
     fn on_client_message(&mut self, client_id: &str, message: ClientMessage) {
         match message {
             ClientMessage::Ping(ping) => {
@@ -994,28 +1035,21 @@ impl CoordinatorState {
             }
             ClientMessage::ResyncRequest(req) => {
                 if self.active_client_id.as_deref() != Some(client_id) {
-                    let err = ServerMessage::Error(ErrorMessage {
-                        protocol_version: PROTOCOL_VERSION,
-                        code: ErrorCode::NotActiveTab,
-                        message: "Only the active tab may request a snapshot resync.".to_owned(),
-                        fatal: false,
-                        close_code: None,
-                    });
-                    let _ = self.send_to_client(client_id, &err);
+                    self.send_non_fatal_error(
+                        client_id,
+                        ErrorCode::NotActiveTab,
+                        "Only the active tab may request a snapshot resync.",
+                    );
                     return;
                 }
                 if let Some(req_run_id) = req.run_id.as_deref()
                     && req_run_id != self.run_id
                 {
-                    let err = ServerMessage::Error(ErrorMessage {
-                        protocol_version: PROTOCOL_VERSION,
-                        code: ErrorCode::ResyncUnavailable,
-                        message: "Requested runId does not match active Live Import run."
-                            .to_owned(),
-                        fatal: false,
-                        close_code: None,
-                    });
-                    let _ = self.send_to_client(client_id, &err);
+                    self.send_non_fatal_error(
+                        client_id,
+                        ErrorCode::ResyncUnavailable,
+                        "Requested runId does not match active Live Import run.",
+                    );
                     return;
                 }
                 if self.current_status.state == SessionState::Ready
@@ -1040,26 +1074,16 @@ impl CoordinatorState {
                         }
                         SessionState::Ready => "Validated snapshot is not available.".to_owned(),
                     };
-                    let err = ServerMessage::Error(ErrorMessage {
-                        protocol_version: PROTOCOL_VERSION,
-                        code: ErrorCode::ResyncUnavailable,
-                        message,
-                        fatal: false,
-                        close_code: None,
-                    });
-                    let _ = self.send_to_client(client_id, &err);
+                    self.send_non_fatal_error(client_id, ErrorCode::ResyncUnavailable, message);
                 }
             }
             ClientMessage::ReleaseLease(_) => {
                 if self.active_client_id.as_deref() != Some(client_id) {
-                    let err = ServerMessage::Error(ErrorMessage {
-                        protocol_version: PROTOCOL_VERSION,
-                        code: ErrorCode::NotActiveTab,
-                        message: "Only the active tab may release the lease.".to_owned(),
-                        fatal: false,
-                        close_code: None,
-                    });
-                    let _ = self.send_to_client(client_id, &err);
+                    self.send_non_fatal_error(
+                        client_id,
+                        ErrorCode::NotActiveTab,
+                        "Only the active tab may release the lease.",
+                    );
                     return;
                 }
                 self.active_client_id = None;
@@ -2773,6 +2797,167 @@ mod tests {
 
         close_cleanly(tab1);
         server.shutdown();
+    }
+
+    #[test]
+    fn released_solo_tab_receives_standby_lease_update_when_new_tab_connects() {
+        let server = LiveServer::bind(0, "run-release-reconnect".into()).unwrap();
+        let addr = server.local_addr();
+
+        // Client A connects -> Active.
+        let mut client_a = connect_client(addr, "/ws", Some("http://localhost:4200")).unwrap();
+        assert!(matches!(
+            recv_server_msg(&mut client_a),
+            ServerMessage::Hello(_)
+        ));
+        assert!(matches!(
+            recv_server_msg(&mut client_a),
+            ServerMessage::Lease(ref l) if l.role == LeaseRole::Active
+        ));
+        assert!(matches!(
+            recv_server_msg(&mut client_a),
+            ServerMessage::Status(_)
+        ));
+
+        // Client A sends release_lease -> Standby with active_origin: None, active_client_id: None.
+        send_json(
+            &mut client_a,
+            json!({ "protocolVersion": 1, "type": "release_lease" }),
+        );
+        let ServerMessage::Lease(released) = recv_server_msg(&mut client_a) else {
+            panic!("expected standby lease after release_lease");
+        };
+        assert_eq!(released.role, LeaseRole::Standby);
+        assert_eq!(released.active_origin, None);
+        assert_eq!(released.active_client_id, None);
+
+        // Client B connects -> Active; Client A receives standby lease identifying Client B.
+        let mut client_b = connect_client(addr, "/ws", Some("http://localhost:4300")).unwrap();
+        let ServerMessage::Hello(hello_b) = recv_server_msg(&mut client_b) else {
+            panic!("expected hello on client B");
+        };
+        let ServerMessage::Lease(lease_b) = recv_server_msg(&mut client_b) else {
+            panic!("expected active lease on client B");
+        };
+        assert_eq!(lease_b.role, LeaseRole::Active);
+        assert_eq!(
+            lease_b.active_origin.as_deref(),
+            Some("http://localhost:4300")
+        );
+        assert_eq!(
+            lease_b.active_client_id.as_deref(),
+            Some(hello_b.client_id.as_str())
+        );
+        assert!(matches!(
+            recv_server_msg(&mut client_b),
+            ServerMessage::Status(_)
+        ));
+
+        let ServerMessage::Lease(updated_a) = recv_server_msg(&mut client_a) else {
+            panic!("expected standby lease update on client A when client B connects");
+        };
+        assert_eq!(updated_a.role, LeaseRole::Standby);
+        assert_eq!(
+            updated_a.active_origin.as_deref(),
+            Some("http://localhost:4300")
+        );
+        assert_eq!(
+            updated_a.active_client_id.as_deref(),
+            Some(hello_b.client_id.as_str())
+        );
+
+        let status = server.status();
+        assert_eq!(
+            status.active_origin.as_deref(),
+            Some("http://localhost:4300")
+        );
+        assert_eq!(
+            status.active_client_id.as_deref(),
+            Some(hello_b.client_id.as_str())
+        );
+        assert_eq!(status.standby_clients, 1);
+
+        close_cleanly(client_a);
+        close_cleanly(client_b);
+        server.shutdown();
+    }
+
+    fn connected_ws_pair(
+        server_config: Option<tungstenite::protocol::WebSocketConfig>,
+    ) -> (WebSocket<TcpStream>, WebSocket<TcpStream>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_stream = TcpStream::connect(addr).unwrap();
+        let (server_stream, _) = listener.accept().unwrap();
+        client_stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        server_stream
+            .set_read_timeout(Some(CLIENT_READ_POLL))
+            .unwrap();
+        server_stream
+            .set_write_timeout(Some(CLIENT_WRITE_TIMEOUT))
+            .unwrap();
+        let server_ws = WebSocket::from_raw_socket(
+            server_stream,
+            tungstenite::protocol::Role::Server,
+            server_config,
+        );
+        let client_ws =
+            WebSocket::from_raw_socket(client_stream, tungstenite::protocol::Role::Client, None);
+        (server_ws, client_ws)
+    }
+
+    #[test]
+    fn write_with_abort_flushes_and_retries_on_write_buffer_full() {
+        let cfg = tungstenite::protocol::WebSocketConfig::default()
+            .write_buffer_size(64)
+            .max_write_buffer_size(100);
+        let (mut server_ws, mut client_ws) = connected_ws_pair(Some(cfg));
+        let stop = AtomicBool::new(false);
+        let evicted = AtomicBool::new(false);
+
+        let first = "a".repeat(60);
+        let second = "b".repeat(60);
+        // First write fits under write_buffer_size(64) and remains buffered; second hits WriteBufferFull.
+        server_ws.write(Message::text(first.clone())).unwrap();
+        assert!(write_with_abort(
+            &mut server_ws,
+            second.clone(),
+            &stop,
+            &evicted
+        ));
+        assert!(flush_with_abort(&mut server_ws, &stop, &evicted));
+
+        assert_eq!(client_ws.read().unwrap(), Message::text(first));
+        assert_eq!(client_ws.read().unwrap(), Message::text(second));
+    }
+
+    #[test]
+    fn drain_outbound_flushes_queued_text_before_close_going_away_during_shutdown() {
+        let (mut server_ws, mut client_ws) = connected_ws_pair(None);
+        let stop = AtomicBool::new(true);
+        let evicted = AtomicBool::new(false);
+        let (tx, rx) = mpsc::sync_channel(8);
+
+        tx.send(ClientOutbound::Text("{\"queued\":1}".to_owned()))
+            .unwrap();
+        tx.send(ClientOutbound::CloseGoingAway).unwrap();
+
+        assert!(matches!(
+            drain_outbound(&mut server_ws, &stop, &evicted, &rx),
+            DrainOutcome::CloseGoingAway
+        ));
+        send_close_frame(&mut server_ws, CLOSE_GOING_AWAY, "Live Import stopped");
+
+        assert_eq!(
+            client_ws.read().unwrap(),
+            Message::text("{\"queued\":1}".to_owned())
+        );
+        let Message::Close(Some(close)) = client_ws.read().unwrap() else {
+            panic!("expected close frame after queued text");
+        };
+        assert_eq!(u16::from(close.code), CLOSE_GOING_AWAY);
     }
 
     #[test]

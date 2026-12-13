@@ -4,7 +4,6 @@
 mod capture_session;
 
 use crate::assets::{IdMaps, embedded_pair};
-use crate::crypto::session::AccountIdentity;
 use crate::export::ValidatedInventory;
 use crate::frame::Direction;
 use crate::inventory::{
@@ -207,28 +206,23 @@ impl Pipeline {
         self.capture_session.region()
     }
 
-    // Exposed for Live Import consumers (#36) and verified in unit tests.
-    #[allow(dead_code)]
-    pub fn account(&self) -> Option<&AccountIdentity> {
+    #[cfg(test)]
+    pub fn account(&self) -> Option<&crate::crypto::session::AccountIdentity> {
         self.capture_session.account()
     }
 
-    #[allow(dead_code)]
     pub fn live_health(&self) -> &LiveHealth {
         self.live_tracker.health()
     }
 
-    #[allow(dead_code)]
     pub fn last_good_inventory(&self) -> Option<&ValidatedInventory> {
         self.live_tracker.last_good()
     }
 
-    #[allow(dead_code)]
     pub fn drain_live_events(&mut self) -> Vec<LiveEvent> {
         self.live_tracker.drain_events()
     }
 
-    #[allow(dead_code)]
     pub fn note_capture_loss(&mut self, detail: impl Into<String>) {
         self.live_tracker.note_capture_loss(detail);
     }

@@ -36,7 +36,7 @@ Only one optimizer tab may apply Live Import updates at a time across both suppo
 
 Fetcher keeps capturing if the browser closes. A late or reconnecting browser receives the current validated inventory snapshot. If Fetcher loses game data and cannot verify the current state, it keeps the last good inventory visible, marks it out of date and explains how to recover. Streaming resumes only after a complete, validated snapshot, which may require logging in again.
 
-Stop, closing the Fetcher window and Ctrl+C each shut down PktMon and the WebSocket listener cleanly and save one ZOD JSON backup from the current capture session's last complete, validated inventory snapshot. A new login clears the previous session's backup candidate. If the current login never supplied a valid complete inventory or account verification failed, any existing file is left untouched.
+Stop, closing the Fetcher window and Ctrl+C each shut down PktMon and the WebSocket listener cleanly and save one ZOD JSON backup from the current capture session's last complete, validated inventory snapshot. A new login clears the previous capture session's backup candidate. If the current login never supplied a valid complete inventory or account verification failed, any existing file is left untouched.
 
 ### Release checks
 
