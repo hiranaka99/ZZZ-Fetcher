@@ -23,8 +23,10 @@ and save it in a folder you can write to. The app runs on its own without instal
 2. **Choose where to save.** Leave **Region** on **Auto-detect**. By default,
    the app saves `zzz_export.json` beside the executable. Use **Browse…** to change it.
 3. **Click Start capture.** Wait for **Ready for game login**, then log in to the game.
-4. **Open Drive Discs, Agents, and W-Engines** in the game. Once all three rows
-   show **Arrived**, the app stops automatically and saves your export.
+4. **Wait for the inventory to arrive.** The game sends your inventory during login.
+   You can leave the inventory screens closed even if a row says **Waiting for you**.
+   Once Drive Discs, Agents, and W-Engines all show **Arrived**, the app stops
+   automatically and saves your export.
 5. **Import the file.** When you see **Export saved**, click **Open export folder**.
    In [Zenless Optimizer](https://frzyc.github.io/zenless-optimizer/), go to
    **Settings → Upload** and select the JSON file.
@@ -43,7 +45,7 @@ and save it in a folder you can write to. The app runs on its own without instal
 | --- | --- |
 | **Login** stays pending | Return to the login screen. Start a new capture and wait for the app’s login prompt before entering the game. |
 | **Login** arrived but **Session key** is pending | Open **More settings… → Session key recovery**, widen the search window, and retry with a fresh login. |
-| A section says **Not received** | Start a new capture and open all three inventory screens after login. Stopping early can save a partial export. |
+| A section says **Not received** | Return to the login screen, start a new capture, then log in again. Stopping early can save a partial export. |
 | The app can’t save a file | Choose an existing writable folder with **Browse…**. Check the log destination under **More settings… → Log and export details** too. |
 
 If no inventory arrives, the app leaves any previous export untouched. Use
