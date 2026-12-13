@@ -31,10 +31,13 @@ and save it in a folder you can write to. The app runs on its own without instal
    In [Zenless Optimizer](https://frzyc.github.io/zenless-optimizer/), go to
    **Settings → Upload** and select the JSON file.
 
+To skip step 3 next time, tick **More settings → Start capture when the app
+opens** and open the app with the game at its login screen.
+
 ## Live Import (optional)
 
 Tick **Live Import** in the setup panel before starting a run to stream your
-inventory directly to Zenless Optimizer over `ws://127.0.0.1:23314/ws` without
+inventory (the app remembers the choice for future launches) directly to Zenless Optimizer over `ws://127.0.0.1:23314/ws` without
 uploading a file. Local Zenless Optimizer (`http://localhost:4200` or
 `http://localhost:4300`) can always connect. To use a hosted copy, add its address
 under **More settings → Extra Zenless Optimizer sites** (saved for future

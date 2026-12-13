@@ -499,6 +499,14 @@ impl Desktop {
 
     fn advanced_settings(&mut self, ui: &mut egui::Ui) {
         let settings = &mut self.settings;
+        ui.checkbox(
+            &mut settings.start_on_launch,
+            "Start capture when the app opens",
+        );
+        ui.label(helper_text(
+            "Open the app with the game at its login screen. Saved for future launches.",
+        ));
+        ui.add_space(12.0);
         let live_import = settings.options.live_import;
         if live_import {
             ui.label(helper_text(
@@ -1141,6 +1149,7 @@ fn seconds<Num: egui::emath::Numeric>(ui: &mut egui::Ui, label: &str, value: &mu
 mod tests {
     use super::*;
     use crate::inventory::PerSection;
+    use crate::preferences::Preferences;
 
     #[test]
     fn a_stage_is_reached_only_once_the_snapshot_says_so() {
@@ -1189,7 +1198,7 @@ mod tests {
             live_import: true,
             ..crate::run::Options::default()
         };
-        let mut desktop = Desktop::new(opts, cwd);
+        let mut desktop = Desktop::new(opts, cwd, Preferences::default());
         desktop.run_live_import = true;
         assert!(
             desktop
@@ -1336,7 +1345,7 @@ mod tests {
             live_import: true,
             ..crate::run::Options::default()
         };
-        let mut desktop = Desktop::new(opts, std::env::temp_dir());
+        let mut desktop = Desktop::new(opts, std::env::temp_dir(), Preferences::default());
         let worker = super::super::worker::Worker::spawn(&ctx, |job| {
             while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
