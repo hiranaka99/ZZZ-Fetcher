@@ -705,6 +705,61 @@ mod tests {
     }
 
     #[test]
+    fn refinement_updates_the_target_and_removes_only_the_consumed_wengine() {
+        use crate::proto::{FieldValue, UfsField};
+        let (mut pipeline, mut builder) = live_pipeline();
+        let add = builder.player_sync(
+            &[],
+            &[(301, 12001, 1), (302, 12001, 1), (303, 12001, 1)],
+            &[],
+        );
+        pipeline.feed_datagram(Direction::Incoming, &add, builder.anchor);
+        pipeline.drain_live_events();
+        let mut expected = pipeline.last_good_inventory().unwrap().clone();
+        assert_eq!(expected.wengines.len(), 4);
+        expected.wengines.get_mut(&301).unwrap().phase = 2;
+        expected.wengines.remove(&302);
+
+        // The 3.4 bag contains both the refined copy and the consumed UID.
+        let w = &builder.pair.inventory().wengines.layout;
+        let scalar = |number, value| UfsField {
+            number,
+            value: FieldValue::Varint(value),
+        };
+        let refinement = builder.encode_session_msg(
+            3283,
+            &[UfsField {
+                number: 2,
+                value: FieldValue::Message(vec![
+                    UfsField {
+                        number: 4,
+                        value: FieldValue::Message(vec![
+                            scalar(w.uid, 301),
+                            scalar(w.id, 12001),
+                            scalar(w.level, 1),
+                            scalar(w.phase, 2),
+                            scalar(w.modification, 0),
+                        ]),
+                    },
+                    scalar(13, 303),
+                    UfsField {
+                        number: 14,
+                        value: FieldValue::Bytes(vec![0xae, 0x02]),
+                    },
+                ]),
+            }],
+        );
+        pipeline.feed_datagram(Direction::Incoming, &refinement, builder.anchor);
+        let events = pipeline.drain_live_events();
+        let [LiveEvent::Delta { delta, .. }] = events.as_slice() else {
+            panic!("expected a single refinement delta");
+        };
+        assert_eq!(delta.removed_wengines, [302]);
+        assert_eq!(delta.upserted_wengines, [expected.wengines[&301].clone()]);
+        assert!(pipeline.last_good_inventory() == Some(&expected));
+    }
+
+    #[test]
     fn late_capture_after_peer_ack_keeps_live_import_current() {
         let (mut pipeline, mut builder) = live_pipeline();
         let (conn, anchor) = (builder.conn, builder.anchor);

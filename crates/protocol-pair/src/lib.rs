@@ -464,15 +464,21 @@ fn derive_login_layout(
     }
 }
 
-// A 3.4 dismantle notification contained the exact disc UID missing on the
-// next login. Other repeated uint32 lists have the same shape. Require the
-// verified schema so a protocol refresh cannot silently repurpose this field.
-fn verified_disc_removals(cmd: u16, bag_field: u32, bag: &MessageSchema) -> Option<u32> {
-    let field = bag.field(8)?;
+// On 3.4, dismantling a disc and refining a W-Engine each reported exactly the
+// UID missing at the next login. Other lists have the same wire type, so verify
+// each signature independently and disable unknown mappings on schema changes.
+fn verified_removal_field(
+    cmd: u16,
+    bag_field: u32,
+    bag: &MessageSchema,
+    number: u32,
+    name: &str,
+) -> Option<u32> {
+    let field = bag.field(number)?;
     (cmd == 3283
         && bag_field == 2
         && bag.name == "MCNHNCBOFMK"
-        && field.name == "NDNFNDCELJO"
+        && field.name == name
         && field.ty == "uint32"
         && field.repeated
         && field.is_native_type
@@ -504,7 +510,7 @@ fn derive_player_sync_layout(
         if schema.fields.iter().any(|f| f.ty == "int32" && !f.repeated) {
             return None;
         }
-        let bag = unique_one(
+        let (bag_field, discs_field, wengines_field, bag) = unique_one(
             schema
                 .fields
                 .iter()
@@ -526,12 +532,7 @@ fn derive_player_sync_layout(
                             .filter(|sf| sf.repeated && sf.ty == wengine_ty)
                             .map(|sf| sf.number),
                     )?;
-                    Some((
-                        f.number,
-                        discs_field,
-                        wengines_field,
-                        verified_disc_removals(cmd, f.number, sub),
-                    ))
+                    Some((f.number, discs_field, wengines_field, sub))
                 }),
         )?;
         let agents_container = unique_one(
@@ -559,11 +560,11 @@ fn derive_player_sync_layout(
         )?;
         Some(PlayerSyncLayout {
             cmd,
-            bag_field: bag.0,
-            discs_field: bag.1,
-            wengines_field: bag.2,
-            removed_discs_field: bag.3,
-            removed_wengines_field: None,
+            bag_field,
+            discs_field,
+            wengines_field,
+            removed_discs_field: verified_removal_field(cmd, bag_field, bag, 8, "NDNFNDCELJO"),
+            removed_wengines_field: verified_removal_field(cmd, bag_field, bag, 14, "AAJFGOLCHOD"),
             agents_container_field: agents_container.0,
             agents_field: agents_container.1,
         })
@@ -1021,6 +1022,7 @@ mod tests {
             "name": "BagSync",
             "fields": [
                 { "number": 8, "name": "unrelated_ids", "type": "uint32", "repeated": true, "is_native_type": true, "xor_value": 0 },
+                { "number": 14, "name": "other_ids", "type": "uint32", "repeated": true, "is_native_type": true, "xor_value": 0 },
                 { "number": 10, "name": "discs", "type": "Disc", "repeated": true, "is_native_type": false, "is_enum": false },
                 { "number": 4, "name": "wengines", "type": "Wengine", "repeated": true, "is_native_type": false, "is_enum": false },
                 { "number": 2, "name": "bag_map", "type": "map<uint32, UnknownEntry>", "repeated": false, "is_native_type": false, "is_enum": false }
@@ -1077,6 +1079,26 @@ mod tests {
     }
 
     #[test]
+    fn repurposed_wengine_removal_field_leaves_disc_removals_intact() {
+        let mut pair = ProtocolPair::parse(
+            include_bytes!("../../../assets/datamine.json"),
+            include_bytes!("../../../assets/nap.json"),
+        )
+        .unwrap();
+        let bag = pair.schemas.by_name["MCNHNCBOFMK"];
+        let field = pair.schemas.list[bag]
+            .fields
+            .iter_mut()
+            .find(|f| f.number == 14)
+            .unwrap();
+        field.name = "unrelated_ids".into();
+
+        let sync = derive_player_sync_layout(&pair.schemas, pair.inventory()).unwrap();
+        assert_eq!(sync.removed_wengines_field, None);
+        assert_eq!(sync.removed_discs_field, Some(8));
+    }
+
+    #[test]
     fn bundled_protocol_pair_resolves_login_and_player_sync() {
         let pair = ProtocolPair::parse(
             include_bytes!("../../../assets/datamine.json"),
@@ -1107,7 +1129,7 @@ mod tests {
                 discs_field: 10,
                 wengines_field: 4,
                 removed_discs_field: Some(8),
-                removed_wengines_field: None,
+                removed_wengines_field: Some(14),
                 agents_container_field: 10,
                 agents_field: 11,
             })
