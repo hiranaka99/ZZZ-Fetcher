@@ -4859,6 +4859,7 @@ dependencies = [
  "ctrlc",
  "eframe",
  "embed-resource",
+ "live-import-contract",
  "num-bigint",
  "pktmon",
  "protocol-pair",
@@ -4868,5 +4869,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "tungstenite",
  "windows-sys 0.101.0",
 ]

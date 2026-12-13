@@ -33,6 +33,7 @@ base64 = "0.23"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
+live-import-contract = { path = "crates/live-import-contract" }
 num-bigint = "0.5"
 pktmon = { version = "0.6.2", path = "vendor/pktmon" }
 protocol-pair = { path = "crates/protocol-pair" }
@@ -41,6 +42,7 @@ serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "accesskit", "clipboard"] }

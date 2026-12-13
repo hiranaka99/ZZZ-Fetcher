@@ -3,8 +3,8 @@ mod contract;
 use crate::assets::{IdMaps, Specialty};
 use crate::data::{AgentInfo, DiscInfo, WeaponInfo};
 use crate::inventory::{Inventory, PerSection, Section};
-pub use contract::MAX_LEVEL;
-use contract::{Rarity, Skill, Slot, Stat, bounded, disc_stats, level_and_promotion};
+pub use contract::{MAX_LEVEL, Rarity, Slot, Stat};
+use contract::{Skill, bounded, disc_stats, level_and_promotion};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
