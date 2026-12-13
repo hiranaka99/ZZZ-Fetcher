@@ -11,6 +11,16 @@ Modeled after [reliquary-archiver](https://github.com/IceDynamix/reliquary-archi
 
 See the [changelog](CHANGELOG.md) for release history.
 
+> [!NOTE]
+> ZZZ-Fetcher is an unofficial fan tool, not affiliated with or endorsed by
+> HoYoverse. It only reads a copy of the traffic between the game and its
+> server: it sends no packets and doesn't modify, inject into or read the
+> memory of the game client. Using it may still go against the game's terms of
+> service; use it at your own risk.
+
+Licensed under the [MIT License](LICENSE). Bundled third-party material is
+listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 ## how it works
 
 1. **Capture** — Live PktMon stream, filtered to
