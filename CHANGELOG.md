@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- New **More settings → Close ZZZ-Fetcher when the game closes** closes the app once
+  Zenless Zone Zero has run and exited, stopping and saving any capture first,
+  just like the close button. It is saved in
+  `%APPDATA%\ZZZ-Fetcher\settings.json`. With a script that opens the app when
+  the game starts (see `docs/reference.md`), the fetcher starts and closes
+  with the game.
+
 ## version 1.5.0
 
 - New opt-in **Live Import**: tick **Live Import** (or pass `--live-import`)

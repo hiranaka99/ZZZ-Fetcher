@@ -32,7 +32,10 @@ and save it in a folder you can write to. The app runs on its own without instal
    **Settings → Upload** and select the JSON file.
 
 To skip step 3 next time, tick **More settings → Start capture when the app
-opens** and open the app with the game at its login screen.
+opens** and open the app with the game at its login screen. Tick **Close
+ZZZ-Fetcher when the game closes** too and the app stops, saves and closes once you quit the
+game. To also open it automatically with the game, see
+[Start and close with the game](docs/reference.md#start-and-close-with-the-game).
 
 ## Live Import (optional)
 

@@ -3,12 +3,7 @@
 use std::path::PathBuf;
 
 fn marker() -> Option<PathBuf> {
-    let roaming = std::env::var_os("APPDATA").filter(|value| !value.is_empty())?;
-    Some(
-        PathBuf::from(roaming)
-            .join(crate::APP_NAME)
-            .join("walkthrough-read"),
-    )
+    Some(crate::preferences::app_data_folder()?.join("walkthrough-read"))
 }
 
 /// Whether the walkthrough was dismissed on an earlier launch.

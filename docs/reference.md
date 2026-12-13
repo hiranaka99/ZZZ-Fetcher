@@ -36,6 +36,36 @@ See the [quick start](../README.md#export-your-inventory) for desktop instructio
 -o out.json              # output file (default zzz_export.json)
 ```
 
+### Start and close with the game
+
+Tick **More settings → Close ZZZ-Fetcher when the game closes** and the window closes,
+through the same stop and save as the close button, once Zenless Zone Zero
+has run and exited. ZZZ-Fetcher can't start itself when the game starts, but a
+small script can. This one runs at Windows sign-in and opens the app each time
+`ZenlessZoneZero.exe` starts. With **Start capture when the app opens** also
+ticked, the capture is already waiting when the game reaches its login screen.
+
+```powershell
+# zzz-fetcher-with-game.ps1: adjust the path, then start it at sign-in, e.g.
+# from a shortcut in shell:startup to
+#   powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File <this script>
+$Fetcher = "C:\Tools\ZZZ-Fetcher\ZZZ-Fetcher.exe"
+$gameUp = $false
+while ($true) {
+    Start-Sleep -Seconds 2
+    $isUp = @(Get-Process -Name ZenlessZoneZero -ErrorAction SilentlyContinue).Count -gt 0
+    if ($isUp -and -not $gameUp -and
+        -not (Get-Process -Name ZZZ-Fetcher -ErrorAction SilentlyContinue)) {
+        Start-Process -FilePath $Fetcher
+    }
+    $gameUp = $isUp
+}
+```
+
+Windows asks for administrator approval each time the app opens, unless
+the script itself runs elevated (for example as a Task Scheduler task with
+**Run with highest privileges**).
+
 If the session pad is not derived within the brute-force window, inventory
 cannot be decoded — widen `--brute-window` or pin `--anchor` to roughly when
 you logged in. Live capture uses the timestamp of the observed login response.
