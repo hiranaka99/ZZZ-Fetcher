@@ -1,7 +1,26 @@
 # Changelog
 
-## Unreleased
+## version 1.5.0
 
+- New opt-in **Live Import**: tick **Live Import** (or pass `--live-import`)
+  and ZZZ-Fetcher keeps a connected Zenless Optimizer up to date over
+  `ws://127.0.0.1:23314/ws` from game login until Stop, instead of uploading a
+  file. It verifies the account, streams Drive Disc, W-Engine and Agent changes
+  as you play, lets one browser tab hold the connection at a time, pauses as
+  **Out of date** after a risky capture gap, and saves one ZOD JSON backup on
+  Stop. Requires a Zenless Optimizer build with Live Import support, such as
+  the [zzz-optimizer](https://github.com/hiranaka99/zzz-optimizer) fork.
+- Live Import removes dismantled Drive Discs and W-Engine copies consumed by
+  refinement as they happen on game 3.4.
+- Drive Disc and W-Engine locks and Drive Disc discard marks are now read from
+  the game on 3.4, in Live Import and in the ZOD export. A flag that can't be
+  read still exports as `false`.
+- Fixed an intermittent login decoding failure that could leave a capture with
+  no usable inventory. After earlier messages fail to decode, a session key
+  now needs a second confirming match before it is used.
+- Late incoming packets get 150 ms to fill a gap before data is skipped. If
+  Npcap is already installed, Fetcher also uses it to catch incoming game
+  packets that PktMon misses.
 - The window remembers whether **Live Import** was on for future launches.
 - New **More settings → Start capture when the app opens** starts a capture as
   soon as the window opens. Both are saved in
@@ -15,6 +34,9 @@
   3.4 content): agents Sunbringer, Kafka and Robin, the Monument of the Star and
   Bloodwing Nocturne disc sets, and W-Engines Dragonfire Mirage, Requiem
   Araneae and Iridescent Starsong are now exported instead of skipped.
+- The README now starts with download and a five-step export guide; command-line
+  options and build instructions moved to `docs/reference.md`. Added the MIT
+  license and third-party notices.
 
 ## version 1.4.2
 
