@@ -106,6 +106,8 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
         ctx.set_zoom_factor(zoom);
     }
     desktop.version_label.push_str(" · synthetic preview");
+    // Previews never start a real capture.
+    desktop.start_pending = false;
     // Previews never read or write the real first-run marker.
     desktop.walkthrough_read = true;
     desktop.walkthrough_open = state == "first-run";

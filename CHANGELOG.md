@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The window remembers whether **Live Import** was on for future launches.
+- New **More settings → Start capture when the app opens** starts a capture as
+  soon as the window opens. Both are saved in
+  `%APPDATA%\ZZZ-Fetcher\settings.json`.
 - Live Import can connect from Zenless Optimizer sites other than
   `localhost:4200` and `:4300`. Add them under **More settings → Extra Zenless
   Optimizer sites**, which is saved in `%APPDATA%\ZZZ-Fetcher\settings.json`

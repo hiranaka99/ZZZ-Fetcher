@@ -27,6 +27,7 @@ mod review {
 }
 
 use crate::pipeline::CaptureSnapshot;
+use crate::preferences::Preferences;
 use crate::run::{Options, RunReport};
 use board::Stop;
 use chrono::{DateTime, Local};
@@ -75,7 +76,10 @@ pub fn launch(mut options: Options) -> Result<(), String> {
         native_options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            let desktop = review::prepare(Desktop::new(options, cwd), &cc.egui_ctx);
+            let desktop = review::prepare(
+                Desktop::new(options, cwd, Preferences::load()),
+                &cc.egui_ctx,
+            );
             Ok(Box::new(desktop))
         }),
     )
@@ -131,12 +135,14 @@ struct Desktop {
     log_path: Option<PathBuf>,
     notice: Option<String>,
     close_pending: bool,
+    /// A capture starts on the first frame, as the saved settings ask.
+    start_pending: bool,
 }
 
 impl Desktop {
-    fn new(options: Options, cwd: PathBuf) -> Self {
-        let settings = Settings::new(options)
-            .with_saved_sites(crate::preferences::Preferences::load().extra_optimizer_sites);
+    fn new(options: Options, cwd: PathBuf, preferences: Preferences) -> Self {
+        let settings = Settings::new(options).with_preferences(preferences);
+        let start_pending = settings.start_on_launch;
         let walkthrough_read = first_run::read();
         let run_live_import = settings.options.live_import;
         Self {
@@ -163,6 +169,7 @@ impl Desktop {
             log_path: None,
             notice: None,
             close_pending: false,
+            start_pending,
         }
     }
 
@@ -262,6 +269,9 @@ impl Desktop {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.start_pending) {
+            self.start(ctx);
+        }
         let time = ctx.input(|input| input.time);
         match std::mem::replace(&mut self.run, Run::Idle) {
             Run::Active(mut worker) => {
@@ -308,15 +318,10 @@ impl Desktop {
         } else {
             self.settings.validate(&self.cwd)
         };
-        if let Some(sites) = self.settings.sites_to_save() {
-            let preferences = crate::preferences::Preferences {
-                extra_optimizer_sites: sites,
-            };
-            if let Err(error) = preferences.save() {
-                self.notice = Some(format!(
-                    "Cannot save Extra Zenless Optimizer sites for the next launch: {error}"
-                ));
-            }
+        if let Some(preferences) = self.settings.preferences_to_save()
+            && let Err(error) = preferences.save()
+        {
+            self.notice = Some(format!("Cannot save settings for the next launch: {error}"));
         }
     }
 }
@@ -389,7 +394,7 @@ mod tests {
             live_import: true,
             ..Options::default()
         };
-        let mut desktop = Desktop::new(opts, std::env::temp_dir());
+        let mut desktop = Desktop::new(opts, std::env::temp_dir(), Preferences::default());
         let shared = Arc::new(Mutex::new(None::<Arc<Mutex<CaptureSnapshot>>>));
         let shared_clone = Arc::clone(&shared);
 
@@ -461,6 +466,32 @@ mod tests {
     }
 
     #[test]
+    fn saved_start_on_launch_tries_once_on_the_first_frame() {
+        let ctx = egui::Context::default();
+        // A port of 0 blocks the run, so the attempt shows why instead of
+        // starting a real capture.
+        let opts = Options {
+            live_port: 0,
+            ..Options::default()
+        };
+        let preferences = Preferences {
+            live_import: true,
+            start_capture_on_launch: true,
+            ..Preferences::default()
+        };
+        let mut desktop = Desktop::new(opts, std::env::temp_dir(), preferences);
+        assert!(desktop.settings.options.live_import);
+        assert!(desktop.notice.is_none());
+        desktop.poll(&ctx);
+        assert!(desktop.notice.is_some());
+        assert!(matches!(desktop.run, Run::Idle));
+
+        desktop.notice = None;
+        desktop.poll(&ctx);
+        assert!(desktop.notice.is_none());
+    }
+
+    #[test]
     fn dropping_desktop_during_active_run_requests_stop_and_waits_for_cleanup() {
         let ctx = egui::Context::default();
         let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -469,7 +500,7 @@ mod tests {
             live_import: true,
             ..Options::default()
         };
-        let mut desktop = Desktop::new(opts, std::env::temp_dir());
+        let mut desktop = Desktop::new(opts, std::env::temp_dir(), Preferences::default());
         let worker = Worker::spawn(&ctx, move |job| {
             while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(5));

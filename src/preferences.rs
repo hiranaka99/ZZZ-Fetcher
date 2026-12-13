@@ -1,6 +1,7 @@
 //! Settings the player keeps across launches, in
-//! `%APPDATA%\ZZZ-Fetcher\settings.json`. Only Live Import's extra Zenless
-//! Optimizer sites are stored; nothing about the player's account or game.
+//! `%APPDATA%\ZZZ-Fetcher\settings.json`: Live Import's switch and extra
+//! Zenless Optimizer sites, and whether a capture starts when the window
+//! opens. Nothing about the player's account or game is stored.
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,10 @@ use std::path::{Path, PathBuf};
 pub struct Preferences {
     /// Origins allowed to use Live Import besides the built-in local sites.
     pub extra_optimizer_sites: Vec<String>,
+    /// Live Import was on when the window last changed it.
+    pub live_import: bool,
+    /// Start a capture as soon as the window opens.
+    pub start_capture_on_launch: bool,
 }
 
 fn path() -> Option<PathBuf> {
@@ -96,16 +101,22 @@ mod tests {
 
         let saved = Preferences {
             extra_optimizer_sites: vec!["https://optimizer.example".into()],
+            live_import: true,
+            start_capture_on_launch: true,
         };
         saved.save_to(&path).unwrap();
         assert_eq!(Preferences::load_from(&path), saved);
 
         std::fs::write(
             &path,
-            r#"{"extraOptimizerSites":["https://optimizer.example","https://optimizer.example","https://Bad.example/","*"],"futureSetting":1}"#,
+            r#"{"extraOptimizerSites":["https://optimizer.example","https://optimizer.example","https://Bad.example/","*"],"liveImport":true,"startCaptureOnLaunch":true,"futureSetting":1}"#,
         )
         .unwrap();
         assert_eq!(Preferences::load_from(&path), saved);
+
+        // A file from an older version, without the switches, keeps them off.
+        std::fs::write(&path, r#"{"extraOptimizerSites":[]}"#).unwrap();
+        assert_eq!(Preferences::load_from(&path), Preferences::default());
 
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(Preferences::load_from(&path), Preferences::default());

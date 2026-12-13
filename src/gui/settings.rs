@@ -1,5 +1,6 @@
 //! The capture form: what the user typed, and whether a run can start from it.
 use super::theme::{TEXT, action, helper_text, label_row};
+use crate::preferences::Preferences;
 use crate::run::Options;
 use eframe::egui;
 use std::io;
@@ -216,8 +217,13 @@ pub struct Settings {
     /// Extra Live Import origins as typed, separated by commas. Saved for
     /// later launches; `--allow-origin` adds to them for one launch.
     pub allowed_sites: String,
-    /// The list last loaded from or written to the saved settings.
-    saved_sites: Vec<String>,
+    /// Start a capture as soon as the window opens. Saved for later launches.
+    pub start_on_launch: bool,
+    /// The preferences last loaded from or written to the saved settings.
+    saved: Preferences,
+    /// The Live Import switch as last seen, so only a change made in the
+    /// window is saved, never one from `--live-import`.
+    seen_live_import: bool,
 }
 
 /// `options` with everything under "More settings" back at its default.
@@ -254,7 +260,9 @@ impl Settings {
         let recording = options.record.take();
         Self {
             allowed_sites: String::new(),
-            saved_sites: Vec::new(),
+            start_on_launch: false,
+            saved: Preferences::default(),
+            seen_live_import: options.live_import,
             out: PathField::new(options.out.clone()),
             log: PathField::new(options.log.clone()),
             record: recording.is_some(),
@@ -271,23 +279,36 @@ impl Settings {
         self.record || !self.anchor.is_empty() || self.options != without_advanced(&self.options)
     }
 
-    /// Start the sites field from the saved settings.
+    /// Start the form from the saved settings. `--live-import` turns Live
+    /// Import on for this launch even when it was saved off.
     #[must_use]
-    pub fn with_saved_sites(mut self, sites: Vec<String>) -> Self {
-        self.allowed_sites = sites.join(", ");
-        self.saved_sites = sites;
+    pub fn with_preferences(mut self, preferences: Preferences) -> Self {
+        self.allowed_sites = preferences.extra_optimizer_sites.join(", ");
+        self.options.live_import |= preferences.live_import;
+        self.seen_live_import = self.options.live_import;
+        self.start_on_launch = preferences.start_capture_on_launch;
+        self.saved = preferences;
         self
     }
 
-    /// The sites to save, when the field holds a valid list that differs from
-    /// the saved one. Returning it marks it saved.
-    pub fn sites_to_save(&mut self) -> Option<Vec<String>> {
-        let sites = parse_sites(&self.allowed_sites).ok()?;
-        if sites == self.saved_sites {
+    /// The preferences to save, when the form differs from the saved ones.
+    /// A sites field that is not a valid list keeps the saved sites. Returning
+    /// them marks them saved.
+    pub fn preferences_to_save(&mut self) -> Option<Preferences> {
+        let mut wanted = self.saved.clone();
+        if let Ok(sites) = parse_sites(&self.allowed_sites) {
+            wanted.extra_optimizer_sites = sites;
+        }
+        if self.options.live_import != self.seen_live_import {
+            self.seen_live_import = self.options.live_import;
+            wanted.live_import = self.options.live_import;
+        }
+        wanted.start_capture_on_launch = self.start_on_launch;
+        if wanted == self.saved {
             return None;
         }
-        self.saved_sites.clone_from(&sites);
-        Some(sites)
+        self.saved.clone_from(&wanted);
+        Some(wanted)
     }
 
     pub fn reset_advanced(&mut self) {
@@ -504,9 +525,12 @@ mod tests {
             allow_origins: vec!["https://flag.example".into()],
             ..Options::default()
         })
-        .with_saved_sites(vec!["https://optimizer.example".into()]);
+        .with_preferences(Preferences {
+            extra_optimizer_sites: vec!["https://optimizer.example".into()],
+            ..Preferences::default()
+        });
         assert_eq!(settings.allowed_sites, "https://optimizer.example");
-        assert_eq!(settings.sites_to_save(), None);
+        assert_eq!(settings.preferences_to_save(), None);
         assert!(!settings.customized());
         assert_eq!(
             settings.run_options(&directory).unwrap().allow_origins,
@@ -525,14 +549,17 @@ mod tests {
             ]
         );
         assert_eq!(
-            settings.sites_to_save().unwrap(),
+            settings
+                .preferences_to_save()
+                .unwrap()
+                .extra_optimizer_sites,
             ["https://optimizer.example", "http://192.168.1.20:4300"]
         );
-        assert_eq!(settings.sites_to_save(), None);
+        assert_eq!(settings.preferences_to_save(), None);
 
         // An invalid list blocks the run and is not saved.
         settings.allowed_sites = "https://optimizer.example/zzz".into();
-        assert_eq!(settings.sites_to_save(), None);
+        assert_eq!(settings.preferences_to_save(), None);
         let validation = settings.validate(&directory);
         assert!(
             validation
@@ -550,7 +577,53 @@ mod tests {
         assert!(!settings.customized());
 
         settings.allowed_sites.clear();
-        assert_eq!(settings.sites_to_save(), Some(Vec::new()));
+        assert_eq!(
+            settings
+                .preferences_to_save()
+                .unwrap()
+                .extra_optimizer_sites,
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn live_import_and_start_on_launch_are_remembered() {
+        let saved = Preferences {
+            live_import: true,
+            start_capture_on_launch: true,
+            ..Preferences::default()
+        };
+        let mut settings = Settings::new(Options::default()).with_preferences(saved.clone());
+        assert!(settings.options.live_import);
+        assert!(settings.start_on_launch);
+        assert_eq!(settings.preferences_to_save(), None);
+
+        settings.options.live_import = false;
+        settings.start_on_launch = false;
+        assert_eq!(settings.preferences_to_save(), Some(Preferences::default()));
+        assert_eq!(settings.preferences_to_save(), None);
+        // A saved preference is not an advanced tweak.
+        assert!(!settings.customized());
+    }
+
+    #[test]
+    fn live_import_from_the_command_line_is_not_saved_until_changed_in_the_window() {
+        let mut settings = Settings::new(Options {
+            live_import: true,
+            ..Options::default()
+        })
+        .with_preferences(Preferences::default());
+        assert!(settings.options.live_import);
+        assert_eq!(settings.preferences_to_save(), None);
+
+        // Saving another preference keeps Live Import saved off.
+        settings.allowed_sites = "https://optimizer.example".into();
+        assert!(!settings.preferences_to_save().unwrap().live_import);
+
+        settings.options.live_import = false;
+        assert_eq!(settings.preferences_to_save(), None);
+        settings.options.live_import = true;
+        assert!(settings.preferences_to_save().unwrap().live_import);
     }
 
     #[test]
