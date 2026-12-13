@@ -32,8 +32,7 @@ See the [changelog](CHANGELOG.md) for release history.
 - The executable requests **administrator access when opened** (Windows UAC)
 - Start capture **before logging into the game**, so it includes the login
   handshake required for decryption. If already logged in, return to the login
-  screen or restart the game after capture starts, then log in and open the
-  drive disc / agent screens.
+  screen or restart the game after capture starts, then log in again.
 
 ## executable
 
@@ -60,7 +59,8 @@ Double-click `ZZZ-Fetcher.exe` and approve the Windows administrator prompt.
 
 1. Leave the game at its login screen.
 2. Choose your region (or Auto-detect) and an export destination.
-3. Click **Start capture**, then log into the game and open the inventory screens.
+3. Click **Start capture**, then log into the game. The game sends the inventory
+   during login. You can leave the inventory screens closed.
 4. Watch the board. Each stage has a row: Login, Session key, Drive Discs,
    Agents, W-Engines and Export. Capture stops automatically after all inventory
    sections arrive, or use the same action's **Stop capture** state to finish
@@ -82,8 +82,8 @@ and turns diagnostic recording off. Region and all file destinations are kept.
 **Done** closes the popup. Capture settings disable while capturing.
 
 The headline above the board tells you when to log in, when the login is being
-read, and when inventory is arriving. A row reads **Waiting for you** with its
-instruction while the capture needs something from the game, then **Arrived**
+read, and when inventory is arriving. Even if an inventory row says **Waiting
+for you**, no extra action is needed. Each section shows **Arrived**
 with the time and the actual count. After a save, each inventory row adds a
 breakdown of the exported items (Drive Discs and W-Engines by rank, Agents at
 level 60), the Export row shows the filename, and any partial, stopped, or
