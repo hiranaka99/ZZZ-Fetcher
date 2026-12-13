@@ -22,6 +22,7 @@ mod persist;
 mod pipeline;
 #[cfg(windows)]
 mod platform;
+mod preferences;
 mod proto;
 mod run;
 #[cfg(test)]
@@ -203,6 +204,14 @@ impl ConsoleLiveReporter {
 }
 
 fn run_console(options: &run::Options) -> ExitCode {
+    // Console runs use the sites saved in the desktop app too.
+    let options = &run::Options {
+        allow_origins: preferences::merge_origins(
+            &options.allow_origins,
+            &preferences::Preferences::load().extra_optimizer_sites,
+        ),
+        ..options.clone()
+    };
     let log_file = match logging::open_log(&options.log) {
         Ok(file) => file,
         Err(e) => {

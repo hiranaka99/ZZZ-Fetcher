@@ -540,7 +540,7 @@ impl Desktop {
         )
         .labelled_by(label_id);
         ui.label(helper_text(
-            "Sites besides localhost:4200 and 4300 that may use Live Import, separated by commas. Set ZZZ_FETCHER_ALLOW_ORIGINS to keep them for every launch.",
+            "Sites besides localhost:4200 and 4300 that may use Live Import, separated by commas. Saved for future launches.",
         ));
         ui.add_space(12.0);
         ui.checkbox(&mut settings.record, "Save diagnostic recording");

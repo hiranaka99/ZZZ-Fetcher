@@ -213,8 +213,11 @@ pub struct Settings {
     pub recording: PathField,
     pub record: bool,
     pub anchor: String,
-    /// Extra Live Import origins as typed, separated by commas.
+    /// Extra Live Import origins as typed, separated by commas. Saved for
+    /// later launches; `--allow-origin` adds to them for one launch.
     pub allowed_sites: String,
+    /// The list last loaded from or written to the saved settings.
+    saved_sites: Vec<String>,
 }
 
 /// `options` with everything under "More settings" back at its default.
@@ -224,15 +227,10 @@ fn without_advanced(options: &Options) -> Options {
         out: options.out.clone(),
         log: options.log.clone(),
         live_import: options.live_import,
-        // Edited as text in `Settings::allowed_sites`.
+        // From `--allow-origin` for this launch; the saved sites are separate.
         allow_origins: options.allow_origins.clone(),
         ..Options::default()
     }
-}
-
-/// The extra sites a launch starts with: `--allow-origin` or the environment.
-fn default_sites() -> String {
-    Options::default().allow_origins.join(", ")
 }
 
 /// Parses comma- or space-separated sites into browser origins, without duplicates.
@@ -255,7 +253,8 @@ impl Settings {
     pub fn new(mut options: Options) -> Self {
         let recording = options.record.take();
         Self {
-            allowed_sites: std::mem::take(&mut options.allow_origins).join(", "),
+            allowed_sites: String::new(),
+            saved_sites: Vec::new(),
             out: PathField::new(options.out.clone()),
             log: PathField::new(options.log.clone()),
             record: recording.is_some(),
@@ -269,16 +268,31 @@ impl Settings {
 
     /// Whether anything under "More settings" differs from its default.
     pub fn customized(&self) -> bool {
-        self.record
-            || !self.anchor.is_empty()
-            || self.allowed_sites.trim() != default_sites()
-            || self.options != without_advanced(&self.options)
+        self.record || !self.anchor.is_empty() || self.options != without_advanced(&self.options)
+    }
+
+    /// Start the sites field from the saved settings.
+    #[must_use]
+    pub fn with_saved_sites(mut self, sites: Vec<String>) -> Self {
+        self.allowed_sites = sites.join(", ");
+        self.saved_sites = sites;
+        self
+    }
+
+    /// The sites to save, when the field holds a valid list that differs from
+    /// the saved one. Returning it marks it saved.
+    pub fn sites_to_save(&mut self) -> Option<Vec<String>> {
+        let sites = parse_sites(&self.allowed_sites).ok()?;
+        if sites == self.saved_sites {
+            return None;
+        }
+        self.saved_sites.clone_from(&sites);
+        Some(sites)
     }
 
     pub fn reset_advanced(&mut self) {
         self.options = without_advanced(&self.options);
         self.anchor.clear();
-        self.allowed_sites = default_sites();
         self.record = false;
     }
 
@@ -326,7 +340,10 @@ impl Settings {
         if self.options.live_import && self.options.live_port == 0 {
             return Err("Choose a Live Import port between 1 and 65535.".into());
         }
-        let allow_origins = parse_sites(&self.allowed_sites)?;
+        let allow_origins = crate::preferences::merge_origins(
+            &self.options.allow_origins,
+            &parse_sites(&self.allowed_sites)?,
+        );
         if paths_match(&out, &log) {
             return Err("Export and log must use different files.".into());
         }
@@ -481,28 +498,41 @@ mod tests {
     }
 
     #[test]
-    fn extra_sites_parse_into_origins_customize_and_reset() {
+    fn saved_sites_load_save_and_merge_with_launch_flags() {
         let directory = std::env::temp_dir();
         let mut settings = Settings::new(Options {
-            allow_origins: vec!["https://optimizer.example".into()],
+            allow_origins: vec!["https://flag.example".into()],
             ..Options::default()
-        });
+        })
+        .with_saved_sites(vec!["https://optimizer.example".into()]);
         assert_eq!(settings.allowed_sites, "https://optimizer.example");
+        assert_eq!(settings.sites_to_save(), None);
+        assert!(!settings.customized());
         assert_eq!(
             settings.run_options(&directory).unwrap().allow_origins,
-            ["https://optimizer.example"]
+            ["https://flag.example", "https://optimizer.example"]
         );
 
         settings.allowed_sites =
             " https://Optimizer.example/, http://192.168.1.20:4300  https://optimizer.example"
                 .into();
-        assert!(settings.customized());
         assert_eq!(
             settings.run_options(&directory).unwrap().allow_origins,
+            [
+                "https://flag.example",
+                "https://optimizer.example",
+                "http://192.168.1.20:4300"
+            ]
+        );
+        assert_eq!(
+            settings.sites_to_save().unwrap(),
             ["https://optimizer.example", "http://192.168.1.20:4300"]
         );
+        assert_eq!(settings.sites_to_save(), None);
 
+        // An invalid list blocks the run and is not saved.
         settings.allowed_sites = "https://optimizer.example/zzz".into();
+        assert_eq!(settings.sites_to_save(), None);
         let validation = settings.validate(&directory);
         assert!(
             validation
@@ -512,9 +542,15 @@ mod tests {
         );
         assert!(validation.in_settings);
 
+        // A saved preference is not an advanced tweak: reset keeps it.
+        settings.allowed_sites = "https://optimizer.example".into();
+        settings.options.live_port = 24000;
         settings.reset_advanced();
-        assert_eq!(settings.allowed_sites, default_sites());
+        assert_eq!(settings.allowed_sites, "https://optimizer.example");
         assert!(!settings.customized());
+
+        settings.allowed_sites.clear();
+        assert_eq!(settings.sites_to_save(), Some(Vec::new()));
     }
 
     #[test]

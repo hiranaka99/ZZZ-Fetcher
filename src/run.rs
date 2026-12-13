@@ -63,14 +63,13 @@ pub struct Options {
     #[arg(long, value_name = "PORT", default_value_t = live_import_contract::DEFAULT_PORT)]
     pub live_port: u16,
 
-    /// Extra Zenless Optimizer site allowed to connect to Live Import, such as
-    /// https://optimizer.example. Repeat the flag, or list sites separated by
-    /// commas in the environment variable. http://localhost:4200 and
-    /// http://localhost:4300 are always allowed.
+    /// Extra Zenless Optimizer site allowed to connect to Live Import for this
+    /// launch, such as https://optimizer.example (repeatable, or separated by
+    /// commas). Adds to the sites saved under More settings;
+    /// http://localhost:4200 and http://localhost:4300 are always allowed.
     #[arg(
         long = "allow-origin",
         value_name = "ORIGIN",
-        env = "ZZZ_FETCHER_ALLOW_ORIGINS",
         value_delimiter = ',',
         value_parser = live_import_contract::parse_origin
     )]

@@ -135,7 +135,8 @@ struct Desktop {
 
 impl Desktop {
     fn new(options: Options, cwd: PathBuf) -> Self {
-        let settings = Settings::new(options);
+        let settings = Settings::new(options)
+            .with_saved_sites(crate::preferences::Preferences::load().extra_optimizer_sites);
         let walkthrough_read = first_run::read();
         let run_live_import = settings.options.live_import;
         Self {
@@ -307,6 +308,16 @@ impl Desktop {
         } else {
             self.settings.validate(&self.cwd)
         };
+        if let Some(sites) = self.settings.sites_to_save() {
+            let preferences = crate::preferences::Preferences {
+                extra_optimizer_sites: sites,
+            };
+            if let Err(error) = preferences.save() {
+                self.notice = Some(format!(
+                    "Cannot save Extra Zenless Optimizer sites for the next launch: {error}"
+                ));
+            }
+        }
     }
 }
 

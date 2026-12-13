@@ -37,9 +37,8 @@ Tick **Live Import** in the setup panel before starting a run to stream your
 inventory directly to Zenless Optimizer over `ws://127.0.0.1:23314/ws` without
 uploading a file. Local Zenless Optimizer (`http://localhost:4200` or
 `http://localhost:4300`) can always connect. To use a hosted copy, add its address
-under **More settings → Extra Zenless Optimizer sites**, pass
-`--allow-origin https://optimizer.example`, or set the environment variable
-`ZZZ_FETCHER_ALLOW_ORIGINS` (comma-separated) to keep it for every launch:
+under **More settings → Extra Zenless Optimizer sites** (saved for future
+launches), or pass `--allow-origin https://optimizer.example` for one launch:
 
 1. **Leave the game at its login screen**, tick **Live Import**, and click **Start capture**.
 2. **Open Zenless Optimizer** (local, or a site you allowed)

@@ -24,7 +24,7 @@ Double-click the standalone executable and approve the Windows administrator pro
 
 Players opt in with a desktop toggle or an equivalent CLI flag (`--live-import`, optional `--live-port`) and explicitly start each run before logging in. The walkthrough, capture board and console ask the player to log in, then show inventory progress without prompting them to open inventory screens.
 
-The [Zenless Optimizer fork](https://github.com/hiranaka99/zzz-optimizer) remembers whether the player enabled Live Import and connects automatically when enabled. The local development site at `http://localhost:4200` and the local preview at `http://localhost:4300` are always allowed. Players can allow more sites, such as a self-hosted optimizer, with `--allow-origin`, the `ZZZ_FETCHER_ALLOW_ORIGINS` environment variable, or the Extra Zenless Optimizer sites setting. Each site has its own browser storage and account links. Both apps show connection status.
+The [Zenless Optimizer fork](https://github.com/hiranaka99/zzz-optimizer) remembers whether the player enabled Live Import and connects automatically when enabled. The local development site at `http://localhost:4200` and the local preview at `http://localhost:4300` are always allowed. Players can allow more sites, such as a self-hosted optimizer, in the Extra Zenless Optimizer sites setting, which is saved across launches, or for one launch with `--allow-origin`. Each site has its own browser storage and account links. Both apps show connection status.
 
 ### Importing during play
 
