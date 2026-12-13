@@ -221,6 +221,7 @@ fn without_advanced(options: &Options) -> Options {
         region: options.region.clone(),
         out: options.out.clone(),
         log: options.log.clone(),
+        live_import: options.live_import,
         ..Options::default()
     }
 }
@@ -291,6 +292,9 @@ impl Settings {
         let anchor = self.anchor.trim();
         if !anchor.is_empty() {
             crate::run::parse_anchor(anchor).map_err(|e| format!("Anchor time: {e}"))?;
+        }
+        if self.options.live_import && self.options.live_port == 0 {
+            return Err("Choose a Live Import port between 1 and 65535.".into());
         }
         if paths_match(&out, &log) {
             return Err("Export and log must use different files.".into());
@@ -418,6 +422,30 @@ mod tests {
             ..Options::default()
         };
         assert!(Settings::new(prefilled).customized());
+    }
+
+    #[test]
+    fn live_import_stays_on_reset_advanced_while_live_port_resets_and_customizes() {
+        let mut settings = Settings::new(Options::default());
+        settings.options.live_import = true;
+        assert!(!settings.customized());
+
+        settings.options.live_port = 24000;
+        assert!(settings.customized());
+
+        settings.reset_advanced();
+        assert!(!settings.customized());
+        assert!(settings.options.live_import);
+        assert_eq!(
+            settings.options.live_port,
+            live_import_contract::DEFAULT_PORT
+        );
+
+        let directory = std::env::temp_dir();
+        settings.options.live_port = 0;
+        let validation = settings.validate(&directory);
+        assert!(validation.blocking.is_some());
+        assert!(validation.in_settings);
     }
 
     #[test]

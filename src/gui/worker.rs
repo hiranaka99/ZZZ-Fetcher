@@ -83,7 +83,10 @@ impl Worker {
         self.started.elapsed()
     }
     pub fn progress(&self) -> CaptureSnapshot {
-        *self.progress.lock().unwrap_or_else(|e| e.into_inner())
+        self.progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Deliver a bounded batch of log events, so a busy job cannot stall a
@@ -174,8 +177,9 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
             match outcome {
                 Ok(Ok(report)) => {
                     tracing::info!(
-                        "Capture {run_number} finished: {}; complete={}, cancelled={}; saved {}",
+                        "Capture {run_number} finished: {}; live_import={}, complete={}, cancelled={}; saved {}",
                         report.exported,
+                        report.live_import,
                         report.complete,
                         report.cancelled(),
                         report.out.display()

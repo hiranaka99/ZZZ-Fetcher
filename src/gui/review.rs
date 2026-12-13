@@ -119,7 +119,6 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
     };
     // Bring the board to `progress`, with every reached stage already settled.
     let reached = |desktop: &mut Desktop, progress: CaptureSnapshot| {
-        desktop.progress = progress;
         for stop in Stop::ALL {
             if super::view::reached(&progress, stop) {
                 desktop.arrivals[stop.index()] = Some(Arrival {
@@ -128,6 +127,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                 });
             }
         }
+        desktop.progress = progress;
     };
     let active = |desktop: &mut Desktop, progress: CaptureSnapshot| {
         let waiting = Worker::spawn(ctx, move |job| {
@@ -164,6 +164,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                         CaptureStage::Complete
                     },
                     sections,
+                    live: None,
                 },
             );
             desktop.arrivals[Stop::Export.index()] = Some(Arrival {
@@ -187,6 +188,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                 },
                 skipped: usize::from(state == "notes"),
                 complete: !partial,
+                live_import: false,
                 end: if partial {
                     CaptureEnd::Cancelled
                 } else {
@@ -205,7 +207,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                 stage: CaptureStage::WaitingForLogin,
                 ..CaptureSnapshot::default()
             };
-            reached(&mut desktop, progress);
+            reached(&mut desktop, progress.clone());
             active(&mut desktop, progress);
         }
         "capturing" | "arriving" => {
@@ -216,8 +218,9 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     agents: None,
                     ..INVENTORY.map(Some)
                 },
+                live: None,
             };
-            reached(&mut desktop, progress);
+            reached(&mut desktop, progress.clone());
             if state == "arriving"
                 && let Some(arrival) =
                     &mut desktop.arrivals[Stop::Section(Section::Wengines).index()]

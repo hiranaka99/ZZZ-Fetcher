@@ -29,12 +29,25 @@ pub enum CaptureStage {
     Complete,
 }
 
+/// Live Import connection and session status attached to a snapshot when active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSnapshot {
+    pub endpoint: String,
+    pub health: LiveHealth,
+    pub active_origin: Option<String>,
+    pub standby_clients: usize,
+    pub capture_session: u64,
+    pub published_seq: u64,
+    pub has_backup_candidate: bool,
+}
+
 /// A small, account-free snapshot for the desktop status. No log parsing.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureSnapshot {
     pub stage: CaptureStage,
     /// Item count per section; `None` until that section's response arrives.
     pub sections: PerSection<Option<usize>>,
+    pub live: Option<LiveSnapshot>,
 }
 
 #[derive(Debug, Default)]
@@ -249,6 +262,7 @@ impl Pipeline {
         CaptureSnapshot {
             stage: self.stage(),
             sections: self.inventory.coverage(),
+            live: None,
         }
     }
 
@@ -327,7 +341,7 @@ impl Pipeline {
 mod tests {
     use super::*;
     use crate::assets::IdMaps;
-    use crate::testutil::fixture;
+    use crate::testutil::{LiveSessionBuilder, fixture};
 
     fn counts(pipeline: &Pipeline) -> (usize, usize, usize) {
         let counts = pipeline.inventory().counts();
@@ -528,286 +542,6 @@ mod tests {
         );
         assert!(pipeline.kcp.diagnostics().buffered_incoming > 0);
         assert_collecting_without_missing_fragments(&pipeline);
-    }
-
-    struct LiveSessionBuilder {
-        pair: &'static ProtocolPair,
-        conn: ConnectionId,
-        region: &'static str,
-        server_key: u64,
-        anchor: i64,
-        session_pad: [u8; crate::crypto::mt64::PAD_SIZE],
-        next_sn: u32,
-    }
-
-    impl LiveSessionBuilder {
-        fn new(conn: ConnectionId, region: &'static str, server_key: u64, anchor: i64) -> Self {
-            let client_key = crate::crypto::crandom::client_rand_key(
-                crate::crypto::crandom::seed_from_unix_seconds(anchor),
-            );
-            let session_pad = crate::crypto::mt64::generate_pad(server_key ^ client_key, true);
-            Self {
-                pair: embedded_pair(),
-                conn,
-                region,
-                server_key,
-                anchor,
-                session_pad,
-                next_sn: 1,
-            }
-        }
-
-        fn frame_kcp(&mut self, cmd: u16, body: Vec<u8>) -> Vec<u8> {
-            let mut framed = Vec::with_capacity(wire::HEADER_SIZE + body.len());
-            framed.extend_from_slice(b"ZZZ!");
-            framed.extend_from_slice(&cmd.to_be_bytes());
-            framed.extend_from_slice(&0u16.to_be_bytes());
-            framed.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
-            framed.extend_from_slice(&body);
-            let sn = self.next_sn;
-            self.next_sn += 1;
-            crate::kcp::testutil::push(self.conn, sn, 0, &framed)
-        }
-
-        fn login(&mut self, uid: Option<u32>, status: Option<i32>) -> Vec<u8> {
-            let body =
-                crate::testutil::login_body_with_account(self.region, self.server_key, uid, status);
-            self.frame_kcp(self.pair.login_command(), body)
-        }
-
-        fn encode_session_msg(&mut self, cmd: u16, plain: &[crate::proto::UfsField]) -> Vec<u8> {
-            let schema = self.pair.schema_by_cmd(cmd).unwrap();
-            let raw_bytes = crate::proto::serialize(plain);
-            let mut xored = apply_xor_encode(self.pair, schema, &raw_bytes);
-            crate::crypto::mt64::xor_with_pad(&mut xored, &self.session_pad);
-            self.frame_kcp(cmd, xored)
-        }
-
-        fn dummy_probe(&mut self) -> Vec<u8> {
-            let (_, body, _) = crate::testutil::session_body(self.server_key, self.anchor);
-            self.frame_kcp(9999, body)
-        }
-
-        fn wengines_rsp(&mut self, weapons: &[(u32, u32, u32)]) -> Vec<u8> {
-            let w = &self.pair.inventory().wengines;
-            let fields: Vec<_> = weapons
-                .iter()
-                .map(|&(uid, id, level)| crate::proto::UfsField {
-                    number: w.items_field,
-                    value: crate::proto::FieldValue::Message(vec![
-                        varint(w.layout.uid, uid),
-                        varint(w.layout.id, id),
-                        varint(w.layout.level, level),
-                        varint(w.layout.phase, 1),
-                        varint(w.layout.modification, 5),
-                    ]),
-                })
-                .collect();
-            self.encode_session_msg(w.cmd, &fields)
-        }
-
-        fn discs_rsp(&mut self, discs: &[(u32, u32, u32)]) -> Vec<u8> {
-            let d = &self.pair.inventory().discs;
-            let fields: Vec<_> = discs
-                .iter()
-                .map(|&(uid, id, level)| crate::proto::UfsField {
-                    number: d.items_field,
-                    value: crate::proto::FieldValue::Message(disc_ufs(d, uid, id, level)),
-                })
-                .collect();
-            self.encode_session_msg(d.cmd, &fields)
-        }
-
-        fn agents_rsp(&mut self, agents: &[(u32, u32, u32, &[u32])]) -> Vec<u8> {
-            let a = &self.pair.inventory().agents;
-            let fields: Vec<_> = agents
-                .iter()
-                .map(|&(id, level, weapon_uid, discs)| crate::proto::UfsField {
-                    number: a.items_field,
-                    value: crate::proto::FieldValue::Message(agent_ufs(
-                        a, id, level, weapon_uid, discs,
-                    )),
-                })
-                .collect();
-            self.encode_session_msg(a.cmd, &fields)
-        }
-
-        fn player_sync(
-            &mut self,
-            discs: &[(u32, u32, u32)],
-            wengines: &[(u32, u32, u32)],
-            agents: &[(u32, u32, u32, &[u32])],
-        ) -> Vec<u8> {
-            let sync = self.pair.player_sync().unwrap();
-            let d = &self.pair.inventory().discs;
-            let w = &self.pair.inventory().wengines;
-            let a = &self.pair.inventory().agents;
-            let mut fields = Vec::new();
-            if !discs.is_empty() || !wengines.is_empty() {
-                let mut bag = Vec::new();
-                for &(uid, id, level) in discs {
-                    bag.push(crate::proto::UfsField {
-                        number: sync.discs_field,
-                        value: crate::proto::FieldValue::Message(disc_ufs(d, uid, id, level)),
-                    });
-                }
-                for &(uid, id, level) in wengines {
-                    bag.push(crate::proto::UfsField {
-                        number: sync.wengines_field,
-                        value: crate::proto::FieldValue::Message(vec![
-                            varint(w.layout.uid, uid),
-                            varint(w.layout.id, id),
-                            varint(w.layout.level, level),
-                            varint(w.layout.phase, 1),
-                            varint(w.layout.modification, 0),
-                        ]),
-                    });
-                }
-                fields.push(crate::proto::UfsField {
-                    number: sync.bag_field,
-                    value: crate::proto::FieldValue::Message(bag),
-                });
-            }
-            if !agents.is_empty() {
-                let mut container = Vec::new();
-                for &(id, level, weapon_uid, equip_discs) in agents {
-                    container.push(crate::proto::UfsField {
-                        number: sync.agents_field,
-                        value: crate::proto::FieldValue::Message(agent_ufs(
-                            a,
-                            id,
-                            level,
-                            weapon_uid,
-                            equip_discs,
-                        )),
-                    });
-                }
-                fields.push(crate::proto::UfsField {
-                    number: sync.agents_container_field,
-                    value: crate::proto::FieldValue::Message(container),
-                });
-            }
-            self.encode_session_msg(sync.cmd, &fields)
-        }
-    }
-
-    fn varint(number: u32, value: u32) -> crate::proto::UfsField {
-        crate::proto::UfsField {
-            number,
-            value: crate::proto::FieldValue::Varint(u64::from(value)),
-        }
-    }
-
-    fn disc_ufs(
-        d: &protocol_pair::InventoryResponse<protocol_pair::DiscLayout>,
-        uid: u32,
-        id: u32,
-        level: u32,
-    ) -> Vec<crate::proto::UfsField> {
-        let main_stat = match id % 10 {
-            2 => 12103,
-            3 => 13103,
-            _ => 11103,
-        };
-        let mut out = vec![
-            varint(d.layout.uid, uid),
-            varint(d.layout.id, id),
-            varint(d.layout.level, level),
-            crate::proto::UfsField {
-                number: d.layout.main_stat,
-                value: crate::proto::FieldValue::Message(vec![
-                    varint(d.layout.stat.key, main_stat),
-                    varint(d.layout.stat.add_value, 0),
-                ]),
-            },
-        ];
-        for (idx, key) in [20103, 21103, 12102, 13102].into_iter().enumerate() {
-            if level == 0 && idx == 3 {
-                break;
-            }
-            let rolls = if idx == 0 && level >= 6 {
-                1 + level / 3
-            } else {
-                1
-            };
-            out.push(crate::proto::UfsField {
-                number: d.layout.sub_stats,
-                value: crate::proto::FieldValue::Message(vec![
-                    varint(d.layout.stat.key, key),
-                    varint(d.layout.stat.add_value, rolls),
-                ]),
-            });
-        }
-        out
-    }
-
-    fn agent_ufs(
-        a: &protocol_pair::InventoryResponse<protocol_pair::AgentLayout>,
-        id: u32,
-        level: u32,
-        weapon_uid: u32,
-        discs: &[u32],
-    ) -> Vec<crate::proto::UfsField> {
-        let mut out = vec![
-            varint(a.layout.id, id),
-            varint(a.layout.level, level),
-            varint(a.layout.promotion, 6),
-            varint(a.layout.weapon_uid, weapon_uid),
-            varint(a.layout.mindscape, 0),
-        ];
-        for skill_type in [0, 1, 2, 3, 5, 6] {
-            out.push(crate::proto::UfsField {
-                number: a.layout.skills,
-                value: crate::proto::FieldValue::Message(vec![
-                    varint(a.layout.skill.skill_type, skill_type),
-                    varint(a.layout.skill.level, 1),
-                ]),
-            });
-        }
-        for &uid in discs {
-            out.push(crate::proto::UfsField {
-                number: a.layout.dressed_equips,
-                value: crate::proto::FieldValue::Message(vec![varint(
-                    a.layout.dressed_equip.uid,
-                    uid,
-                )]),
-            });
-        }
-        out
-    }
-
-    fn apply_xor_encode(
-        pair: &ProtocolPair,
-        schema: &protocol_pair::MessageSchema,
-        bytes: &[u8],
-    ) -> Vec<u8> {
-        // apply_xor is self-inverse on scalars and recursively encodes nested messages.
-        let mut fields = crate::proto::parse_strict(bytes).unwrap();
-        fn encode_fields(
-            fields: &mut [crate::proto::UfsField],
-            pair: &ProtocolPair,
-            schema: &protocol_pair::MessageSchema,
-        ) {
-            for f in fields.iter_mut() {
-                let Some(nf) = schema.field(f.number) else {
-                    continue;
-                };
-                if nf.is_message() {
-                    if let crate::proto::FieldValue::Bytes(raw) = &f.value {
-                        let nested_schema = pair.schema_by_name(&nf.ty).unwrap();
-                        let mut nested = crate::proto::parse_strict(raw).unwrap();
-                        encode_fields(&mut nested, pair, nested_schema);
-                        f.value = crate::proto::FieldValue::Bytes(crate::proto::serialize(&nested));
-                    }
-                } else if let Some(x) = nf.xor_value
-                    && let crate::proto::FieldValue::Varint(v) = &mut f.value
-                {
-                    *v ^= u64::from(x);
-                }
-            }
-        }
-        encode_fields(&mut fields, pair, schema);
-        crate::proto::serialize(&fields)
     }
 
     #[test]
@@ -1063,5 +797,28 @@ mod tests {
                 .iter()
                 .all(|e| matches!(e, crate::inventory::LiveEvent::StatusChanged { .. }))
         );
+    }
+
+    #[test]
+    fn capture_snapshot_carries_optional_live_snapshot() {
+        let base = CaptureSnapshot::default();
+        assert_eq!(base.stage, CaptureStage::Starting);
+        assert_eq!(base.live, None);
+
+        let with_live = CaptureSnapshot {
+            live: Some(LiveSnapshot {
+                endpoint: "ws://127.0.0.1:23314/ws".into(),
+                health: LiveHealth::Live,
+                active_origin: Some("http://localhost:4200".into()),
+                standby_clients: 1,
+                capture_session: 2,
+                published_seq: 4,
+                has_backup_candidate: true,
+            }),
+            ..base.clone()
+        };
+        let cloned = with_live.clone();
+        assert_eq!(cloned.live.as_ref().unwrap().published_seq, 4);
+        assert!(cloned.live.as_ref().unwrap().has_backup_candidate);
     }
 }

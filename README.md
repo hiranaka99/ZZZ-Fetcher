@@ -32,9 +32,13 @@ listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
    pad from it (`std::mt19937_64`, 4096 bytes). The session pad is derived by
    brute-forcing the session-key time offset around the capture anchor.
 4. **Extraction** — `GetEquipDataScRsp` (discs), `GetWeaponDataScRsp`
-   (wengines), `GetAvatarDataScRsp` (agents + equipped discs/wengines).
-5. **Export** — game ids mapped to zenless-optimizer keys via vendored
-   datamine maps; ZOD JSON written.
+   (wengines), `GetAvatarDataScRsp` (agents + equipped discs/wengines), plus
+   `PlayerSyncScNotify` incremental updates during play. All three initial
+   sections arrive during login without opening inventory screens.
+5. **Export & Live Import** — game ids mapped to zenless-optimizer keys via
+   vendored datamine maps; either written as ZOD JSON in file export mode or
+   streamed over `ws://127.0.0.1:23314/ws` to local Zenless Optimizer in
+   opt-in Live Import mode.
 
 ## requirements
 
@@ -42,8 +46,8 @@ listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - The executable requests **administrator access when opened** (Windows UAC)
 - Start capture **before logging into the game**, so it includes the login
   handshake required for decryption. If already logged in, return to the login
-  screen or restart the game after capture starts, then log in and open the
-  drive disc / agent screens.
+  screen or restart the game after capture starts, then log in — the game sends
+  the initial inventory during login without needing to open inventory screens.
 
 ## executable
 
@@ -66,41 +70,81 @@ the app icon are embedded, so the executable can be used on its own.
 ## desktop app
 
 Double-click `ZZZ-Fetcher.exe` and approve the Windows administrator prompt.
-**No PowerShell, Python, browser, or separate runtime is required to use it.**
+**No PowerShell, Python, or separate runtime is required to use it.**
+
+### Standard file export (default)
 
 1. Leave the game at its login screen.
 2. Choose your region (or Auto-detect) and an export destination.
-3. Click **Start capture**, then log into the game and open the inventory screens.
+3. Click **Start capture**, then log into the game. The game delivers Drive
+   Discs, Agents, and W-Engines during login without needing to open inventory
+   screens.
 4. Watch the board. Each stage has a row: Login, Session key, Drive Discs,
    Agents, W-Engines and Export. Capture stops automatically after all inventory
-   sections arrive, or use the same action's **Stop capture** state to finish
-   early. It becomes **Start new capture** after the run.
+   sections arrive, or use **Stop capture** to finish early.
 5. After an export is saved, use **Open export folder** or **Copy path** and
    import the JSON in Zenless Optimizer → Settings → Upload.
+
+### Live Import (opt-in)
+
+Tick **Live Import** in the setup panel before starting a run to stream updates
+directly to a local Zenless Optimizer (`http://localhost:4200` or
+`http://localhost:4300`) over `ws://127.0.0.1:23314/ws`:
+
+1. Leave the game at its login screen, check **Live Import**, and click **Start capture**.
+2. Open local Zenless Optimizer (`http://localhost:4200` or `http://localhost:4300`)
+   and connect Live Import. You can connect before or after logging into the game.
+3. Log into the game without needing to open inventory screens. Once all three
+   sections validate, the board shows Live Import as active and updates stream as
+   you play.
+4. **Single-tab coordination:** Only one browser tab across `localhost:4200` and
+   `localhost:4300` holds the active lease at a time; extra tabs stay on standby
+   and take over automatically if the active tab disconnects or releases its lease.
+5. **Browser disconnect vs. game capture gaps:** Closing or refreshing the browser
+   leaves capture running — reconnect any time to resync from the latest
+   validated snapshot. If game packet loss or a decode/validation error marks the
+   capture session **Out of date**, log into the game again so a new capture
+   session collects a fresh snapshot.
+6. **Safe backup on Stop / window close / Ctrl+C:** Live Import ignores auto-stop
+   and time limits and runs until you click **Stop capture**, close the window,
+   or press Ctrl+C. Stopping shuts down capture and the WebSocket listener
+   (`1001 Going Away`), then writes **one** ZOD backup from the current capture
+   session's last complete, validated snapshot. Any existing export file is left
+   untouched if no valid snapshot was received in the current capture session
+   (including empty captures, incomplete logins, switching from complete account A
+   to incomplete account B, unverifiable logins, or failed disk writes).
+7. **Manual JSON fallback:** If a game login cannot verify your account identity
+   (`Unverifiable account`), Live Import will not stream or write a backup. Turn
+   off **Live Import** and run a standard file export, then upload the JSON via
+   Zenless Optimizer → Settings → Upload.
 
 The first launch opens a three-step walkthrough in place of the board. **Got it**
 closes it for good; **How it works** brings it back.
 
 The app supports **live capture only**. Saved ETL processing and recording replay
 have been removed; there is no mode selector. The interface is dark throughout.
-**More settings…** opens a scrollable popup for the capture time limit, completion
-wait, and optional diagnostic recording. **Session key recovery** contains the
-login time override and search window; **Log and export details** contains the
-log destination and export source. **Restore defaults** resets the capture time
-limit, completion wait, login-time override, search window, and export source,
-and turns diagnostic recording off. Region and all file destinations are kept.
+**More settings…** opens a scrollable popup for the file-mode capture time limit
+and completion wait (disabled when **Live Import** is checked), **Live Import
+port** (default `23314`), and optional diagnostic recording. **Session key
+recovery** contains the login time override and search window; **Log and export
+details** contains the log destination and export source. **Restore defaults**
+resets the capture time limit, completion wait, Live Import port (`23314`),
+login-time override, search window, and export source, and turns diagnostic
+recording off. **Live Import**, region, and all file destinations are kept.
 **Done** closes the popup. Capture settings disable while capturing.
 
 The headline above the board tells you when to log in, when the login is being
-read, and when inventory is arriving. A row reads **Waiting for you** with its
-instruction while the capture needs something from the game, then **Arrived**
-with the time and the actual count. After a save, each inventory row adds a
-breakdown of the exported items (Drive Discs and W-Engines by rank, Agents at
-level 60), the Export row shows the filename, and any partial, stopped, or
-skipped-item notices follow the board. A section that never arrived reads **Not
-received**. **Open export folder** and **Copy path** appear only after the
-current run confirms a saved export. Errors stay visible in the window. Closing
-during capture requests a stop and waits for capture cleanup.
+read, when inventory is arriving, and Live Import's connection, streaming,
+out-of-date, or unverifiable states. Rows read **Waiting for you**, **Reading**,
+or **Receiving** while the capture waits on the game, then **Arrived** with the
+time and the actual count. After a save, each inventory row adds a breakdown of
+the exported items (Drive Discs and W-Engines by rank, Agents at level 60), the
+Export row shows the filename, and any partial, stopped, or skipped-item notices
+follow the board (a clean Stop in Live Import mode saves without a caveat). A
+section that never arrived reads **Not received**. **Open export folder** and
+**Copy path** appear only after the current run confirms a saved export. Errors
+stay visible in the window. Closing during capture requests a stop, waits for
+capture and WebSocket cleanup, and saves any qualifying backup before closing.
 
 **Copy log** copies the retained transcript, **Auto-scroll** follows new lines,
 and **Clear view** clears the displayed lines while keeping saved files. The
@@ -134,9 +178,14 @@ executable. Choose another destination if that folder is not writable.
 # Advanced console use: explicit options run without the UI.
 # Ctrl+C stops live capture; --gui instead prefills the desktop controls.
 .\ZZZ-Fetcher.exe --timeout 600
-.\ZZZ-Fetcher.exe --gui --region Asia
+# Live Import mode (runs continuously until Ctrl+C, then writes one ZOD backup):
+.\ZZZ-Fetcher.exe --live-import
+.\ZZZ-Fetcher.exe --live-import --live-port 23314 -o backup.json
+.\ZZZ-Fetcher.exe --gui --live-import --region Asia
 
 # Useful flags:
+--live-import            # stream live updates to localhost:4200 / 4300 until Ctrl+C
+--live-port 23314        # WebSocket port when --live-import is active (default 23314)
 --region Asia            # only accept this region's initial pad
                          # (Europe, America, Asia, TW,HK,MO)
                          # The login token response is required in every region.
@@ -152,9 +201,15 @@ cannot be decoded — widen `--brute-window` or pin `--anchor` to roughly when
 you logged in. Live capture uses the timestamp of the observed login response.
 
 If no inventory can be exported, the desktop UI reports an error and leaves the
-output file untouched; command-line mode returns a failing exit code. If only part
-of the inventory was received, the app exports the available items and reports a
-warning. The log and capture statistics remain visible in the desktop window.
+output file untouched; command-line mode returns a failing exit code. In
+standard file mode, if only part of the inventory was received, the app exports
+the available items and reports a warning; if you run into an unverifiable
+account or repeated Live Import gaps, turn off Live Import (`--live-import`) to
+fall back to a manual JSON export and upload via Settings → Upload. In Live
+Import mode, only the current capture session's last complete, validated
+snapshot is saved as a ZOD backup on Stop, window close, or Ctrl+C; otherwise
+the existing output file is left untouched. The log and capture statistics
+remain visible in the desktop window.
 
 Exports replace the destination only after the complete JSON has been written.
 Capture failures can still export validated inventory received before the error,
