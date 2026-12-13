@@ -64,6 +64,7 @@ pub struct CaptureSession {
     config: CaptureSessionConfig,
     pair: &'static ProtocolPair,
     recovery: KeyRecovery,
+    #[cfg(test)]
     account: Option<AccountIdentity>,
     active_connection: Option<ConnectionId>,
     retired_connections: BTreeSet<ConnectionId>,
@@ -77,6 +78,7 @@ impl CaptureSession {
             config,
             pair: embedded_pair(),
             recovery: KeyRecovery::default(),
+            #[cfg(test)]
             account: None,
             active_connection: None,
             retired_connections: BTreeSet::new(),
@@ -167,7 +169,10 @@ impl CaptureSession {
         }
         let region = login.region().unwrap_or("?").to_owned();
         self.recovery = login;
-        self.account = Some(account.clone());
+        #[cfg(test)]
+        {
+            self.account = Some(account.clone());
+        }
         self.session_number += 1;
         Some(NewCaptureSession {
             number: self.session_number,
@@ -208,8 +213,7 @@ impl CaptureSession {
         self.recovery.active_pad()
     }
 
-    // Exposed for Live Import consumers (#36) and verified in unit tests.
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub fn account(&self) -> Option<&AccountIdentity> {
         self.account.as_ref()

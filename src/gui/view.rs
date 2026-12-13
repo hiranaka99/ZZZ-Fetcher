@@ -8,7 +8,7 @@ use super::theme::{
 };
 use super::{Desktop, Run};
 use crate::export::{MAX_LEVEL, RarityCounts};
-use crate::inventory::{LiveHealth, OutOfDateReason, Section};
+use crate::inventory::{LiveHealth, Section};
 use crate::pipeline::{CaptureSnapshot, CaptureStage, LiveSnapshot};
 use crate::run::RunReport;
 use chrono::Timelike as _;
@@ -307,12 +307,28 @@ impl Desktop {
                     None,
                     Some("Arrives automatically during login".to_owned()),
                 ),
-                (Stop::Export, CaptureStage::Complete) if self.run_live_import => (
-                    Mark::Waiting,
-                    "On Stop",
-                    None,
-                    Some("Saves validated ZOD backup when stopped".to_owned()),
-                ),
+                (Stop::Export, CaptureStage::Complete) if self.run_live_import => {
+                    if self
+                        .progress
+                        .live
+                        .as_ref()
+                        .is_some_and(|live| !live.has_backup_candidate)
+                    {
+                        (
+                            Mark::Missing,
+                            "Not available",
+                            None,
+                            Some("Requires a verified complete snapshot for ZOD backup".to_owned()),
+                        )
+                    } else {
+                        (
+                            Mark::Waiting,
+                            "On Stop",
+                            None,
+                            Some("Saves validated ZOD backup when stopped".to_owned()),
+                        )
+                    }
+                }
                 (Stop::Export, CaptureStage::Complete) => (Mark::Now, "Saving", None, None),
                 _ => waiting("Waiting"),
             },
@@ -1002,16 +1018,12 @@ fn live_status_lines(live: &LiveSnapshot) -> Vec<(Mark, Color32, String)> {
             Mark::Arrived,
             TEXT,
             format!(
-                "Session {} live (seq {}) · Closing browser leaves capture running · ZOD backup ready for Stop",
+                "Capture session {} live (seq {}) · Closing browser leaves capture running · ZOD backup ready for Stop",
                 live.capture_session, live.published_seq
             ),
         ),
         LiveHealth::OutOfDate { reason, detail, .. } => {
-            let why = match reason {
-                OutOfDateReason::CaptureLoss => "capture packet loss",
-                OutOfDateReason::DecodeError => "message decode error",
-                OutOfDateReason::ValidationError => "inventory validation error",
-            };
+            let why = reason.label();
             let backup = if live.has_backup_candidate {
                 " Earlier validated snapshot from this login will be saved on Stop."
             } else {
@@ -1291,5 +1303,58 @@ mod tests {
         desktop.request_stop();
         assert_eq!(desktop.row(Stop::Export).status, "Saving");
         assert_eq!(desktop.guidance().status, "Stopping Live Import");
+    }
+
+    #[test]
+    fn live_import_export_row_marks_not_available_when_backup_candidate_is_missing() {
+        use crate::inventory::LiveHealth;
+        use crate::pipeline::LiveSnapshot;
+
+        let ctx = egui::Context::default();
+        let opts = crate::run::Options {
+            live_import: true,
+            ..crate::run::Options::default()
+        };
+        let mut desktop = Desktop::new(opts, std::env::temp_dir());
+        let worker = super::super::worker::Worker::spawn(&ctx, |job| {
+            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            super::super::worker::Completion {
+                result: Err("stopped".into()),
+                log_error: None,
+            }
+        })
+        .unwrap();
+        desktop.run_live_import = true;
+        desktop.run = Run::Active(worker);
+        desktop.progress = CaptureSnapshot {
+            stage: CaptureStage::Complete,
+            sections: PerSection {
+                discs: Some(1),
+                agents: Some(1),
+                wengines: Some(1),
+            },
+            live: Some(LiveSnapshot {
+                endpoint: "ws://127.0.0.1:23314/ws".into(),
+                health: LiveHealth::UnverifiableAccount,
+                active_origin: None,
+                standby_clients: 0,
+                capture_session: 1,
+                published_seq: 0,
+                has_backup_candidate: false,
+            }),
+        };
+
+        let export_row = desktop.row(Stop::Export);
+        assert_eq!(export_row.mark, Mark::Missing);
+        assert_eq!(export_row.status, "Not available");
+        assert_eq!(
+            export_row.detail.as_deref(),
+            Some("Requires a verified complete snapshot for ZOD backup")
+        );
+
+        desktop.request_stop();
+        assert_eq!(desktop.row(Stop::Export).status, "Waiting");
     }
 }

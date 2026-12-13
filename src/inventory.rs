@@ -7,7 +7,6 @@ use protocol_pair::{InventoryResponses, ProtocolPair};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::{Index, IndexMut};
-#[allow(unused_imports)] // Re-exported for Live Import consumers (#36) and unit tests.
 pub use tracker::{LiveEvent, LiveHealth, LiveTracker, OutOfDateReason};
 
 /// The three inventory responses a capture collects.

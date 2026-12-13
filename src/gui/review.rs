@@ -64,7 +64,7 @@ const BREAKDOWN: Breakdown = Breakdown {
 /// Events in the form the window's log really shows them.
 const TRANSCRIPT: [&str; 11] = [
     "Synthetic UI preview — no game capture was started.",
-    "21:01:52  INFO Capture started — log into the game and open your inventory",
+    "21:01:52  INFO Capture started — log into the game",
     "21:01:52  INFO PktMon sources: network interfaces only",
     "21:02:30  INFO Login received; region: Europe",
     "21:02:31  INFO Session key recovered",

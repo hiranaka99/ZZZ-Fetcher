@@ -18,7 +18,7 @@ Every protocol assumption below was derived structurally from the bundled 3.4 pr
 - **Current assumption**:
   - Logging into the game delivers all three full responses (`GetEquipDataScRsp` cmd `1336`, `GetWeaponDataScRsp` cmd `5358`, `GetAvatarDataScRsp` cmd `3943`) automatically without opening any inventory screens.
 - **What to verify in real gameplay**:
-  - Log into a live session and remain in the overworld/login landing without opening Drive Discs, W-Engines, or Agents screens.
+  - Log into the game and remain in the overworld/login landing without opening Drive Discs, W-Engines, or Agents screens.
   - Confirm all three sections arrive, session key recovery buffers/releases any early short responses (e.g. `GetWeaponDataScRsp` when `< 32` bytes), and `LiveTracker` reaches `Live` and emits a complete `Snapshot`.
 
 ## 3. Live Play Sync (`PlayerSyncScNotify`, cmd `3283` / `OAJLBEJICNG`)

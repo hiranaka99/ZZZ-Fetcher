@@ -42,7 +42,7 @@ In **Live Import** mode (`--live-import`), capture ignores file-mode auto-stop
 and time limits and keeps running until **Stop capture**, closing the window,
 or pressing Ctrl+C. On exit it closes the WebSocket listener cleanly and saves
 one ZOD JSON backup from the current capture session's last complete, validated
-inventory snapshot; if that session never validated a complete snapshot or
+inventory snapshot; if that capture session never validated a complete snapshot or
 account identity could not be verified, any existing output file is left
 untouched. To fall back manually, turn off Live Import (`--live-import`) and run
 a standard file export, then upload via Settings → Upload. The log and capture
@@ -57,7 +57,7 @@ The app reports progress every five seconds in the live-output pane (or terminal
 in command-line mode) and appends plain-text output and errors to
 `zzz-fetcher.log` (override in More settings → Log and export details, or with
 `--log FILE`). Progress distinguishes
-receiving game packets, reassembling messages, recovering the login/session
+receiving game packets, reassembling messages, recovering the login and session
 keys, and collecting inventory.
 
 The `KCP:` log line separates incoming/outgoing messages and buffered fragments.

@@ -13,6 +13,17 @@ pub enum OutOfDateReason {
     ValidationError,
 }
 
+impl OutOfDateReason {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CaptureLoss => "capture packet loss",
+            Self::DecodeError => "message decode error",
+            Self::ValidationError => "inventory validation error",
+        }
+    }
+}
+
 /// Live Import readiness and health for the active capture session.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum LiveHealth {
@@ -60,20 +71,16 @@ pub struct LiveTracker {
 }
 
 impl LiveTracker {
-    // Exposed for Live Import consumers (#36) and verified in unit tests.
-    #[allow(dead_code)]
     #[must_use]
     pub fn health(&self) -> &LiveHealth {
         &self.health
     }
 
-    #[allow(dead_code)]
     #[must_use]
     pub fn last_good(&self) -> Option<&ValidatedInventory> {
         self.last_good.as_ref()
     }
 
-    #[allow(dead_code)]
     pub fn drain_events(&mut self) -> Vec<LiveEvent> {
         self.events.drain(..).collect()
     }
