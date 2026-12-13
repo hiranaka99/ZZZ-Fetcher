@@ -464,6 +464,23 @@ fn derive_login_layout(
     }
 }
 
+// A 3.4 dismantle notification contained the exact disc UID missing on the
+// next login. Other repeated uint32 lists have the same shape. Require the
+// verified schema so a protocol refresh cannot silently repurpose this field.
+fn verified_disc_removals(cmd: u16, bag_field: u32, bag: &MessageSchema) -> Option<u32> {
+    let field = bag.field(8)?;
+    (cmd == 3283
+        && bag_field == 2
+        && bag.name == "MCNHNCBOFMK"
+        && field.name == "NDNFNDCELJO"
+        && field.ty == "uint32"
+        && field.repeated
+        && field.is_native_type
+        && !field.is_enum
+        && field.xor_value == Some(0))
+    .then_some(field.number)
+}
+
 fn derive_player_sync_layout(
     schemas: &Schemas,
     inventory: &InventoryResponses,
@@ -509,7 +526,12 @@ fn derive_player_sync_layout(
                             .filter(|sf| sf.repeated && sf.ty == wengine_ty)
                             .map(|sf| sf.number),
                     )?;
-                    Some((f.number, discs_field, wengines_field))
+                    Some((
+                        f.number,
+                        discs_field,
+                        wengines_field,
+                        verified_disc_removals(cmd, f.number, sub),
+                    ))
                 }),
         )?;
         let agents_container = unique_one(
@@ -540,7 +562,7 @@ fn derive_player_sync_layout(
             bag_field: bag.0,
             discs_field: bag.1,
             wengines_field: bag.2,
-            removed_discs_field: None,
+            removed_discs_field: bag.3,
             removed_wengines_field: None,
             agents_container_field: agents_container.0,
             agents_field: agents_container.1,
@@ -998,6 +1020,7 @@ mod tests {
         arr.push(json!({
             "name": "BagSync",
             "fields": [
+                { "number": 8, "name": "unrelated_ids", "type": "uint32", "repeated": true, "is_native_type": true, "xor_value": 0 },
                 { "number": 10, "name": "discs", "type": "Disc", "repeated": true, "is_native_type": false, "is_enum": false },
                 { "number": 4, "name": "wengines", "type": "Wengine", "repeated": true, "is_native_type": false, "is_enum": false },
                 { "number": 2, "name": "bag_map", "type": "map<uint32, UnknownEntry>", "repeated": false, "is_native_type": false, "is_enum": false }
@@ -1083,7 +1106,7 @@ mod tests {
                 bag_field: 2,
                 discs_field: 10,
                 wengines_field: 4,
-                removed_discs_field: None,
+                removed_discs_field: Some(8),
                 removed_wengines_field: None,
                 agents_container_field: 10,
                 agents_field: 11,

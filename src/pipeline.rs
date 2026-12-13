@@ -661,6 +661,50 @@ mod tests {
     }
 
     #[test]
+    fn dismantling_a_disc_removes_only_the_reported_copy_before_relogin() {
+        use crate::proto::{FieldValue, UfsField};
+        let (mut pipeline, mut builder) = live_pipeline();
+        let add = builder.player_sync(&[(301, 31041, 0), (302, 31041, 0)], &[], &[]);
+        pipeline.feed_datagram(Direction::Incoming, &add, builder.anchor);
+        pipeline.drain_live_events();
+        let before = pipeline.last_good_inventory().unwrap().clone();
+        assert_eq!(before.discs.len(), 3);
+
+        // Bundled 3.4 bag notification. The packed ID 301 is the only
+        // dismantled disc. Nearby lists are not evidence of removal.
+        let removal = builder.encode_session_msg(
+            3283,
+            &[UfsField {
+                number: 2,
+                value: FieldValue::Message(vec![
+                    UfsField {
+                        number: 8,
+                        value: FieldValue::Bytes(vec![0xad, 0x02]),
+                    },
+                    UfsField {
+                        number: 9,
+                        value: FieldValue::Varint(302),
+                    },
+                    UfsField {
+                        number: 7,
+                        value: FieldValue::Varint(55),
+                    },
+                ]),
+            }],
+        );
+        pipeline.feed_datagram(Direction::Incoming, &removal, builder.anchor);
+        let events = pipeline.drain_live_events();
+        let [LiveEvent::Delta { delta, .. }] = events.as_slice() else {
+            panic!("expected exactly one live removal");
+        };
+        assert_eq!(delta.removed_discs, [301]);
+        let mut expected = before;
+        expected.discs.remove(&301);
+        assert!(pipeline.last_good_inventory() == Some(&expected));
+        assert_eq!(counts(&pipeline), (2, 1, 1));
+    }
+
+    #[test]
     fn late_capture_after_peer_ack_keeps_live_import_current() {
         let (mut pipeline, mut builder) = live_pipeline();
         let (conn, anchor) = (builder.conn, builder.anchor);

@@ -33,10 +33,11 @@ Every protocol assumption below was derived structurally from the bundled 3.4 pr
   - Confirm equipment equips, swaps across agents, and unequips either arrive together in a single `cmd 3283` notify or observe if any action splits across consecutive notifies (which would temporarily violate cross-agent uniqueness in `validate_inventory`).
   - Confirm whether `repeated uint32` fields inside `MCNHNCBOFMK` / `KPLLEIEDNMF` arrive as unpacked varints or proto3 packed `FieldValue::Bytes`.
 
-## 4. Candidate Removal Fields in `MCNHNCBOFMK` (`#7`, `#8`, `#9`, `#13`, `#14`)
+## 4. Gear removals in `MCNHNCBOFMK`
 
 - **Current assumption**:
-  - Bundled 3.4 `PlayerSyncLayout` intentionally sets `removed_discs_field: None` and `removed_wengines_field: None` rather than guessing obfuscated fields.
+  - Verified on 3.4 by dismantling a single Drive Disc and logging in again. Command `3283`, bag `#2`, packed uint32 field `#8` (`NDNFNDCELJO`) contained exactly the one disc UID absent from the next full snapshot. Replay with this mapping produced the same inventory before and after the second login.
+  - `protocol-pair` enables disc removals only for the verified command, bag and field signature. W-Engine removals remain unverified and disabled.
   - `MCNHNCBOFMK` (`cmd 3283` `#2`) exposes seven `repeated uint32` (`xor_value: 0`) candidates, alongside `#13` (`BBNLFICOOAN`, `repeated uint32`) on `KPLLEIEDNMF`:
     - `#5` (`OMIEHJDKPAA`)
     - `#6` (`FLFMKBNGJJP`)
@@ -46,8 +47,8 @@ Every protocol assumption below was derived structurally from the bundled 3.4 pr
     - `#13` (`DEMCKDFIOKD`)
     - `#14` (`AAJFGOLCHOD`)
 - **What to verify in real gameplay**:
-  - Dismantle/salvage Drive Discs and disassemble/consume W-Engines while capturing `cmd 3283` traffic.
-  - Identify which of `#7`, `#8`, `#9`, `#13`, `#14` (or `#5`, `#6`) report removed Drive Disc UIDs vs removed W-Engine UIDs, and verify their wire encoding (packed vs unpacked) before enabling automatic removal extraction in `protocol-pair`.
+  - Verify bulk disc dismantling and confirm that the optimizer removes only the intended copies before the next login.
+  - For W-Engine consumption, compare removed UIDs against the next full inventory and confirm wire encoding before enabling another field. Repeat verification after any relevant schema change.
 
 ## 5. Lock / Trash / Potential Field Candidates
 
