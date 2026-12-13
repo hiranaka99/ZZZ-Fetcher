@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "scenario": "05-confirmed-removal",
+  "description": "Confirmed item removals from dismantling Drive Discs and consuming an extra W-Engine, applied via explicit remove ID lists inside a verified delta.",
+  "steps": [
+    {
+      "step": 1,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Explicitly remove salvaged unequipped discs disc:102 and disc:103 and consumed W-Engine wengine:58 while preserving identical sibling wengine:56 and wengine:57.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000001",
+        "captureSession": 1,
+        "baseSeq": 5,
+        "seq": 6,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": {
+          "remove": ["disc:102", "disc:103"]
+        },
+        "wengines": {
+          "remove": ["wengine:58"]
+        }
+      }
+    }
+  ]
+}

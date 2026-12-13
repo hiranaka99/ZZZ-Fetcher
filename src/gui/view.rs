@@ -8,8 +8,8 @@ use super::theme::{
 };
 use super::{Desktop, Run};
 use crate::export::{MAX_LEVEL, RarityCounts};
-use crate::inventory::Section;
-use crate::pipeline::{CaptureSnapshot, CaptureStage};
+use crate::inventory::{LiveHealth, Section};
+use crate::pipeline::{CaptureSnapshot, CaptureStage, LiveSnapshot};
 use crate::run::RunReport;
 use chrono::Timelike as _;
 use eframe::egui::{self, Color32, RichText, vec2};
@@ -68,81 +68,173 @@ const STEPS: [(&str, &str); 3] = [
     ),
     (
         "Start capture, then log in",
-        "Login and Session key arrive on the board as you enter the game.",
+        "The game sends Drive Discs, Agents and W-Engines automatically during login without opening inventory screens.",
     ),
     (
-        "Open Drive Discs, Agents and W-Engines",
-        "Each screen delivers its section. When all three arrive, the export is saved for Zenless Optimizer → Settings → Upload.",
+        "Export JSON or stream with Live Import",
+        "File mode saves a ZOD JSON once all three sections arrive. Turn on Live Import to keep local Zenless Optimizer updated until Stop, then save a backup.",
     ),
 ];
 
 impl Desktop {
     fn guidance(&self) -> Guidance {
         let (status, color, next_step) = match &self.run {
-            Run::Active(worker) if worker.stopping() => (
-                "Stopping safely",
-                TEXT,
-                "Finishing capture cleanup. Inventory received so far will be saved.",
-            ),
-            Run::Active(_) => match self.progress.stage {
-                CaptureStage::Starting => (
-                    "Starting capture",
+            Run::Active(worker) if worker.stopping() => {
+                if self.run_live_import {
+                    let has_backup = self
+                        .progress
+                        .live
+                        .as_ref()
+                        .is_some_and(|live| live.has_backup_candidate);
+                    (
+                        "Stopping Live Import",
+                        TEXT,
+                        if has_backup {
+                            "Closing WebSocket server and saving this capture session's validated ZOD backup."
+                        } else {
+                            "Closing WebSocket server and finishing cleanup. Any existing export file stays untouched."
+                        },
+                    )
+                } else {
+                    (
+                        "Stopping safely",
+                        TEXT,
+                        "Finishing capture cleanup. Inventory received so far will be saved.",
+                    )
+                }
+            }
+            Run::Active(_) => match self.progress.live.as_ref() {
+                Some(live) => match &live.health {
+                    LiveHealth::WaitingForLogin => (
+                        "Waiting for game login",
+                        TEXT,
+                        "Log into the game now. Initial inventory arrives during login without opening screens; closing the browser leaves capture running.",
+                    ),
+                    LiveHealth::RecoveringKey => (
+                        "Reading game login",
+                        TEXT,
+                        "Keep the game open while the session key is recovered.",
+                    ),
+                    LiveHealth::CollectingInventory => (
+                        "Collecting initial inventory",
+                        TEXT,
+                        "Receiving Drive Discs, Agents and W-Engines during login without opening screens.",
+                    ),
+                    LiveHealth::Live if live.active_origin.is_some() => (
+                        "Live Import active",
+                        SUCCESS,
+                        "Streaming updates to Zenless Optimizer. Closing the browser leaves capture running; choose Stop capture to save a ZOD backup.",
+                    ),
+                    LiveHealth::Live => (
+                        "Live Import ready",
+                        SUCCESS,
+                        "Validated inventory ready. Open Zenless Optimizer on localhost:4200 or 4300 to sync, or choose Stop capture to save a ZOD backup.",
+                    ),
+                    LiveHealth::OutOfDate { .. } => (
+                        "Live Import out of date",
+                        TEXT,
+                        "Log into the game again to collect a fresh snapshot and restore live sync.",
+                    ),
+                    LiveHealth::UnverifiableAccount => (
+                        "Account could not be verified",
+                        TEXT,
+                        "Live Import cannot stream this login. Turn off Live Import and run a standard JSON export.",
+                    ),
+                },
+                None if self.run_live_import => (
+                    "Starting Live Import",
                     TEXT,
-                    "Wait for capture to start before entering the game.",
+                    "Starting local WebSocket server and capture before entering the game.",
                 ),
-                CaptureStage::WaitingForTraffic | CaptureStage::WaitingForLogin => (
-                    "Ready for game login",
-                    TEXT,
-                    "Log into the game now, then open your inventory screens.",
-                ),
-                CaptureStage::RecoveringKey => (
-                    "Reading game login",
-                    TEXT,
-                    "Keep the game open while the login is read.",
-                ),
-                CaptureStage::CollectingInventory => (
-                    "Collecting inventory",
-                    TEXT,
-                    "Open Drive Discs, Agents and W-Engines. Capture stops when all three arrive.",
-                ),
-                CaptureStage::Complete => (
-                    "Finishing export",
-                    SUCCESS,
-                    "All inventory sections received. Saving your export.",
-                ),
+                None => match self.progress.stage {
+                    CaptureStage::Starting => (
+                        "Starting capture",
+                        TEXT,
+                        "Wait for capture to start before entering the game.",
+                    ),
+                    CaptureStage::WaitingForTraffic | CaptureStage::WaitingForLogin => (
+                        "Ready for game login",
+                        TEXT,
+                        "Log into the game now; initial inventory arrives automatically during login.",
+                    ),
+                    CaptureStage::RecoveringKey => (
+                        "Reading game login",
+                        TEXT,
+                        "Keep the game open while the login is read.",
+                    ),
+                    CaptureStage::CollectingInventory => (
+                        "Collecting inventory",
+                        TEXT,
+                        "Receiving Drive Discs, Agents and W-Engines during login without opening screens. Capture stops when all three arrive.",
+                    ),
+                    CaptureStage::Complete => (
+                        "Finishing export",
+                        SUCCESS,
+                        "All inventory sections received. Saving your export.",
+                    ),
+                },
             },
-            Run::Failed(_) => (
-                "Capture could not finish",
-                ERROR,
-                "Check the message below, then start a new capture from the game's login screen.",
-            ),
+            Run::Failed(_) => {
+                if self.run_live_import {
+                    (
+                        "Live Import backup not saved",
+                        ERROR,
+                        "Existing export file was left untouched. Check the message below, or turn off Live Import for a standard JSON export.",
+                    )
+                } else {
+                    (
+                        "Capture could not finish",
+                        ERROR,
+                        "Check the message below, then start a new capture from the game's login screen.",
+                    )
+                }
+            }
             Run::Saved(report) => {
                 // Amber beside the elapsed figure is the live colour, so a
                 // caveat reads in words here; the notes under the board and
                 // the affected row carry the warning mark.
-                let (status, color) = if !report.complete {
-                    ("Partial export saved", TEXT)
-                } else if has_notes(report) {
-                    ("Export saved with notes", TEXT)
+                if report.live_import {
+                    let (status, color) = if has_notes(report) {
+                        ("Backup saved with notes", TEXT)
+                    } else {
+                        ("Live Import backup saved", SUCCESS)
+                    };
+                    (
+                        status,
+                        color,
+                        "Saved the current capture session's last complete, validated ZOD backup. Import in Zenless Optimizer → Settings → Upload if needed.",
+                    )
                 } else {
-                    ("Export saved", SUCCESS)
-                };
-                (
-                    status,
-                    color,
-                    "Import the JSON in Zenless Optimizer → Settings → Upload.",
-                )
+                    let (status, color) = if !report.complete {
+                        ("Partial export saved", TEXT)
+                    } else if has_notes(report) {
+                        ("Export saved with notes", TEXT)
+                    } else {
+                        ("Export saved", SUCCESS)
+                    };
+                    (
+                        status,
+                        color,
+                        "Import the JSON in Zenless Optimizer → Settings → Upload.",
+                    )
+                }
             }
             Run::Idle => {
                 let (status, color) = if self.validation.blocking.is_some() {
                     ("Check capture settings", TEXT)
+                } else if self.settings.options.live_import {
+                    ("Ready for Live Import", TEXT)
                 } else {
                     ("Ready to capture", TEXT)
                 };
                 (
                     status,
                     color,
-                    "Leave the game at its login screen, then choose Start capture.",
+                    if self.settings.options.live_import {
+                        "Leave the game at its login screen, choose Start capture, then open Zenless Optimizer (localhost:4200 or 4300)."
+                    } else {
+                        "Leave the game at its login screen, then choose Start capture."
+                    },
                 )
             }
         };
@@ -177,7 +269,19 @@ impl Desktop {
                 _ => waiting("Upcoming"),
             },
             Run::Active(_) if reached => arrived,
-            Run::Active(worker) if worker.stopping() => waiting("Waiting"),
+            Run::Active(worker) if worker.stopping() => match stop {
+                Stop::Export
+                    if self.run_live_import
+                        && self
+                            .progress
+                            .live
+                            .as_ref()
+                            .is_some_and(|live| live.has_backup_candidate) =>
+                {
+                    (Mark::Now, "Saving", None, None)
+                }
+                _ => waiting("Waiting"),
+            },
             Run::Active(_) => match (stop, self.progress.stage) {
                 (Stop::Login, CaptureStage::Starting) => (
                     Mark::Waiting,
@@ -197,12 +301,34 @@ impl Desktop {
                     None,
                     Some("Keep the game open".to_owned()),
                 ),
-                (Stop::Section(section), CaptureStage::CollectingInventory) => (
+                (Stop::Section(_), CaptureStage::CollectingInventory) => (
                     Mark::Now,
-                    "Waiting for you",
+                    "Receiving",
                     None,
-                    Some(format!("Open {} in the game", section.plural())),
+                    Some("Arrives automatically during login".to_owned()),
                 ),
+                (Stop::Export, CaptureStage::Complete) if self.run_live_import => {
+                    if self
+                        .progress
+                        .live
+                        .as_ref()
+                        .is_some_and(|live| !live.has_backup_candidate)
+                    {
+                        (
+                            Mark::Missing,
+                            "Not available",
+                            None,
+                            Some("Requires a verified complete snapshot for ZOD backup".to_owned()),
+                        )
+                    } else {
+                        (
+                            Mark::Waiting,
+                            "On Stop",
+                            None,
+                            Some("Saves validated ZOD backup when stopped".to_owned()),
+                        )
+                    }
+                }
                 (Stop::Export, CaptureStage::Complete) => (Mark::Now, "Saving", None, None),
                 _ => waiting("Waiting"),
             },
@@ -373,16 +499,38 @@ impl Desktop {
 
     fn advanced_settings(&mut self, ui: &mut egui::Ui) {
         let settings = &mut self.settings;
-        seconds(ui, "Stop after", &mut settings.options.timeout);
+        let live_import = settings.options.live_import;
+        if live_import {
+            ui.label(helper_text(
+                "File export limits apply only when Live Import is off; Live Import runs until Stop.",
+            ));
+            ui.add_space(GROUP_GAP);
+        }
+        ui.add_enabled_ui(!live_import, |ui| {
+            seconds(ui, "Stop after", &mut settings.options.timeout);
+            ui.label(helper_text(
+                "Maximum capture time in file export mode. Set 0 for no time limit.",
+            ));
+            ui.add_space(GROUP_GAP);
+            seconds(
+                ui,
+                "Wait after inventory arrives",
+                &mut settings.options.grace,
+            );
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            let label_id = ui.label(field_label("Live Import port")).id;
+            ui.add(
+                egui::DragValue::new(&mut settings.options.live_port)
+                    .range(1..=u16::MAX)
+                    .speed(1.0),
+            )
+            .labelled_by(label_id);
+        });
         ui.label(helper_text(
-            "Maximum capture time. Set 0 for no time limit.",
+            "Local WebSocket port for Zenless Optimizer (default 23314).",
         ));
-        ui.add_space(GROUP_GAP);
-        seconds(
-            ui,
-            "Wait after inventory arrives",
-            &mut settings.options.grace,
-        );
         ui.add_space(12.0);
         ui.checkbox(&mut settings.record, "Save diagnostic recording");
         ui.label(helper_text("Only needed for troubleshooting."));
@@ -495,12 +643,24 @@ impl Desktop {
                     self.settings
                         .out
                         .edit_filename(ui, "Export file", Picker::Export, &self.cwd);
-                    ui.label(helper_text("Saved only when inventory is available."));
+                    ui.label(helper_text(if self.settings.options.live_import {
+                        "One ZOD backup saved on Stop if valid."
+                    } else {
+                        "Saved only when inventory is available."
+                    }));
+                    ui.add_space(12.0);
+                    ui.checkbox(&mut self.settings.options.live_import, "Live Import");
+                    ui.label(helper_text(format!(
+                        "Stream updates to Zenless Optimizer (ws://127.0.0.1:{}/ws) until Stop.",
+                        self.settings.options.live_port
+                    )));
                 });
                 ui.add_space(18.0);
-                ui.label(helper_text(
-                    "Start at the game's login screen, then open Drive Discs, Agents and W-Engines.",
-                ));
+                ui.label(helper_text(if self.settings.options.live_import {
+                    "Start at the game's login screen. Initial inventory arrives during login, then updates stream until Stop."
+                } else {
+                    "Start at the game's login screen. Initial inventory arrives during login without opening inventory screens."
+                }));
                 self.walkthrough_link(ui);
             });
     }
@@ -517,6 +677,12 @@ impl Desktop {
                     Picker::Export,
                     &self.cwd,
                 );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.settings.options.live_import, "Live Import");
+                ui.label(helper_text(
+                    "Stream updates to local Zenless Optimizer until Stop (inventory arrives during login).",
+                ));
             });
         });
         self.blocking_problem(ui);
@@ -657,6 +823,21 @@ impl Desktop {
             Metrics::WIDE
         };
         ui.scope(|ui| board::show(ui, &self.rows(), metrics, &lit));
+        if matches!(self.run, Run::Active(_))
+            && let Some(live) = self.progress.live.as_ref()
+        {
+            let lines = live_status_lines(live);
+            if !lines.is_empty() {
+                ui.add_space(6.0);
+            }
+            for (mark, color, text) in lines {
+                ui.horizontal_top(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 18.0), egui::Sense::hover());
+                    board::paint_mark(ui.painter(), rect.center(), 5.0, mark);
+                    ui.add(egui::Label::new(helper_text(text).color(color)).wrap());
+                });
+            }
+        }
         if let Run::Saved(report) = &self.run {
             let notes = saved_notes(report);
             if !notes.is_empty() {
@@ -810,9 +991,75 @@ impl Desktop {
     }
 }
 
+/// Live Import connection, health, and recovery lines shown on the board while active.
+fn live_status_lines(live: &LiveSnapshot) -> Vec<(Mark, Color32, String)> {
+    let connection = if let Some(origin) = &live.active_origin {
+        let text = if live.standby_clients > 0 {
+            format!(
+                "Live Import {} · Connected to {origin} ({} standby)",
+                live.endpoint, live.standby_clients
+            )
+        } else {
+            format!("Live Import {} · Connected to {origin}", live.endpoint)
+        };
+        (Mark::Arrived, TEXT, text)
+    } else {
+        (
+            Mark::Next,
+            MUTED,
+            format!(
+                "Live Import {} · Waiting for Zenless Optimizer (http://localhost:4200 or http://localhost:4300)",
+                live.endpoint
+            ),
+        )
+    };
+    let health = match &live.health {
+        LiveHealth::Live => (
+            Mark::Arrived,
+            TEXT,
+            format!(
+                "Capture session {} live (seq {}) · Closing browser leaves capture running · ZOD backup ready for Stop",
+                live.capture_session, live.published_seq
+            ),
+        ),
+        LiveHealth::OutOfDate { reason, detail, .. } => {
+            let why = reason.label();
+            let backup = if live.has_backup_candidate {
+                " Earlier validated snapshot from this login will be saved on Stop."
+            } else {
+                ""
+            };
+            (
+                Mark::Missing,
+                WARNING,
+                format!(
+                    "Out of date ({why}): {detail}. Log into the game again to restore live sync.{backup}"
+                ),
+            )
+        }
+        LiveHealth::UnverifiableAccount => (
+            Mark::Missing,
+            WARNING,
+            "Unverifiable account — live sync and backup disabled for this login. Turn off Live Import and run a standard JSON export.".to_owned(),
+        ),
+        LiveHealth::WaitingForLogin | LiveHealth::RecoveringKey | LiveHealth::CollectingInventory => {
+            let text = if live.capture_session > 0 {
+                format!(
+                    "Capture session {} · Closing browser leaves capture running; Stop saves one validated ZOD backup once ready.",
+                    live.capture_session
+                )
+            } else {
+                "Closing browser leaves capture running; Stop capture saves one validated ZOD backup once a complete login arrives.".to_owned()
+            };
+            (Mark::Waiting, MUTED, text)
+        }
+    };
+    vec![connection, health]
+}
+
 /// Anything about a saved export that the user should read before importing it.
 fn has_notes(report: &RunReport) -> bool {
-    report.skipped > 0 || report.cancelled() || report.failure().is_some()
+    report.skipped > 0 || (!report.live_import && report.cancelled()) || report.failure().is_some()
 }
 
 /// What an exported section is made of, beside its count on the board.
@@ -841,11 +1088,14 @@ fn saved_notes(report: &RunReport) -> Vec<String> {
         );
     }
     if let Some(error) = report.failure() {
-        notes.push(format!(
-            "Capture stopped early: {error}. The inventory received so far was saved."
-        ));
+        let saved_what = if report.live_import {
+            "The last complete, validated inventory was saved."
+        } else {
+            "The inventory received so far was saved."
+        };
+        notes.push(format!("Capture stopped early: {error}. {saved_what}"));
     }
-    if report.cancelled() {
+    if report.cancelled() && !report.live_import {
         notes.push("Capture stopped. The inventory received so far was saved.".to_owned());
     }
     if report.skipped > 0 {
@@ -886,6 +1136,7 @@ mod tests {
         let mut progress = CaptureSnapshot {
             stage: CaptureStage::WaitingForLogin,
             sections: PerSection::default(),
+            live: None,
         };
         assert!(Stop::ALL.into_iter().all(|stop| !reached(&progress, stop)));
         progress.stage = CaptureStage::RecoveringKey;
@@ -908,5 +1159,202 @@ mod tests {
             b: 0,
         };
         assert_eq!(ranks(counts), "S 1,412  ·  A 380  ·  B –");
+    }
+
+    #[test]
+    fn live_import_guidance_status_lines_and_rows_cover_states_and_login_copy() {
+        use crate::inventory::{LiveHealth, OutOfDateReason};
+        use crate::pipeline::LiveSnapshot;
+        use crate::run::CaptureEnd;
+
+        assert!(
+            STEPS
+                .iter()
+                .any(|(_, body)| body.contains("without opening inventory screens"))
+        );
+
+        let cwd = std::env::temp_dir();
+        let opts = crate::run::Options {
+            live_import: true,
+            ..crate::run::Options::default()
+        };
+        let mut desktop = Desktop::new(opts, cwd);
+        desktop.run_live_import = true;
+        assert!(desktop.guidance().next_step.contains("localhost:4200"));
+
+        // Waiting for login / browser
+        let waiting = LiveSnapshot {
+            endpoint: "ws://127.0.0.1:23314/ws".into(),
+            health: LiveHealth::WaitingForLogin,
+            active_origin: None,
+            standby_clients: 0,
+            capture_session: 0,
+            published_seq: 0,
+            has_backup_candidate: false,
+        };
+        let lines = live_status_lines(&waiting);
+        assert!(lines[0].2.contains("ws://127.0.0.1:23314/ws"));
+        assert!(lines[0].2.contains("localhost:4200"));
+        assert!(
+            lines[1]
+                .2
+                .contains("Closing browser leaves capture running")
+        );
+
+        // Live streaming with connected browser + standby
+        let live = LiveSnapshot {
+            endpoint: "ws://127.0.0.1:23314/ws".into(),
+            health: LiveHealth::Live,
+            active_origin: Some("http://localhost:4300".into()),
+            standby_clients: 2,
+            capture_session: 1,
+            published_seq: 3,
+            has_backup_candidate: true,
+        };
+        let live_lines = live_status_lines(&live);
+        assert!(live_lines[0].2.contains("http://localhost:4300"));
+        assert!(live_lines[0].2.contains("2 standby"));
+        assert!(live_lines[1].2.contains("seq 3"));
+
+        // OutOfDate points to logging in again
+        let stale = LiveSnapshot {
+            health: LiveHealth::OutOfDate {
+                reason: OutOfDateReason::CaptureLoss,
+                detail: "missed reads".into(),
+                requires_new_login: true,
+            },
+            ..live.clone()
+        };
+        let stale_lines = live_status_lines(&stale);
+        assert_eq!(stale_lines[1].0, Mark::Missing);
+        assert!(stale_lines[1].2.contains("Log into the game again"));
+
+        // Unverifiable points to JSON fallback
+        let unverifiable = LiveSnapshot {
+            health: LiveHealth::UnverifiableAccount,
+            has_backup_candidate: false,
+            ..live
+        };
+        let unv_lines = live_status_lines(&unverifiable);
+        assert!(unv_lines[1].2.contains("standard JSON export"));
+
+        // Clean Stop in Live Import mode is not flagged as a partial-capture caveat
+        let report = RunReport {
+            out: std::path::PathBuf::from("backup.json"),
+            exported: PerSection {
+                discs: 10,
+                agents: 2,
+                wengines: 3,
+            },
+            breakdown: Default::default(),
+            skipped: 0,
+            complete: true,
+            live_import: true,
+            end: CaptureEnd::Cancelled,
+        };
+        assert!(!has_notes(&report));
+        assert!(saved_notes(&report).is_empty());
+
+        // CollectingInventory row explains automatic delivery during login without opening screens,
+        // and Export row waits on Stop during Live Import runs.
+        let ctx = egui::Context::default();
+        let worker = super::super::worker::Worker::spawn(&ctx, |job| {
+            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            super::super::worker::Completion {
+                result: Err("stopped".into()),
+                log_error: None,
+            }
+        })
+        .unwrap();
+        desktop.run = Run::Active(worker);
+        desktop.progress = CaptureSnapshot {
+            stage: CaptureStage::CollectingInventory,
+            sections: PerSection::default(),
+            live: Some(waiting),
+        };
+        let disc_row = desktop.row(Stop::Section(Section::Discs));
+        assert_eq!(disc_row.status, "Receiving");
+        assert_eq!(
+            disc_row.detail.as_deref(),
+            Some("Arrives automatically during login")
+        );
+
+        desktop.progress = CaptureSnapshot {
+            stage: CaptureStage::Complete,
+            sections: PerSection {
+                discs: Some(1),
+                agents: Some(1),
+                wengines: Some(1),
+            },
+            live: Some(LiveSnapshot {
+                health: LiveHealth::Live,
+                has_backup_candidate: true,
+                endpoint: "ws://127.0.0.1:23314/ws".into(),
+                active_origin: None,
+                standby_clients: 0,
+                capture_session: 1,
+                published_seq: 1,
+            }),
+        };
+        let export_row = desktop.row(Stop::Export);
+        assert_eq!(export_row.status, "On Stop");
+        desktop.request_stop();
+        assert_eq!(desktop.row(Stop::Export).status, "Saving");
+        assert_eq!(desktop.guidance().status, "Stopping Live Import");
+    }
+
+    #[test]
+    fn live_import_export_row_marks_not_available_when_backup_candidate_is_missing() {
+        use crate::inventory::LiveHealth;
+        use crate::pipeline::LiveSnapshot;
+
+        let ctx = egui::Context::default();
+        let opts = crate::run::Options {
+            live_import: true,
+            ..crate::run::Options::default()
+        };
+        let mut desktop = Desktop::new(opts, std::env::temp_dir());
+        let worker = super::super::worker::Worker::spawn(&ctx, |job| {
+            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            super::super::worker::Completion {
+                result: Err("stopped".into()),
+                log_error: None,
+            }
+        })
+        .unwrap();
+        desktop.run_live_import = true;
+        desktop.run = Run::Active(worker);
+        desktop.progress = CaptureSnapshot {
+            stage: CaptureStage::Complete,
+            sections: PerSection {
+                discs: Some(1),
+                agents: Some(1),
+                wengines: Some(1),
+            },
+            live: Some(LiveSnapshot {
+                endpoint: "ws://127.0.0.1:23314/ws".into(),
+                health: LiveHealth::UnverifiableAccount,
+                active_origin: None,
+                standby_clients: 0,
+                capture_session: 1,
+                published_seq: 0,
+                has_backup_candidate: false,
+            }),
+        };
+
+        let export_row = desktop.row(Stop::Export);
+        assert_eq!(export_row.mark, Mark::Missing);
+        assert_eq!(export_row.status, "Not available");
+        assert_eq!(
+            export_row.detail.as_deref(),
+            Some("Requires a verified complete snapshot for ZOD backup")
+        );
+
+        desktop.request_stop();
+        assert_eq!(desktop.row(Stop::Export).status, "Waiting");
     }
 }

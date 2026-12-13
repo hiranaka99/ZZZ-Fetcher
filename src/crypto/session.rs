@@ -11,11 +11,60 @@
 //!    `client_rand ^ server_rand` (big-endian storage).
 
 use crate::crypto::{crandom, mt64, rsa};
-use crate::proto::{UfsField, parse_strict};
+use crate::proto::{UfsField, apply_xor, parse_strict};
 use crate::wire::RawFrame;
 use base64::Engine;
 use protocol_pair::ProtocolPair;
 use std::collections::VecDeque;
+
+/// An account identity verified directly from the bundled login response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedAccount {
+    pub region: String,
+    pub uid: u32,
+}
+
+impl VerifiedAccount {
+    #[must_use]
+    pub fn id(&self) -> String {
+        format!("{}:{}", self.region, self.uid)
+    }
+}
+
+/// Why a capture session's account identity could not be verified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnverifiableReason {
+    MissingAccountUid,
+    FallbackLoginCommand,
+    ProtocolMismatch,
+}
+
+/// Account identity determined for one capture session at login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountIdentity {
+    Verified(VerifiedAccount),
+    Unverifiable {
+        reason: UnverifiableReason,
+        message: String,
+    },
+}
+
+impl AccountIdentity {
+    #[must_use]
+    pub fn verified(&self) -> Option<&VerifiedAccount> {
+        match self {
+            Self::Verified(account) => Some(account),
+            Self::Unverifiable { .. } => None,
+        }
+    }
+
+    fn unverifiable(reason: UnverifiableReason, message: impl Into<String>) -> Self {
+        Self::Unverifiable {
+            reason,
+            message: message.into(),
+        }
+    }
+}
 
 type Pad = [u8; mt64::PAD_SIZE];
 
@@ -82,19 +131,12 @@ impl Handshake {
 }
 
 impl KeyRecovery {
-    /// Recognize a login response in a still-XORed body by testing each
-    /// region's initial pad. RSA decryption of the candidate `server_rand_key`
-    /// field is the validity check, so false positives are effectively
-    /// impossible.
-    ///
-    /// Returns a state that knows its region and server key and is waiting
-    /// to recover the client key.
-    pub fn from_login(
+    fn from_login_fields(
         pair: &ProtocolPair,
         region_filter: Option<&str>,
         raw_body: &[u8],
         anchor: i64,
-    ) -> Option<Self> {
+    ) -> Option<(Self, Vec<UfsField>)> {
         let b64 = base64::engine::general_purpose::STANDARD;
 
         for (region, seed) in pair.regions() {
@@ -115,15 +157,48 @@ impl KeyRecovery {
                 Some(u64::from_le_bytes(plain.as_slice().try_into().ok()?))
             });
             if let Some(server_key) = server_key {
-                return Some(Self::RecoveringKey(Box::new(Handshake {
+                let recovery = Self::RecoveringKey(Box::new(Handshake {
                     region: region.to_owned(),
                     server_key,
                     anchor,
                     pending: VecDeque::new(),
-                })));
+                }));
+                return Some((recovery, fields));
             }
         }
         None
+    }
+
+    /// Recognize a login response in a still-XORed body by testing each
+    /// region's initial pad. RSA decryption of the candidate `server_rand_key`
+    /// field is the validity check, so false positives are effectively
+    /// impossible.
+    ///
+    /// Returns a state that knows its region and server key and is waiting
+    /// to recover the client key.
+    #[cfg(test)]
+    pub fn from_login(
+        pair: &ProtocolPair,
+        region_filter: Option<&str>,
+        raw_body: &[u8],
+        anchor: i64,
+    ) -> Option<Self> {
+        Self::from_login_fields(pair, region_filter, raw_body, anchor).map(|(r, _)| r)
+    }
+
+    /// Recognize a login frame and verify account identity from the bundled
+    /// login schema.
+    pub fn from_login_frame(
+        pair: &ProtocolPair,
+        region_filter: Option<&str>,
+        raw: &RawFrame,
+        anchor: i64,
+    ) -> Option<(Self, AccountIdentity)> {
+        let (recovery, mut fields) =
+            Self::from_login_fields(pair, region_filter, &raw.body, anchor)?;
+        let region = recovery.region().unwrap_or("?");
+        let account = extract_account_identity(pair, region, raw.cmd, &mut fields);
+        Some((recovery, account))
     }
 
     /// The server random key has been extracted (auth handshake seen).
@@ -194,6 +269,78 @@ impl KeyRecovery {
                 }
             },
         }
+    }
+}
+
+fn extract_account_identity(
+    pair: &ProtocolPair,
+    region: &str,
+    cmd: u16,
+    fields: &mut [UfsField],
+) -> AccountIdentity {
+    if cmd != pair.login_command() {
+        return AccountIdentity::unverifiable(
+            UnverifiableReason::FallbackLoginCommand,
+            format!(
+                "login arrived on unbundled command {cmd}; expected {}",
+                pair.login_command()
+            ),
+        );
+    }
+    let login = pair.login();
+    let Some(uid_field) = login.uid_field else {
+        return AccountIdentity::unverifiable(
+            UnverifiableReason::ProtocolMismatch,
+            "bundled protocol does not identify login account UID field",
+        );
+    };
+    let Some(schema) = pair.schema_by_cmd(cmd) else {
+        return AccountIdentity::unverifiable(
+            UnverifiableReason::ProtocolMismatch,
+            format!("missing schema for login command {cmd}"),
+        );
+    };
+    if let Err(err) = apply_xor(fields, pair, schema) {
+        return AccountIdentity::unverifiable(
+            UnverifiableReason::ProtocolMismatch,
+            format!("login protobuf schema mismatch: {err}"),
+        );
+    }
+    if let Some(status_field) = login.status_field
+        && let Some(field) = fields.iter().rev().find(|f| f.number == status_field)
+    {
+        let Some(status) = field.as_varint() else {
+            return AccountIdentity::unverifiable(
+                UnverifiableReason::ProtocolMismatch,
+                "invalid login response status wire type",
+            );
+        };
+        if status != 0 {
+            return AccountIdentity::unverifiable(
+                UnverifiableReason::MissingAccountUid,
+                format!("login response returned status {}", status.cast_signed()),
+            );
+        }
+    }
+    match fields.iter().rev().find(|f| f.number == uid_field) {
+        None => AccountIdentity::unverifiable(
+            UnverifiableReason::MissingAccountUid,
+            "login response omitted account UID",
+        ),
+        Some(field) => match field.as_u32() {
+            None => AccountIdentity::unverifiable(
+                UnverifiableReason::ProtocolMismatch,
+                "login account UID field has unexpected wire type or overflow",
+            ),
+            Some(0) => AccountIdentity::unverifiable(
+                UnverifiableReason::MissingAccountUid,
+                "login response carried zero account UID",
+            ),
+            Some(uid) => AccountIdentity::Verified(VerifiedAccount {
+                region: region.to_owned(),
+                uid,
+            }),
+        },
     }
 }
 
@@ -273,5 +420,115 @@ mod tests {
         );
         assert!(recovery.authed());
         assert!(!recovery.ready());
+    }
+
+    #[test]
+    fn login_account_identity_requires_bundled_command_zero_status_and_nonzero_uid() {
+        use crate::testutil::login_body_with_account;
+        let pair = embedded_pair();
+        let anchor: i64 = 1_750_000_000;
+        let server_key: u64 = 0x1111_2222_3333_4444;
+        let cmd = pair.login_command();
+
+        // Verified: bundled command, zero status (omitted or explicit), nonzero UID.
+        let raw = RawFrame {
+            cmd,
+            body: login_body_with_account("Europe", server_key, Some(10001234), Some(0)),
+        };
+        let (_, account) = KeyRecovery::from_login_frame(pair, None, &raw, anchor).unwrap();
+        assert_eq!(
+            account,
+            AccountIdentity::Verified(VerifiedAccount {
+                region: "Europe".into(),
+                uid: 10001234,
+            })
+        );
+        assert_eq!(
+            account.verified().map(VerifiedAccount::id).as_deref(),
+            Some("Europe:10001234")
+        );
+
+        // Missing or zero UID -> Unverifiable(MissingAccountUid).
+        let raw_missing = RawFrame {
+            cmd,
+            body: login_body("Europe", server_key),
+        };
+        let (_, account) = KeyRecovery::from_login_frame(pair, None, &raw_missing, anchor).unwrap();
+        assert!(matches!(
+            account,
+            AccountIdentity::Unverifiable {
+                reason: UnverifiableReason::MissingAccountUid,
+                ..
+            }
+        ));
+
+        let raw_zero = RawFrame {
+            cmd,
+            body: login_body_with_account("Europe", server_key, Some(0), Some(0)),
+        };
+        let (_, account) = KeyRecovery::from_login_frame(pair, None, &raw_zero, anchor).unwrap();
+        assert!(matches!(
+            account,
+            AccountIdentity::Unverifiable {
+                reason: UnverifiableReason::MissingAccountUid,
+                ..
+            }
+        ));
+
+        // Nonzero status -> Unverifiable even if UID is populated.
+        let raw_err = RawFrame {
+            cmd,
+            body: login_body_with_account("Europe", server_key, Some(10001234), Some(1)),
+        };
+        let (_, account) = KeyRecovery::from_login_frame(pair, None, &raw_err, anchor).unwrap();
+        assert!(matches!(
+            account,
+            AccountIdentity::Unverifiable {
+                reason: UnverifiableReason::MissingAccountUid,
+                ..
+            }
+        ));
+
+        // Fallback login command -> Unverifiable(FallbackLoginCommand) even with UID field.
+        let raw_fallback = RawFrame {
+            cmd: 60000,
+            body: login_body_with_account("Europe", server_key, Some(10001234), Some(0)),
+        };
+        let (_, account) =
+            KeyRecovery::from_login_frame(pair, None, &raw_fallback, anchor).unwrap();
+        assert!(matches!(
+            account,
+            AccountIdentity::Unverifiable {
+                reason: UnverifiableReason::FallbackLoginCommand,
+                ..
+            }
+        ));
+
+        // Corrupt UID wire type on bundled login command -> ProtocolMismatch.
+        let (_, seed) = pair.regions().find(|(name, _)| *name == "Europe").unwrap();
+        let mut mismatch_plain = login_body("Europe", server_key);
+        mt64::xor_with_pad(&mut mismatch_plain, &mt64::generate_pad(seed, false));
+        let uid_field = pair.login().uid_field.unwrap();
+        crate::proto::write_tag(&mut mismatch_plain, uid_field, 2);
+        crate::proto::write_varint(&mut mismatch_plain, 3);
+        mismatch_plain.extend_from_slice(b"bad");
+        mt64::xor_with_pad(&mut mismatch_plain, &mt64::generate_pad(seed, false));
+        let (_, account) = KeyRecovery::from_login_frame(
+            pair,
+            None,
+            &RawFrame {
+                cmd,
+                body: mismatch_plain,
+            },
+            anchor,
+        )
+        .unwrap();
+        assert!(matches!(
+            account,
+            AccountIdentity::Unverifiable {
+                reason: UnverifiableReason::ProtocolMismatch,
+                ..
+            }
+        ));
     }
 }

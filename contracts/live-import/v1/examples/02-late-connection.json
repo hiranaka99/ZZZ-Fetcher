@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 1,
+  "scenario": "02-late-connection",
+  "description": "Preview-origin browser tab connects after login and prior deltas already advanced captureSession 1 to seq 3, receives a complete snapshot at seq 3, then receives seq 4.",
+  "steps": [
+    {
+      "step": 1,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "Server greets late-connecting tab on preview origin.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "hello",
+        "runId": "run-10000000-0000-4000-8000-000000000002",
+        "clientId": "client-1",
+        "serverName": "ZZZ-Fetcher",
+        "serverVersion": "1.4.2",
+        "gameVersion": "3.4",
+        "optimizerVersion": "1.15.0+zo"
+      }
+    },
+    {
+      "step": 2,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "No other tab is connected, so late tab acquires the active lease.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "lease",
+        "runId": "run-10000000-0000-4000-8000-000000000002",
+        "role": "active",
+        "activeOrigin": "http://localhost:4300",
+        "activeClientId": "client-1"
+      }
+    },
+    {
+      "step": 3,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "Status reports ready state at latestSeq 3 for verified account.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000002",
+        "captureSession": 1,
+        "state": "ready",
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "latestSeq": 3
+      }
+    },
+    {
+      "step": 4,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "Server sends complete validated snapshot representing state at seq 3.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "snapshot",
+        "runId": "run-10000000-0000-4000-8000-000000000002",
+        "captureSession": 1,
+        "seq": 3,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": [
+          {
+            "id": "disc:100",
+            "setKey": "WoodpeckerElectro",
+            "slotKey": "1",
+            "level": 15,
+            "rarity": "S",
+            "mainStatKey": "hp",
+            "location": "Nekomata",
+            "substats": [
+              { "key": "crit_", "upgrades": 2 },
+              { "key": "atk_", "upgrades": 1 },
+              { "key": "def", "upgrades": 2 },
+              { "key": "def_", "upgrades": 3 }
+            ]
+          },
+          {
+            "id": "disc:103",
+            "setKey": "SwingJazz",
+            "slotKey": "6",
+            "level": 0,
+            "rarity": "S",
+            "mainStatKey": "enerRegen_",
+            "location": "",
+            "substats": [
+              { "key": "atk_", "upgrades": 1 },
+              { "key": "crit_", "upgrades": 1 },
+              { "key": "hp_", "upgrades": 1 }
+            ]
+          }
+        ],
+        "wengines": [
+          {
+            "id": "wengine:55",
+            "key": "LunarPleniluna",
+            "level": 60,
+            "modification": 5,
+            "phase": 5,
+            "location": "Nekomata"
+          }
+        ],
+        "agents": [
+          {
+            "id": "Nekomata",
+            "key": "Nekomata",
+            "specialty": "attack",
+            "level": 60,
+            "promotion": 5,
+            "mindscape": 3,
+            "core": 6,
+            "basic": 12,
+            "special": 11,
+            "dodge": 10,
+            "chain": 12,
+            "assist": 9
+          }
+        ]
+      }
+    },
+    {
+      "step": 5,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
+      "note": "Subsequent delta chains from baseSeq 3 to seq 4.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "delta",
+        "runId": "run-10000000-0000-4000-8000-000000000002",
+        "captureSession": 1,
+        "baseSeq": 3,
+        "seq": 4,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "discs": {
+          "upsert": [
+            {
+              "id": "disc:103",
+              "setKey": "SwingJazz",
+              "slotKey": "6",
+              "level": 3,
+              "rarity": "S",
+              "mainStatKey": "enerRegen_",
+              "location": "",
+              "substats": [
+                { "key": "atk_", "upgrades": 1 },
+                { "key": "crit_", "upgrades": 1 },
+                { "key": "hp_", "upgrades": 1 },
+                { "key": "crit_dmg_", "upgrades": 1 }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

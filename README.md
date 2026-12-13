@@ -4,7 +4,7 @@ Export your **Zenless Zone Zero** Agents, Drive Discs, and W-Engines to
 [Zenless Optimizer](https://frzyc.github.io/zenless-optimizer/) in one JSON file.
 Equipped items stay linked to their Agents.
 
-**[Download ZZZ-Fetcher for Windows](https://github.com/hiranaka99/ZZZ-Fetcher/releases/latest)** · [Quick start](#export-your-inventory) · [Troubleshooting](#troubleshooting) · [Changelog](CHANGELOG.md)
+**[Download ZZZ-Fetcher for Windows](https://github.com/hiranaka99/ZZZ-Fetcher/releases/latest)** · [Quick start](#export-your-inventory) · [Live Import](#live-import-optional) · [Troubleshooting](#troubleshooting) · [Changelog](CHANGELOG.md)
 
 ![ZZZ-Fetcher showing a saved export with sample data for 912 Drive Discs, 34 Agents, and 118 W-Engines](docs/zzz-fetcher.png)
 
@@ -24,12 +24,40 @@ and save it in a folder you can write to. The app runs on its own without instal
    the app saves `zzz_export.json` beside the executable. Use **Browse…** to change it.
 3. **Click Start capture.** Wait for **Ready for game login**, then log in to the game.
 4. **Wait for the inventory to arrive.** The game sends your inventory during login.
-   You can leave the inventory screens closed even if a row says **Waiting for you**.
+   You can leave the inventory screens closed.
    Once Drive Discs, Agents, and W-Engines all show **Arrived**, the app stops
    automatically and saves your export.
 5. **Import the file.** When you see **Export saved**, click **Open export folder**.
    In [Zenless Optimizer](https://frzyc.github.io/zenless-optimizer/), go to
    **Settings → Upload** and select the JSON file.
+
+## Live Import (optional)
+
+Tick **Live Import** in the setup panel before starting a run to stream your
+inventory directly to local Zenless Optimizer (`http://localhost:4200` or
+`http://localhost:4300`) over `ws://127.0.0.1:23314/ws` without uploading a file:
+
+1. **Leave the game at its login screen**, tick **Live Import**, and click **Start capture**.
+2. **Open local Zenless Optimizer** (`http://localhost:4200` or `http://localhost:4300`)
+   and enable Live Import (you can connect before or after logging into the game).
+3. **Log in to the game.** Drive Discs, Agents, and W-Engines arrive automatically
+   without opening inventory screens. After the initial snapshot validates, updates
+   stream as you upgrade gear, equip/unequip items, or dismantle.
+4. **Single-tab coordination.** Only one browser tab across `localhost:4200` and
+   `localhost:4300` holds the active lease at a time; extra tabs wait on standby
+   and take over if the active tab disconnects or releases its lease.
+5. **Browser disconnects vs. capture gaps.** Closing or refreshing the browser
+   leaves capture running so a returning tab resyncs from the latest validated
+   snapshot. If game packet loss or a validation error marks Live Import **Out of date**,
+   log in to the game again so a new capture session collects a fresh snapshot.
+6. **Stopping safely saves one backup.** Live Import ignores auto-stop and runs
+   until you click **Stop capture**, close the window, or press Ctrl+C. On Stop,
+   ZZZ-Fetcher closes the WebSocket listener cleanly and saves **one** ZOD JSON
+   backup from the current capture session's last complete, validated snapshot; if no
+   valid snapshot arrived in that capture session, any existing export file is left untouched.
+7. **Manual JSON fallback.** If an account identity cannot be verified
+   (**Unverifiable account**), turn off **Live Import**, run a standard file
+   export, and upload the JSON via **Settings → Upload**.
 
 ## What to check after import
 
@@ -47,6 +75,8 @@ and save it in a folder you can write to. The app runs on its own without instal
 | **Login** arrived but **Session key** is pending | Open **More settings… → Session key recovery**, widen the search window, and retry with a fresh login. |
 | A section says **Not received** | Return to the login screen, start a new capture, then log in again. Stopping early can save a partial export. |
 | The app can’t save a file | Choose an existing writable folder with **Browse…**. Check the log destination under **More settings… → Log and export details** too. |
+| Live Import says **Out of date** | Return to the login screen and log in again so a new capture session collects a fresh snapshot. |
+| Live Import says **Unverifiable account** | Turn off **Live Import**, run a standard file export, and upload the JSON via **Settings → Upload**. |
 
 If no inventory arrives, the app leaves any previous export untouched. Use
 **Log folder** to find `zzz-fetcher.log` and check what happened during the latest run.
@@ -67,7 +97,7 @@ Keep diagnostic recordings private because they can contain sensitive session da
 
 ## More information
 
-[Command-line options](docs/reference.md#command-line) · [How capture works](docs/reference.md#how-capture-works) · [Build and test](docs/reference.md#build-and-test) · [Asset maintenance](assets/README.md)
+[Command-line options](docs/reference.md#command-line) · [How capture works](docs/reference.md#how-capture-works) · [Build and test](docs/reference.md#build-and-test) · [Live Import contract](docs/live-import-contract.md) · [Asset maintenance](assets/README.md)
 
 Inspired by [reliquary-archiver](https://github.com/IceDynamix/reliquary-archiver)
 and [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture).

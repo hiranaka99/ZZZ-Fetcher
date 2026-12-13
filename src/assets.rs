@@ -9,20 +9,31 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-/// Game version targeted by the protocol pair embedded in this executable.
-#[cfg(windows)]
-pub fn game_version() -> &'static str {
-    #[derive(Deserialize)]
-    struct VersionMetadata<'a> {
-        #[serde(rename = "gameVersion")]
-        game_version: &'a str,
-    }
-    static VERSION: LazyLock<&str> = LazyLock::new(|| {
-        serde_json::from_str::<VersionMetadata<'_>>(include_str!("../assets/lock.json"))
-            .expect("invalid game version in assets/lock.json")
-            .game_version
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LockMetadata<'a> {
+    game_version: &'a str,
+    optimizer_version: &'a str,
+}
+
+fn lock_metadata() -> &'static LockMetadata<'static> {
+    static META: LazyLock<LockMetadata<'static>> = LazyLock::new(|| {
+        serde_json::from_str::<LockMetadata<'_>>(include_str!("../assets/lock.json"))
+            .expect("invalid version metadata in assets/lock.json")
     });
-    *VERSION
+    &META
+}
+
+/// Game version targeted by the protocol pair embedded in this executable.
+#[must_use]
+pub fn game_version() -> &'static str {
+    lock_metadata().game_version
+}
+
+/// Zenless Optimizer version pinned by `assets/lock.json`.
+#[must_use]
+pub fn optimizer_version() -> &'static str {
+    lock_metadata().optimizer_version
 }
 
 /// The protocol pair embedded in this executable, parsed and checked once.
@@ -53,7 +64,7 @@ pub struct CharacterMetadata {
     pub key: String,
     pub specialty: Specialty,
 }
-#[derive(Debug, Clone, Copy, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Specialty {
     Attack,
@@ -85,5 +96,18 @@ mod tests {
     #[test]
     fn embedded_pair_loads() {
         assert!(super::embedded_pair().regions().next().is_some());
+    }
+
+    #[test]
+    fn pinned_versions_load_from_lock() {
+        let lock: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/lock.json")).unwrap();
+        assert_eq!(super::game_version(), lock["gameVersion"].as_str().unwrap());
+        assert_eq!(
+            super::optimizer_version(),
+            lock["optimizerVersion"].as_str().unwrap()
+        );
+        assert!(!super::game_version().trim().is_empty());
+        assert!(!super::optimizer_version().trim().is_empty());
     }
 }

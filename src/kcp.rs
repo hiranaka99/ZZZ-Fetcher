@@ -153,14 +153,26 @@ impl KcpStreams {
         self.outgoing.remove(&connection);
     }
 
-    /// Count buffered fragments held for `connection` in `direction`.
-    #[must_use]
-    pub fn buffered(&self, connection: ConnectionId, direction: Direction) -> usize {
+    fn stream(&self, connection: ConnectionId, direction: Direction) -> Option<&Stream> {
         let streams = match direction {
             Direction::Incoming => &self.incoming,
             Direction::Outgoing => &self.outgoing,
         };
-        streams.get(&connection).map_or(0, Stream::buffered)
+        streams.get(&connection)
+    }
+
+    /// Count buffered fragments held for `connection` in `direction`.
+    #[must_use]
+    pub fn buffered(&self, connection: ConnectionId, direction: Direction) -> usize {
+        self.stream(connection, direction)
+            .map_or(0, Stream::buffered)
+    }
+
+    /// Count capture gaps skipped for `connection` in `direction`.
+    #[must_use]
+    pub fn recovered_gaps(&self, connection: ConnectionId, direction: Direction) -> u64 {
+        self.stream(connection, direction)
+            .map_or(0, |s| s.recovered_gaps)
     }
 
     pub fn diagnostics(&self) -> Diagnostics {
@@ -746,5 +758,39 @@ mod tests {
 
         assert_eq!(kcp.buffered(conn_b, Direction::Incoming), 0);
         assert_eq!(kcp.buffered(conn_b, Direction::Outgoing), 0);
+    }
+
+    #[test]
+    fn recovered_gaps_tracks_each_connection_and_direction_independently() {
+        let mut kcp = KcpStreams::new();
+        let conn_a = ConnectionId {
+            conversation: 1,
+            token: 2,
+        };
+        let conn_b = ConnectionId {
+            conversation: 3,
+            token: 4,
+        };
+
+        assert_eq!(kcp.recovered_gaps(conn_a, Direction::Incoming), 0);
+        assert_eq!(kcp.recovered_gaps(conn_a, Direction::Outgoing), 0);
+
+        // Outgoing gap on conn_a does not count as incoming gap on conn_a.
+        kcp.receive(&testutil::push(conn_a, 0, 0, b"out0"), Direction::Outgoing);
+        kcp.receive(&testutil::push(conn_a, 2, 0, b"out2"), Direction::Outgoing);
+        kcp.receive(&testutil::ack(conn_a, 2, 3), Direction::Incoming);
+        assert_eq!(kcp.recovered_gaps(conn_a, Direction::Outgoing), 1);
+        assert_eq!(kcp.recovered_gaps(conn_a, Direction::Incoming), 0);
+        assert_eq!(kcp.recovered_gaps(conn_b, Direction::Incoming), 0);
+
+        // Incoming gap on conn_b does not count on conn_a.
+        kcp.receive(&testutil::push(conn_b, 0, 0, b"in0"), Direction::Incoming);
+        kcp.receive(&testutil::push(conn_b, 2, 0, b"in2"), Direction::Incoming);
+        kcp.receive(&testutil::ack(conn_b, 2, 3), Direction::Outgoing);
+        assert_eq!(kcp.recovered_gaps(conn_b, Direction::Incoming), 1);
+        assert_eq!(kcp.recovered_gaps(conn_a, Direction::Incoming), 0);
+
+        kcp.forget(conn_b);
+        assert_eq!(kcp.recovered_gaps(conn_b, Direction::Incoming), 0);
     }
 }

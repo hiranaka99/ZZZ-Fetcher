@@ -11,9 +11,14 @@ See the [quick start](../README.md#export-your-inventory) for desktop instructio
 # Advanced console use: explicit options run without the UI.
 # Ctrl+C stops live capture; --gui instead prefills the desktop controls.
 .\ZZZ-Fetcher.exe --timeout 600
-.\ZZZ-Fetcher.exe --gui --region Asia
+.\ZZZ-Fetcher.exe --live-import
+.\ZZZ-Fetcher.exe --live-import --live-port 23314 -o backup.json
+.\ZZZ-Fetcher.exe --gui --live-import --region Asia
 
 # Useful flags:
+--live-import            # stream verified updates over ws://127.0.0.1:<port>/ws
+                         # to local Zenless Optimizer until Stop / Ctrl+C
+--live-port 23314        # WebSocket port when --live-import is active (default 23314)
 --region Asia            # only accept this region's initial pad
                          # (Europe, America, Asia, TW,HK,MO)
                          # The login token response is required in every region.
@@ -29,9 +34,19 @@ cannot be decoded — widen `--brute-window` or pin `--anchor` to roughly when
 you logged in. Live capture uses the timestamp of the observed login response.
 
 If no inventory can be exported, the desktop UI reports an error and leaves the
-output file untouched; command-line mode returns a failing exit code. If only part
-of the inventory was received, the app exports the available items and reports a
-warning. The log and capture statistics remain visible in the desktop window.
+output file untouched; command-line mode returns a failing exit code. In standard
+file mode, if only part of the inventory was received, the app exports the
+available items and reports a warning.
+
+In **Live Import** mode (`--live-import`), capture ignores file-mode auto-stop
+and time limits and keeps running until **Stop capture**, closing the window,
+or pressing Ctrl+C. On exit it closes the WebSocket listener cleanly and saves
+one ZOD JSON backup from the current capture session's last complete, validated
+inventory snapshot; if that capture session never validated a complete snapshot or
+account identity could not be verified, any existing output file is left
+untouched. To fall back manually, turn off Live Import (`--live-import`) and run
+a standard file export, then upload via Settings → Upload. The log and capture
+statistics remain visible in the desktop window.
 
 Exports replace the destination only after the complete JSON has been written.
 Capture failures can still export validated inventory received before the error,
@@ -42,7 +57,7 @@ The app reports progress every five seconds in the live-output pane (or terminal
 in command-line mode) and appends plain-text output and errors to
 `zzz-fetcher.log` (override in More settings → Log and export details, or with
 `--log FILE`). Progress distinguishes
-receiving game packets, reassembling messages, recovering the login/session
+receiving game packets, reassembling messages, recovering the login and session
 keys, and collecting inventory.
 
 The `KCP:` log line separates incoming/outgoing messages and buffered fragments.
@@ -83,9 +98,14 @@ change may still require updating the bundled assets.
    pad from it (`std::mt19937_64`, 4096 bytes). The session pad is derived by
    brute-forcing the session-key time offset around the capture anchor.
 4. **Extraction** — `GetEquipDataScRsp` (discs), `GetWeaponDataScRsp`
-   (wengines), `GetAvatarDataScRsp` (agents + equipped discs/wengines).
-5. **Export** — game ids mapped to zenless-optimizer keys via vendored
-   datamine maps; ZOD JSON written.
+   (wengines), `GetAvatarDataScRsp` (agents + equipped discs/wengines), plus
+   `PlayerSyncScNotify` incremental updates during play. All three initial
+   sections arrive during login without opening inventory screens.
+5. **Export & Live Import** — game ids mapped to zenless-optimizer keys via
+   vendored datamine maps; either ZOD JSON written in file mode or verified
+   snapshots/deltas streamed over `ws://127.0.0.1:23314/ws` in opt-in Live
+   Import mode (see [Live Import contract](live-import-contract.md) and
+   [gameplay verification](live-import-gameplay-verification.md)).
 
 ## Game updates
 
@@ -114,6 +134,8 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings  # CI lint 
 cargo build --release --locked             # target/release/zzz-fetcher.exe only
 cargo xtask update-assets --check          # offline snapshot validation
 cargo xtask generate-fixture --check       # independent fixture validation
+cargo xtask check-live-contract            # Live Import v1 JSON Schema + Rust validator
+node contracts/live-import/v1/verify.mjs   # independent JS contract verification
 ```
 
 The Windows SDK resource compiler is required to embed the administrator and

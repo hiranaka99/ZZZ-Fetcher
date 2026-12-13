@@ -3,9 +3,12 @@
 
 mod capture_session;
 
-use crate::assets::embedded_pair;
+use crate::assets::{IdMaps, embedded_pair};
+use crate::export::ValidatedInventory;
 use crate::frame::Direction;
-use crate::inventory::{Inventory, InventoryEvent, PerSection};
+use crate::inventory::{
+    Inventory, InventoryEvent, LiveEvent, LiveHealth, LiveTracker, PerSection, Section,
+};
 use crate::kcp::{ConnectionId, KcpStreams};
 use crate::wire::{self, Message, RawFrame};
 use capture_session::{CaptureSession, FrameOutcome, Phase};
@@ -25,12 +28,25 @@ pub enum CaptureStage {
     Complete,
 }
 
+/// Live Import connection and session status attached to a snapshot when active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSnapshot {
+    pub endpoint: String,
+    pub health: LiveHealth,
+    pub active_origin: Option<String>,
+    pub standby_clients: usize,
+    pub capture_session: u64,
+    pub published_seq: u64,
+    pub has_backup_candidate: bool,
+}
+
 /// A small, account-free snapshot for the desktop status. No log parsing.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureSnapshot {
     pub stage: CaptureStage,
     /// Item count per section; `None` until that section's response arrives.
     pub sections: PerSection<Option<usize>>,
+    pub live: Option<LiveSnapshot>,
 }
 
 #[derive(Debug, Default)]
@@ -52,6 +68,8 @@ pub struct Pipeline {
     kcp: KcpStreams,
     pair: &'static ProtocolPair,
     inventory: Inventory,
+    live_tracker: LiveTracker,
+    last_active_gaps: u64,
     pub stats: Stats,
 }
 
@@ -63,6 +81,8 @@ impl Pipeline {
             kcp: KcpStreams::new(),
             pair: embedded_pair(),
             inventory: Inventory::default(),
+            live_tracker: LiveTracker::default(),
+            last_active_gaps: 0,
             stats: Stats::default(),
         }
     }
@@ -83,6 +103,7 @@ impl Pipeline {
                 arrival_unix,
             );
         }
+        self.check_active_kcp_gaps();
     }
 
     fn process_message(
@@ -110,6 +131,10 @@ impl Pipeline {
                         self.kcp.forget(retired);
                     }
                     self.inventory = Inventory::default();
+                    self.last_active_gaps =
+                        self.kcp.recovered_gaps(connection, Direction::Incoming);
+                    self.live_tracker
+                        .on_login(started.number, started.account.clone());
                     tracing::info!(
                         "auth: region={}; capture session {}",
                         started.region,
@@ -118,11 +143,32 @@ impl Pipeline {
                 }
             }
             FrameOutcome::Frames(frames) => {
+                self.check_active_kcp_gaps();
+                if self.capture_session.session_pad().is_some() {
+                    self.live_tracker.on_key_ready();
+                }
                 for raw in frames {
                     self.decode(&raw);
                 }
             }
         }
+    }
+
+    fn check_active_kcp_gaps(&mut self) {
+        let Some(connection) = self.capture_session.active_connection() else {
+            return;
+        };
+        let gaps = self.kcp.recovered_gaps(connection, Direction::Incoming);
+        if gaps > self.last_active_gaps {
+            self.last_active_gaps = gaps;
+            self.live_tracker
+                .note_capture_loss("incoming KCP capture gap on active connection");
+        }
+    }
+
+    fn is_live_inventory_command(&self, cmd: u16) -> bool {
+        Section::of_command(cmd, self.pair.inventory()).is_some()
+            || self.pair.player_sync().is_some_and(|sync| sync.cmd == cmd)
     }
 
     fn decode(&mut self, raw: &RawFrame) {
@@ -133,12 +179,16 @@ impl Pipeline {
                     if let Err(error) = self.extract(&msg) {
                         self.stats.failed_decodes += 1;
                         tracing::warn!("inventory rejected: {error}");
+                        self.live_tracker.note_decode_error(error);
                     }
                 }
                 Ok(None) => self.stats.decoded_messages += 1,
                 Err(error) => {
                     self.stats.failed_decodes += 1;
                     tracing::debug!(command = raw.cmd, %error, "message decode failed");
+                    if self.is_live_inventory_command(raw.cmd) {
+                        self.live_tracker.note_decode_error(error.to_string());
+                    }
                 }
             }
         }
@@ -146,13 +196,35 @@ impl Pipeline {
 
     fn extract(&mut self, msg: &Message) -> Result<(), String> {
         if let Some(event) = InventoryEvent::decode(msg, self.pair)? {
-            self.inventory.apply(event);
+            self.inventory.apply(event.clone());
+            self.live_tracker.on_inventory_event(event, IdMaps::get());
         }
         Ok(())
     }
 
     pub fn region(&self) -> Option<&str> {
         self.capture_session.region()
+    }
+
+    #[cfg(test)]
+    pub fn account(&self) -> Option<&crate::crypto::session::AccountIdentity> {
+        self.capture_session.account()
+    }
+
+    pub fn live_health(&self) -> &LiveHealth {
+        self.live_tracker.health()
+    }
+
+    pub fn last_good_inventory(&self) -> Option<&ValidatedInventory> {
+        self.live_tracker.last_good()
+    }
+
+    pub fn drain_live_events(&mut self) -> Vec<LiveEvent> {
+        self.live_tracker.drain_events()
+    }
+
+    pub fn note_capture_loss(&mut self, detail: impl Into<String>) {
+        self.live_tracker.note_capture_loss(detail);
     }
 
     pub fn capture_session_number(&self) -> u64 {
@@ -184,6 +256,7 @@ impl Pipeline {
         CaptureSnapshot {
             stage: self.stage(),
             sections: self.inventory.coverage(),
+            live: None,
         }
     }
 
@@ -262,7 +335,7 @@ impl Pipeline {
 mod tests {
     use super::*;
     use crate::assets::IdMaps;
-    use crate::testutil::fixture;
+    use crate::testutil::{LiveSessionBuilder, fixture};
 
     fn counts(pipeline: &Pipeline) -> (usize, usize, usize) {
         let counts = pipeline.inventory().counts();
@@ -463,5 +536,283 @@ mod tests {
         );
         assert!(pipeline.kcp.diagnostics().buffered_incoming > 0);
         assert_collecting_without_missing_fragments(&pipeline);
+    }
+
+    #[test]
+    fn live_import_streams_verified_snapshot_deltas_and_ignores_repeats() {
+        use crate::crypto::session::{AccountIdentity, VerifiedAccount};
+        use crate::inventory::{LiveEvent, LiveHealth};
+
+        let anchor = 1_750_000_000;
+        let conn = ConnectionId {
+            conversation: 10,
+            token: 1,
+        };
+        let mut builder = LiveSessionBuilder::new(conn, "Europe", 0x1234_5678_9ABC_DEF0, anchor);
+        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
+        assert_eq!(pipeline.live_health(), &LiveHealth::WaitingForLogin);
+        assert_eq!(pipeline.account(), None);
+        assert_eq!(pipeline.last_good_inventory(), None);
+        assert!(pipeline.drain_live_events().is_empty());
+
+        let login = builder.login(Some(100042), Some(0));
+        pipeline.feed_datagram(Direction::Incoming, &login, anchor);
+        assert_eq!(
+            pipeline.account(),
+            Some(&AccountIdentity::Verified(VerifiedAccount {
+                region: "Europe".into(),
+                uid: 100042,
+            }))
+        );
+        assert_eq!(pipeline.live_health(), &LiveHealth::RecoveringKey);
+
+        let probe = builder.dummy_probe();
+        pipeline.feed_datagram(Direction::Incoming, &probe, anchor);
+        assert_eq!(pipeline.live_health(), &LiveHealth::CollectingInventory);
+
+        let weps = builder.wengines_rsp(&[(55, 12001, 50)]);
+        let discs = builder.discs_rsp(&[(100, 31041, 0), (101, 31041, 0)]);
+        let agents = builder.agents_rsp(&[(1021, 50, 55, &[100]), (1011, 50, 0, &[])]);
+        pipeline.feed_datagram(Direction::Incoming, &weps, anchor);
+        pipeline.feed_datagram(Direction::Incoming, &discs, anchor);
+        assert_eq!(pipeline.last_good_inventory(), None);
+        pipeline.feed_datagram(Direction::Incoming, &agents, anchor);
+
+        assert_eq!(pipeline.live_health(), &LiveHealth::Live);
+        let first_good = pipeline.last_good_inventory().unwrap().clone();
+        assert_eq!(first_good.discs.len(), 2);
+        assert_eq!(first_good.discs[&100].location, "Nekomata");
+        assert_eq!(first_good.discs[&101].location, "");
+        assert_eq!(first_good.wengines[&55].location, "Nekomata");
+
+        let events = pipeline.drain_live_events();
+        assert!(matches!(
+            events.last(),
+            Some(LiveEvent::Snapshot {
+                capture_session: 1,
+                ..
+            })
+        ));
+
+        // Partial PlayerSyncScNotify: add disc 102, swap disc 100 from Nekomata to Anby, unequip wengine 55.
+        let sync = builder.player_sync(
+            &[(102, 31042, 3)],
+            &[],
+            &[(1021, 50, 0, &[]), (1011, 51, 0, &[100])],
+        );
+        pipeline.feed_datagram(Direction::Incoming, &sync, anchor);
+        let events = pipeline.drain_live_events();
+        assert_eq!(events.len(), 1);
+        let LiveEvent::Delta {
+            capture_session: 1,
+            delta,
+        } = &events[0]
+        else {
+            panic!("expected Delta, got {events:?}");
+        };
+        assert_eq!(delta.upserted_discs.len(), 2); // 100 moved to Anby, 102 added
+        assert_eq!(delta.upserted_wengines.len(), 1); // 55 unequipped
+        assert_eq!(delta.upserted_wengines[0].location, "");
+        assert_eq!(delta.upserted_agents.len(), 1); // Anby leveled 50 -> 51
+        assert!(delta.removed_discs.is_empty()); // Omission of 101 is NOT deletion!
+        assert_eq!(pipeline.last_good_inventory().unwrap().discs.len(), 3);
+
+        // Repeating the identical PlayerSyncScNotify produces no Delta.
+        pipeline.feed_datagram(Direction::Incoming, &sync, anchor);
+        assert!(pipeline.drain_live_events().is_empty());
+    }
+
+    #[test]
+    fn kcp_gap_and_validation_error_retain_last_good_mark_out_of_date_and_recover_on_full_sections()
+    {
+        use crate::inventory::{LiveEvent, LiveHealth, OutOfDateReason};
+
+        let anchor = 1_750_000_000;
+        let conn1 = ConnectionId {
+            conversation: 10,
+            token: 1,
+        };
+        let mut b1 = LiveSessionBuilder::new(conn1, "Europe", 0x1111_2222_3333_4444, anchor);
+        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
+
+        for pkt in [
+            b1.login(Some(777), Some(0)),
+            b1.dummy_probe(),
+            b1.wengines_rsp(&[(55, 12001, 50)]),
+            b1.discs_rsp(&[(100, 31041, 0)]),
+            b1.agents_rsp(&[(1021, 50, 55, &[100])]),
+        ] {
+            pipeline.feed_datagram(Direction::Incoming, &pkt, anchor);
+        }
+        assert_eq!(pipeline.live_health(), &LiveHealth::Live);
+        let saved_good = pipeline.last_good_inventory().unwrap().clone();
+        pipeline.drain_live_events();
+
+        // Simulate an active-connection incoming KCP gap before a PlayerSyncScNotify.
+        b1.next_sn += 1; // skip one sequence number
+        let post_gap_sync = b1.player_sync(&[(101, 31042, 0)], &[], &[]);
+        pipeline.feed_datagram(Direction::Incoming, &post_gap_sync, anchor);
+        let ack = crate::kcp::testutil::ack(conn1, 0, b1.next_sn);
+        pipeline.feed_datagram(Direction::Outgoing, &ack, anchor);
+
+        assert!(matches!(
+            pipeline.live_health(),
+            LiveHealth::OutOfDate {
+                reason: OutOfDateReason::CaptureLoss,
+                requires_new_login: true,
+                ..
+            }
+        ));
+        assert_eq!(pipeline.last_good_inventory(), Some(&saved_good));
+        let events = pipeline.drain_live_events();
+        assert!(!events.iter().any(|e| matches!(e, LiveEvent::Delta { .. })));
+
+        // Re-sending only 2 of 3 full sections stays OutOfDate and suspends publication.
+        let p1 = b1.wengines_rsp(&[(55, 12001, 60)]);
+        let p2 = b1.discs_rsp(&[(100, 31041, 0), (101, 31042, 0)]);
+        pipeline.feed_datagram(Direction::Incoming, &p1, anchor);
+        pipeline.feed_datagram(Direction::Incoming, &p2, anchor);
+        assert!(matches!(
+            pipeline.live_health(),
+            LiveHealth::OutOfDate { .. }
+        ));
+        assert_eq!(pipeline.last_good_inventory(), Some(&saved_good));
+        assert!(pipeline.drain_live_events().is_empty());
+
+        // Third full section completes recovery -> Live + fresh Snapshot!
+        let p3 = b1.agents_rsp(&[(1021, 55, 55, &[100])]);
+        pipeline.feed_datagram(Direction::Incoming, &p3, anchor);
+        assert_eq!(pipeline.live_health(), &LiveHealth::Live);
+        assert_eq!(pipeline.last_good_inventory().unwrap().discs.len(), 2);
+        let recovery_events = pipeline.drain_live_events();
+        assert!(matches!(
+            recovery_events.as_slice(),
+            [
+                LiveEvent::StatusChanged {
+                    health: LiveHealth::Live,
+                    ..
+                },
+                LiveEvent::Snapshot { .. }
+            ]
+        ));
+
+        // Validation error (missing equipped disc 999) marks OutOfDate and retains last_good.
+        let prev_before_err = pipeline.last_good_inventory().unwrap().clone();
+        let bad_sync = b1.player_sync(&[], &[], &[(1021, 55, 55, &[999])]);
+        pipeline.feed_datagram(Direction::Incoming, &bad_sync, anchor);
+        assert!(matches!(
+            pipeline.live_health(),
+            LiveHealth::OutOfDate {
+                reason: OutOfDateReason::ValidationError,
+                requires_new_login: true,
+                ..
+            }
+        ));
+        assert_eq!(pipeline.last_good_inventory(), Some(&prev_before_err));
+
+        // New login on a new connection clears last_good and retires conn1.
+        let conn2 = ConnectionId {
+            conversation: 20,
+            token: 2,
+        };
+        let mut b2 = LiveSessionBuilder::new(conn2, "Asia", 0x5555_6666_7777_8888, anchor);
+        let login2 = b2.login(Some(888), Some(0));
+        pipeline.feed_datagram(Direction::Incoming, &login2, anchor);
+        assert_eq!(pipeline.last_good_inventory(), None);
+        assert_eq!(pipeline.live_health(), &LiveHealth::RecoveringKey);
+
+        // Late traffic from retired conn1 is ignored.
+        let late_from_conn1 = b1.agents_rsp(&[(1021, 55, 55, &[100])]);
+        pipeline.feed_datagram(Direction::Incoming, &late_from_conn1, anchor);
+        assert_eq!(pipeline.live_health(), &LiveHealth::RecoveringKey);
+        assert_eq!(pipeline.last_good_inventory(), None);
+
+        // New verified session completes, then note_capture_loss and duplicate section UID also mark OutOfDate while retaining last_good.
+        for pkt in [
+            b2.dummy_probe(),
+            b2.wengines_rsp(&[(66, 12001, 55)]),
+            b2.discs_rsp(&[(200, 31041, 0)]),
+            b2.agents_rsp(&[(1021, 55, 66, &[200])]),
+        ] {
+            pipeline.feed_datagram(Direction::Incoming, &pkt, anchor);
+        }
+        assert_eq!(pipeline.live_health(), &LiveHealth::Live);
+        let good_b2 = pipeline.last_good_inventory().unwrap().clone();
+
+        pipeline.note_capture_loss("pktmon dropped buffer");
+        assert!(matches!(
+            pipeline.live_health(),
+            LiveHealth::OutOfDate {
+                reason: OutOfDateReason::CaptureLoss,
+                detail,
+                requires_new_login: true,
+            } if detail == "pktmon dropped buffer"
+        ));
+        assert_eq!(pipeline.last_good_inventory(), Some(&good_b2));
+
+        // Recover again, then send a duplicate UID inside a single section response.
+        for pkt in [
+            b2.wengines_rsp(&[(66, 12001, 55)]),
+            b2.discs_rsp(&[(200, 31041, 0)]),
+            b2.agents_rsp(&[(1021, 55, 66, &[200])]),
+        ] {
+            pipeline.feed_datagram(Direction::Incoming, &pkt, anchor);
+        }
+        assert_eq!(pipeline.live_health(), &LiveHealth::Live);
+        let dup_discs = b2.discs_rsp(&[(200, 31041, 0), (200, 31041, 0)]);
+        pipeline.feed_datagram(Direction::Incoming, &dup_discs, anchor);
+        assert!(matches!(
+            pipeline.live_health(),
+            LiveHealth::OutOfDate {
+                reason: OutOfDateReason::DecodeError,
+                requires_new_login: true,
+                ..
+            }
+        ));
+        assert_eq!(pipeline.last_good_inventory(), Some(&good_b2));
+    }
+
+    #[test]
+    fn fixture_unverifiable_login_preserves_file_export_and_never_publishes_live_snapshot() {
+        use crate::inventory::LiveHealth;
+
+        let fixture = fixture();
+        let mut pipeline = Pipeline::new(CaptureSessionConfig::default());
+        for datagram in &fixture.datagrams {
+            pipeline.feed_datagram(datagram.direction, &datagram.payload, fixture.anchor);
+        }
+        assert!(pipeline.complete());
+        assert_eq!(export(&pipeline), fixture.expected);
+        assert_eq!(pipeline.live_health(), &LiveHealth::UnverifiableAccount);
+        assert_eq!(pipeline.last_good_inventory(), None);
+        assert!(
+            pipeline
+                .drain_live_events()
+                .iter()
+                .all(|e| matches!(e, crate::inventory::LiveEvent::StatusChanged { .. }))
+        );
+    }
+
+    #[test]
+    fn capture_snapshot_carries_optional_live_snapshot() {
+        let base = CaptureSnapshot::default();
+        assert_eq!(base.stage, CaptureStage::Starting);
+        assert_eq!(base.live, None);
+
+        let with_live = CaptureSnapshot {
+            live: Some(LiveSnapshot {
+                endpoint: "ws://127.0.0.1:23314/ws".into(),
+                health: LiveHealth::Live,
+                active_origin: Some("http://localhost:4200".into()),
+                standby_clients: 1,
+                capture_session: 2,
+                published_seq: 4,
+                has_backup_candidate: true,
+            }),
+            ..base.clone()
+        };
+        let cloned = with_live.clone();
+        assert_eq!(cloned.live.as_ref().unwrap().published_seq, 4);
+        assert!(cloned.live.as_ref().unwrap().has_backup_candidate);
     }
 }

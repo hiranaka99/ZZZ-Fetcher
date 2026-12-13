@@ -1956,6 +1956,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
+name = "live-import-contract"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4549,6 +4558,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "clap",
+ "live-import-contract",
  "num-bigint",
  "png",
  "protocol-pair",
@@ -4849,6 +4859,7 @@ dependencies = [
  "ctrlc",
  "eframe",
  "embed-resource",
+ "live-import-contract",
  "num-bigint",
  "pktmon",
  "protocol-pair",
@@ -4858,5 +4869,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "tungstenite",
  "windows-sys 0.101.0",
 ]
