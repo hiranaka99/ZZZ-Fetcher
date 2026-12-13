@@ -24,6 +24,24 @@ _Avoid_: Stale connection, old connection
 The game datagrams of one run, saved locally for troubleshooting. The app never reads a recording back.
 _Avoid_: Capture file, dump
 
+## Import
+
+**Live Import**:
+An optional mode that brings the starting inventory into Zenless Optimizer and keeps it current as the player makes changes in the game. It lasts until the **Run** ends and requires no file upload.
+_Avoid_: Live capture, webhook
+
+**Inventory snapshot**:
+The state of one game account's Drive Discs, W-Engines and Agents at a point in a **Capture session**, including progression and equipped gear. The game supplies the initial inventory during login.
+_Avoid_: Recording, export file
+
+**Account link**:
+The player's choice of which Zenless Optimizer database slot receives **Live Import** updates for a particular game account across logins.
+_Avoid_: Connection, login
+
+**Linked gear**:
+A Drive Disc or W-Engine in the optimizer matched to a specific copy owned by the linked game account. Two copies with identical stats remain distinct.
+_Avoid_: Equipped gear
+
 ## Protocol
 
 **Protocol pair**:
@@ -39,21 +57,3 @@ _Avoid_: Session (alone)
 **Session pad**:
 The XOR pad generated from the session key, used for every message after login.
 _Avoid_: Key, session (alone)
-
-## Live Import
-
-**Live Import**:
-Optional per-run continuous capture mode that streams verified inventory snapshots and incremental changes over `ws://127.0.0.1:23314/ws` to local Zenless Optimizer until Stop, window close, or Ctrl+C, then writes one ZOD backup.
-_Avoid_: Background sync, always-on daemon
-
-**Inventory snapshot**:
-One complete, cross-checked capture-session state covering Drive Discs, W-Engines, and Agents with zero skipped items, sent to the active optimizer tab once all three sections validate after login.
-_Avoid_: Partial dump, raw inventory
-
-**Account link**:
-Association between a verified login account identity (`<region>:<uid>`) and a local Zenless Optimizer slot so live updates never cross accounts.
-_Avoid_: Global account, unverified profile
-
-**Linked gear**:
-Equipped Drive Discs and W-Engines tied to an Agent through `location`, verified against duplicate slots and missing references before any live update or backup is accepted.
-_Avoid_: Loose items, unvalidated equips

@@ -18,6 +18,32 @@ Capture game traffic, recover the login/session keys, and either write optimizer
 
 Double-click the standalone executable and approve the Windows administrator prompt for PktMon. Start live capture before game login; the game sends the initial inventory during login without needing to open inventory screens. In file mode, capture auto-stops once all sections arrive. In opt-in Live Import mode, capture continues through gameplay updates until Stop, window close, or Ctrl+C. The app supports live capture only; saved ETL processing and recording replay are removed at the user's request.
 
+## Live Import
+
+### Starting a run
+
+Players opt in with a desktop toggle or an equivalent CLI flag (`--live-import`, optional `--live-port`) and explicitly start each run before logging in. The walkthrough, capture board and console ask the player to log in, then show inventory progress without prompting them to open inventory screens.
+
+The [Zenless Optimizer fork](https://github.com/hiranaka99/zzz-optimizer) remembers whether the player enabled Live Import and connects automatically when enabled. The first release supports only the local development site at `http://localhost:4200` and the local preview at `http://localhost:4300`. Each has its own browser storage and account links. Both apps show connection status.
+
+### Importing during play
+
+Login supplies the starting inventory of Drive Discs, W-Engines and Agents. The player reviews the first import and links the verified account to a database slot. Live Import tracks progression, equipment changes and dismantling until the player stops capture.
+
+Only one optimizer tab may apply Live Import updates at a time across both supported sites. Other tabs stay on standby and show where Live Import is active. While Live Import is enabled, disable actions that conflict with it, including equipping a planned build in the optimizer and manually importing a file into the linked slot. Players can still plan builds. Turning off Live Import restores the conflicting actions.
+
+### Recovering and stopping
+
+Fetcher keeps capturing if the browser closes. A late or reconnecting browser receives the current validated inventory snapshot. If Fetcher loses game data and cannot verify the current state, it keeps the last good inventory visible, marks it out of date and explains how to recover. Streaming resumes only after a complete, validated snapshot, which may require logging in again.
+
+Stop, closing the Fetcher window and Ctrl+C each shut down PktMon and the WebSocket listener cleanly and save one ZOD JSON backup from the current capture session's last complete, validated inventory snapshot. A new login clears the previous session's backup candidate. If the current login never supplied a valid complete inventory or account verification failed, any existing file is left untouched.
+
+### Release checks
+
+Automated contract checks and workspace unit/integration tests verify account identity tracking, identical-gear IDs, incremental updates, incomplete inventories, reconnects, competing tabs, and backup safety. A real gameplay check (`#38`, see [docs/live-import-gameplay-verification.md](docs/live-import-gameplay-verification.md)) remains required before declaring Live Import ready end-to-end across both apps.
+
+See the decisions on [local delivery](docs/adr/0001-local-live-import.md), [account links](docs/adr/0002-link-live-import-to-a-database-slot.md), [preserving local work](docs/adr/0003-preserve-local-work-during-live-import.md) and [inventory updates](docs/adr/0004-stream-inventory-changes.md).
+
 ## Capabilities and Constraints
 
 - Windows 10/11; Rust; embedded game/protocol assets.
