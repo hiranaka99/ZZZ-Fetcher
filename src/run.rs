@@ -62,6 +62,19 @@ pub struct Options {
     /// Loopback WebSocket port used when `--live-import` is enabled.
     #[arg(long, value_name = "PORT", default_value_t = live_import_contract::DEFAULT_PORT)]
     pub live_port: u16,
+
+    /// Extra Zenless Optimizer site allowed to connect to Live Import, such as
+    /// https://optimizer.example. Repeat the flag, or list sites separated by
+    /// commas in the environment variable. http://localhost:4200 and
+    /// http://localhost:4300 are always allowed.
+    #[arg(
+        long = "allow-origin",
+        value_name = "ORIGIN",
+        env = "ZZZ_FETCHER_ALLOW_ORIGINS",
+        value_delimiter = ',',
+        value_parser = live_import_contract::parse_origin
+    )]
+    pub allow_origins: Vec<String>,
 }
 
 impl Default for Options {
@@ -229,8 +242,12 @@ pub fn run<S: DatagramSource + 'static>(
         .transpose()?;
     let live_server = if options.live_import {
         Some(
-            LiveServer::bind(options.live_port, next_run_id())
-                .map_err(|err| RunError::LiveServer(err.to_string()))?,
+            LiveServer::bind_with_origins(
+                options.live_port,
+                next_run_id(),
+                options.allow_origins.clone(),
+            )
+            .map_err(|err| RunError::LiveServer(err.to_string()))?,
         )
     } else {
         None

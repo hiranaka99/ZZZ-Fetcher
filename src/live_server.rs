@@ -135,7 +135,18 @@ pub struct LiveServer {
 }
 
 impl LiveServer {
+    #[cfg(test)]
     pub fn bind(port: u16, run_id: String) -> io::Result<Self> {
+        Self::bind_with_origins(port, run_id, Vec::new())
+    }
+
+    /// Binds the loopback server. Browsers may connect from the built-in
+    /// origins and from `extra_origins`, each matched exactly.
+    pub fn bind_with_origins(
+        port: u16,
+        run_id: String,
+        extra_origins: Vec<String>,
+    ) -> io::Result<Self> {
         if run_id.trim().is_empty() {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -184,10 +195,17 @@ impl LiveServer {
         let accept_stop = Arc::clone(&stop);
         let accept_cmd_tx = cmd_tx.clone();
         let accept_registry = Arc::clone(&registry);
+        let extra_origins: Arc<[String]> = extra_origins.into();
         let accept_thread = match thread::Builder::new()
             .name("live-import-accept".into())
             .spawn(move || {
-                run_accept(listener, accept_stop, accept_cmd_tx, accept_registry);
+                run_accept(
+                    listener,
+                    accept_stop,
+                    accept_cmd_tx,
+                    accept_registry,
+                    extra_origins,
+                );
             }) {
             Ok(handle) => handle,
             Err(err) => {
@@ -289,6 +307,7 @@ fn run_accept(
     stop: Arc<AtomicBool>,
     cmd_tx: mpsc::Sender<CoordinatorCmd>,
     registry: Arc<Mutex<StreamRegistry>>,
+    extra_origins: Arc<[String]>,
 ) {
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
@@ -308,6 +327,7 @@ fn run_accept(
                 let client_stop = Arc::clone(&stop);
                 let client_cmd_tx = cmd_tx.clone();
                 let client_registry = Arc::clone(&registry);
+                let client_origins = Arc::clone(&extra_origins);
                 match thread::Builder::new()
                     .name(format!("live-import-client-{conn_id}"))
                     .spawn(move || {
@@ -317,6 +337,7 @@ fn run_accept(
                             client_stop,
                             client_cmd_tx,
                             client_registry,
+                            &client_origins,
                         );
                     }) {
                     Ok(handle) => {
@@ -372,18 +393,23 @@ fn http_error_response(
         .expect("static HTTP error response is valid")
 }
 
-fn single_allowed_origin(headers: &tungstenite::http::HeaderMap<HeaderValue>) -> Option<String> {
+fn single_allowed_origin(
+    headers: &tungstenite::http::HeaderMap<HeaderValue>,
+    extra_origins: &[String],
+) -> Option<String> {
     let mut origins = headers.get_all(header::ORIGIN).iter();
     let first = origins.next()?;
     if origins.next().is_some() {
         return None;
     }
     let origin = first.to_str().ok()?;
-    is_allowed_origin(origin).then(|| origin.to_owned())
+    (is_allowed_origin(origin) || extra_origins.iter().any(|extra| extra == origin))
+        .then(|| origin.to_owned())
 }
 
 struct UpgradeCheck<'a> {
     verified_origin: &'a mut Option<String>,
+    extra_origins: &'a [String],
 }
 
 impl tungstenite::handshake::server::Callback for UpgradeCheck<'_> {
@@ -396,7 +422,7 @@ impl tungstenite::handshake::server::Callback for UpgradeCheck<'_> {
         tungstenite::handshake::server::Response,
         tungstenite::handshake::server::ErrorResponse,
     > {
-        let Some(origin) = single_allowed_origin(req.headers()) else {
+        let Some(origin) = single_allowed_origin(req.headers(), self.extra_origins) else {
             return Err(http_error_response(StatusCode::FORBIDDEN, "Forbidden"));
         };
         if req.uri().path() != ENDPOINT_PATH || req.uri().query().is_some() {
@@ -413,6 +439,7 @@ fn handle_connection(
     stop: Arc<AtomicBool>,
     cmd_tx: mpsc::Sender<CoordinatorCmd>,
     registry: Arc<Mutex<StreamRegistry>>,
+    extra_origins: &[String],
 ) {
     let _guard = RegistryGuard { conn_id, registry };
     let _ = stream.set_nodelay(true);
@@ -424,6 +451,7 @@ fn handle_connection(
         stream,
         UpgradeCheck {
             verified_origin: &mut verified_origin,
+            extra_origins,
         },
     ) {
         Ok(ws) => ws,
@@ -1861,6 +1889,48 @@ mod tests {
         drop(rebound);
         let rebound_after_drop = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         drop(rebound_after_drop);
+    }
+
+    #[test]
+    fn handshake_accepts_a_configured_extra_origin_only_exactly() {
+        let server = LiveServer::bind_with_origins(
+            0,
+            "run-extra-origin".into(),
+            vec!["https://optimizer.example".into()],
+        )
+        .unwrap();
+        let addr = server.local_addr();
+        for origin in [
+            "http://optimizer.example",
+            "https://optimizer.example/",
+            "https://OPTIMIZER.example",
+            "https://evil.optimizer.example",
+            "https://optimizer.example.evil",
+        ] {
+            let raw = send_raw_upgrade(addr, "/ws", &[origin]);
+            assert!(raw.starts_with("HTTP/1.1 403"), "{origin}: {raw:?}");
+        }
+
+        let mut ws = connect_client(addr, "/ws", Some("https://optimizer.example")).unwrap();
+        let hello = recv_server_msg(&mut ws);
+        assert!(matches!(hello, ServerMessage::Hello(_)), "{hello:?}");
+        let ServerMessage::Lease(lease) = recv_server_msg(&mut ws) else {
+            panic!("expected lease");
+        };
+        assert_eq!(lease.role, LeaseRole::Active);
+        assert_eq!(
+            lease.active_origin.as_deref(),
+            Some("https://optimizer.example")
+        );
+        // The built-in origins stay allowed alongside the extra one.
+        let mut local = connect_client(addr, "/ws", Some("http://localhost:4200")).unwrap();
+        assert!(matches!(
+            recv_server_msg(&mut local),
+            ServerMessage::Hello(_)
+        ));
+        drop(ws);
+        drop(local);
+        server.shutdown();
     }
 
     #[test]

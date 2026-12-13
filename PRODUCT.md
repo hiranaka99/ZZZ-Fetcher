@@ -12,7 +12,7 @@ Zenless Zone Zero players exporting their drive discs, agents, and W-Engines to 
 
 ## Product Purpose
 
-Capture game traffic, recover the login/session keys, and either write optimizer-compatible ZOD JSON (importable through Zenless Optimizer's Settings → Upload) or stream verified Live Import snapshots and incremental updates to local Zenless Optimizer (`http://localhost:4200` or `http://localhost:4300`) over `ws://127.0.0.1:23314/ws`.
+Capture game traffic, recover the login/session keys, and either write optimizer-compatible ZOD JSON (importable through Zenless Optimizer's Settings → Upload) or stream verified Live Import snapshots and incremental updates to Zenless Optimizer (local at `http://localhost:4200` or `http://localhost:4300`, or a site the player allows) over `ws://127.0.0.1:23314/ws`.
 
 ## Operating Context
 
@@ -24,7 +24,7 @@ Double-click the standalone executable and approve the Windows administrator pro
 
 Players opt in with a desktop toggle or an equivalent CLI flag (`--live-import`, optional `--live-port`) and explicitly start each run before logging in. The walkthrough, capture board and console ask the player to log in, then show inventory progress without prompting them to open inventory screens.
 
-The [Zenless Optimizer fork](https://github.com/hiranaka99/zzz-optimizer) remembers whether the player enabled Live Import and connects automatically when enabled. The first release supports only the local development site at `http://localhost:4200` and the local preview at `http://localhost:4300`. Each has its own browser storage and account links. Both apps show connection status.
+The [Zenless Optimizer fork](https://github.com/hiranaka99/zzz-optimizer) remembers whether the player enabled Live Import and connects automatically when enabled. The local development site at `http://localhost:4200` and the local preview at `http://localhost:4300` are always allowed. Players can allow more sites, such as a self-hosted optimizer, with `--allow-origin`, the `ZZZ_FETCHER_ALLOW_ORIGINS` environment variable, or the Extra Zenless Optimizer sites setting. Each site has its own browser storage and account links. Both apps show connection status.
 
 ### Importing during play
 
@@ -49,7 +49,7 @@ See the decisions on [local delivery](docs/adr/0001-local-live-import.md), [acco
 - Windows 10/11; Rust; embedded game/protocol assets.
 - A desktop UI with capture controls, Live Import toggle/status, and terminal-like live output is requested. PowerShell is not needed to launch the app.
 - Preserve live-capture command-line options (including `--live-import` and `--live-port`) and the existing decode/export pipeline. No saved-file input modes.
-- Single-tab lease across `http://localhost:4200` and `http://localhost:4300`; closing or disconnecting the browser leaves capture running so a returning tab can resync from the latest snapshot, while game capture gaps require a fresh login.
+- Single-tab lease across all allowed origins; closing or disconnecting the browser leaves capture running so a returning tab can resync from the latest snapshot, while game capture gaps require a fresh login.
 - Cancellation (Stop, window close, Ctrl+C) must stop PktMon and close the WebSocket listener cleanly. In Live Import mode, exit saves one ZOD backup only from the current capture session's last complete, validated inventory snapshot; empty, incomplete, unverifiable, or failed-write runs leave any existing output untouched. Ordinary file mode keeps auto-stop and partial-export-with-warning behavior and remains the manual JSON fallback.
 - Protocol snapshot targets game 3.4; real-login compatibility requires the user's game capture.
 - Logs and capture recordings contain local diagnostic data and are excluded from version control.

@@ -8,11 +8,17 @@
   ],
   "$defs": {
     "AllowedOrigin": {
+      "description": "Built-in origins Fetcher always accepts. Players can allow more with --allow-origin.",
       "type": "string",
       "enum": [
         "http://localhost:4200",
         "http://localhost:4300"
       ]
+    },
+    "Origin": {
+      "description": "A serialized browser origin: lowercase http or https, host and optional non-default port, no trailing slash.",
+      "type": "string",
+      "pattern": "^https?://[a-z0-9-]+(\\.[a-z0-9-]+)*(:[0-9]{1,5})?$"
     },
     "NonEmptyString": {
       "type": "string",
@@ -406,7 +412,7 @@
           "type": "string",
           "enum": ["active", "standby"]
         },
-        "activeOrigin": { "$ref": "#/$defs/AllowedOrigin" },
+        "activeOrigin": { "$ref": "#/$defs/Origin" },
         "activeClientId": { "$ref": "#/$defs/NonEmptyString" }
       },
       "if": { "properties": { "role": { "const": "active" } } },

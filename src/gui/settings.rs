@@ -213,6 +213,8 @@ pub struct Settings {
     pub recording: PathField,
     pub record: bool,
     pub anchor: String,
+    /// Extra Live Import origins as typed, separated by commas.
+    pub allowed_sites: String,
 }
 
 /// `options` with everything under "More settings" back at its default.
@@ -222,14 +224,38 @@ fn without_advanced(options: &Options) -> Options {
         out: options.out.clone(),
         log: options.log.clone(),
         live_import: options.live_import,
+        // Edited as text in `Settings::allowed_sites`.
+        allow_origins: options.allow_origins.clone(),
         ..Options::default()
     }
+}
+
+/// The extra sites a launch starts with: `--allow-origin` or the environment.
+fn default_sites() -> String {
+    Options::default().allow_origins.join(", ")
+}
+
+/// Parses comma- or space-separated sites into browser origins, without duplicates.
+fn parse_sites(text: &str) -> Result<Vec<String>, String> {
+    let mut origins: Vec<String> = Vec::new();
+    for site in text
+        .split([',', ' ', '\t', '\n'])
+        .filter(|site| !site.is_empty())
+    {
+        let origin = live_import_contract::parse_origin(site)
+            .map_err(|error| format!("Extra Zenless Optimizer sites: {error}."))?;
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    Ok(origins)
 }
 
 impl Settings {
     pub fn new(mut options: Options) -> Self {
         let recording = options.record.take();
         Self {
+            allowed_sites: std::mem::take(&mut options.allow_origins).join(", "),
             out: PathField::new(options.out.clone()),
             log: PathField::new(options.log.clone()),
             record: recording.is_some(),
@@ -243,12 +269,16 @@ impl Settings {
 
     /// Whether anything under "More settings" differs from its default.
     pub fn customized(&self) -> bool {
-        self.record || !self.anchor.is_empty() || self.options != without_advanced(&self.options)
+        self.record
+            || !self.anchor.is_empty()
+            || self.allowed_sites.trim() != default_sites()
+            || self.options != without_advanced(&self.options)
     }
 
     pub fn reset_advanced(&mut self) {
         self.options = without_advanced(&self.options);
         self.anchor.clear();
+        self.allowed_sites = default_sites();
         self.record = false;
     }
 
@@ -296,6 +326,7 @@ impl Settings {
         if self.options.live_import && self.options.live_port == 0 {
             return Err("Choose a Live Import port between 1 and 65535.".into());
         }
+        let allow_origins = parse_sites(&self.allowed_sites)?;
         if paths_match(&out, &log) {
             return Err("Export and log must use different files.".into());
         }
@@ -308,6 +339,7 @@ impl Settings {
             anchor: (!anchor.is_empty()).then(|| anchor.to_owned()),
             out,
             log,
+            allow_origins,
             ..self.options.clone()
         })
     }
@@ -446,6 +478,43 @@ mod tests {
         let validation = settings.validate(&directory);
         assert!(validation.blocking.is_some());
         assert!(validation.in_settings);
+    }
+
+    #[test]
+    fn extra_sites_parse_into_origins_customize_and_reset() {
+        let directory = std::env::temp_dir();
+        let mut settings = Settings::new(Options {
+            allow_origins: vec!["https://optimizer.example".into()],
+            ..Options::default()
+        });
+        assert_eq!(settings.allowed_sites, "https://optimizer.example");
+        assert_eq!(
+            settings.run_options(&directory).unwrap().allow_origins,
+            ["https://optimizer.example"]
+        );
+
+        settings.allowed_sites =
+            " https://Optimizer.example/, http://192.168.1.20:4300  https://optimizer.example"
+                .into();
+        assert!(settings.customized());
+        assert_eq!(
+            settings.run_options(&directory).unwrap().allow_origins,
+            ["https://optimizer.example", "http://192.168.1.20:4300"]
+        );
+
+        settings.allowed_sites = "https://optimizer.example/zzz".into();
+        let validation = settings.validate(&directory);
+        assert!(
+            validation
+                .blocking
+                .unwrap()
+                .starts_with("Extra Zenless Optimizer sites")
+        );
+        assert!(validation.in_settings);
+
+        settings.reset_advanced();
+        assert_eq!(settings.allowed_sites, default_sites());
+        assert!(!settings.customized());
     }
 
     #[test]

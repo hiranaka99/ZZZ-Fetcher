@@ -112,6 +112,8 @@ struct Desktop {
     run: Run,
     run_number: usize,
     run_live_import: bool,
+    /// Where Zenless Optimizer may connect from during the active run.
+    run_sites: String,
     /// The active run's latest progress and clock; the clock stays on screen
     /// after the run ends.
     progress: CaptureSnapshot,
@@ -153,6 +155,7 @@ impl Desktop {
             run: Run::Idle,
             run_number: 0,
             run_live_import,
+            run_sites: String::new(),
             progress: CaptureSnapshot::default(),
             elapsed: Duration::ZERO,
             log: LogView::default(),
@@ -208,6 +211,7 @@ impl Desktop {
         self.elapsed = Duration::ZERO;
         self.run_number += 1;
         self.run_live_import = options.live_import;
+        self.run_sites = live_import_contract::describe_origins(&options.allow_origins);
         self.log_path = Some(options.log.clone());
         self.log.push(
             format!(

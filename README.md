@@ -34,17 +34,21 @@ and save it in a folder you can write to. The app runs on its own without instal
 ## Live Import (optional)
 
 Tick **Live Import** in the setup panel before starting a run to stream your
-inventory directly to local Zenless Optimizer (`http://localhost:4200` or
-`http://localhost:4300`) over `ws://127.0.0.1:23314/ws` without uploading a file:
+inventory directly to Zenless Optimizer over `ws://127.0.0.1:23314/ws` without
+uploading a file. Local Zenless Optimizer (`http://localhost:4200` or
+`http://localhost:4300`) can always connect. To use a hosted copy, add its address
+under **More settings → Extra Zenless Optimizer sites**, pass
+`--allow-origin https://optimizer.example`, or set the environment variable
+`ZZZ_FETCHER_ALLOW_ORIGINS` (comma-separated) to keep it for every launch:
 
 1. **Leave the game at its login screen**, tick **Live Import**, and click **Start capture**.
-2. **Open local Zenless Optimizer** (`http://localhost:4200` or `http://localhost:4300`)
+2. **Open Zenless Optimizer** (local, or a site you allowed)
    and enable Live Import (you can connect before or after logging into the game).
 3. **Log in to the game.** Drive Discs, Agents, and W-Engines arrive automatically
    without opening inventory screens. After the initial snapshot validates, updates
    stream as you upgrade gear, equip/unequip items, or dismantle.
-4. **Single-tab coordination.** Only one browser tab across `localhost:4200` and
-   `localhost:4300` holds the active lease at a time; extra tabs wait on standby
+4. **Single-tab coordination.** Only one browser tab across all allowed sites
+   holds the active lease at a time; extra tabs wait on standby
    and take over if the active tab disconnects or releases its lease.
 5. **Browser disconnects vs. capture gaps.** Closing or refreshing the browser
    leaves capture running so a returning tab resyncs from the latest validated

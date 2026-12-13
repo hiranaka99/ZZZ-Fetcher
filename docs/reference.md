@@ -19,6 +19,10 @@ See the [quick start](../README.md#export-your-inventory) for desktop instructio
 --live-import            # stream verified updates over ws://127.0.0.1:<port>/ws
                          # to local Zenless Optimizer until Stop / Ctrl+C
 --live-port 23314        # WebSocket port when --live-import is active (default 23314)
+--allow-origin https://optimizer.example
+                         # also let this Zenless Optimizer site connect
+                         # (repeatable; localhost:4200 and :4300 always can).
+                         # ZZZ_FETCHER_ALLOW_ORIGINS=a,b sets it for every launch.
 --region Asia            # only accept this region's initial pad
                          # (Europe, America, Asia, TW,HK,MO)
                          # The login token response is required in every region.
