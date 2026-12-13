@@ -111,6 +111,7 @@ struct Desktop {
     version_label: String,
     run: Run,
     run_number: usize,
+    run_live_import: bool,
     /// The active run's latest progress and clock; the clock stays on screen
     /// after the run ends.
     progress: CaptureSnapshot,
@@ -134,6 +135,7 @@ impl Desktop {
     fn new(options: Options, cwd: PathBuf) -> Self {
         let settings = Settings::new(options);
         let walkthrough_read = first_run::read();
+        let run_live_import = settings.options.live_import;
         Self {
             arrivals: Default::default(),
             walkthrough_open: !walkthrough_read,
@@ -150,6 +152,7 @@ impl Desktop {
             ),
             run: Run::Idle,
             run_number: 0,
+            run_live_import,
             progress: CaptureSnapshot::default(),
             elapsed: Duration::ZERO,
             log: LogView::default(),
@@ -204,6 +207,7 @@ impl Desktop {
         self.arrivals = Default::default();
         self.elapsed = Duration::ZERO;
         self.run_number += 1;
+        self.run_live_import = options.live_import;
         self.log_path = Some(options.log.clone());
         self.log.push(
             format!(
@@ -256,7 +260,15 @@ impl Desktop {
         let time = ctx.input(|input| input.time);
         match std::mem::replace(&mut self.run, Run::Idle) {
             Run::Active(mut worker) => {
+                let prev_session = self.progress.live.as_ref().map(|live| live.capture_session);
                 self.progress = worker.progress();
+                let next_session = self.progress.live.as_ref().map(|live| live.capture_session);
+                if let (Some(prev), Some(next)) = (prev_session, next_session)
+                    && next > prev
+                    && prev > 0
+                {
+                    self.arrivals = Default::default();
+                }
                 self.elapsed = worker.elapsed();
                 for stop in Stop::ALL {
                     if view::reached(&self.progress, stop) {
@@ -345,5 +357,118 @@ impl Drop for Desktop {
             worker.request_stop();
             worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::{LiveHealth, PerSection, Section};
+    use crate::pipeline::{CaptureStage, LiveSnapshot};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn poll_resets_arrivals_when_live_capture_session_advances() {
+        let ctx = egui::Context::default();
+        let opts = Options {
+            live_import: true,
+            ..Options::default()
+        };
+        let mut desktop = Desktop::new(opts, std::env::temp_dir());
+        let shared = Arc::new(Mutex::new(None::<Arc<Mutex<CaptureSnapshot>>>));
+        let shared_clone = Arc::clone(&shared);
+
+        let worker = Worker::spawn(&ctx, move |job| {
+            *shared_clone.lock().unwrap() = Some(Arc::clone(&job.progress));
+            *job.progress.lock().unwrap() = CaptureSnapshot {
+                stage: CaptureStage::Complete,
+                sections: PerSection {
+                    discs: Some(1),
+                    agents: Some(1),
+                    wengines: Some(1),
+                },
+                live: Some(LiveSnapshot {
+                    endpoint: "ws://127.0.0.1:23314/ws".into(),
+                    health: LiveHealth::Live,
+                    active_origin: None,
+                    standby_clients: 0,
+                    capture_session: 1,
+                    published_seq: 1,
+                    has_backup_candidate: true,
+                }),
+            };
+            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Completion {
+                result: Err("stopped".into()),
+                log_error: None,
+            }
+        })
+        .unwrap();
+        desktop.run_live_import = true;
+        desktop.run = Run::Active(worker);
+
+        let progress_handle = loop {
+            if let Some(handle) = shared.lock().unwrap().clone() {
+                break handle;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+
+        desktop.poll(&ctx);
+        assert!(desktop.arrivals[Stop::Section(Section::Discs).index()].is_some());
+        assert!(desktop.arrivals[Stop::Login.index()].is_some());
+
+        // Advance capture_session from 1 -> 2 on a new login.
+        *progress_handle.lock().unwrap() = CaptureSnapshot {
+            stage: CaptureStage::RecoveringKey,
+            sections: PerSection::default(),
+            live: Some(LiveSnapshot {
+                endpoint: "ws://127.0.0.1:23314/ws".into(),
+                health: LiveHealth::RecoveringKey,
+                active_origin: None,
+                standby_clients: 0,
+                capture_session: 2,
+                published_seq: 0,
+                has_backup_candidate: false,
+            }),
+        };
+        desktop.poll(&ctx);
+        assert!(desktop.arrivals[Stop::Login.index()].is_some());
+        assert!(desktop.arrivals[Stop::Section(Section::Discs).index()].is_none());
+
+        desktop.request_stop();
+        while desktop.busy() {
+            desktop.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn dropping_desktop_during_active_run_requests_stop_and_waits_for_cleanup() {
+        let ctx = egui::Context::default();
+        let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cleaned_clone = Arc::clone(&cleaned);
+        let opts = Options {
+            live_import: true,
+            ..Options::default()
+        };
+        let mut desktop = Desktop::new(opts, std::env::temp_dir());
+        let worker = Worker::spawn(&ctx, move |job| {
+            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            cleaned_clone.store(true, std::sync::atomic::Ordering::Release);
+            Completion {
+                result: Err("stopped".into()),
+                log_error: None,
+            }
+        })
+        .unwrap();
+        desktop.run = Run::Active(worker);
+        drop(desktop);
+        assert!(cleaned.load(std::sync::atomic::Ordering::Acquire));
     }
 }

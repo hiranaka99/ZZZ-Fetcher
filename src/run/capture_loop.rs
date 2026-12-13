@@ -1,7 +1,8 @@
 //! The capture loop of a run: feed datagrams to the pipeline until the run ends.
 use super::CaptureEnd;
 use crate::capture::{DatagramSource, Poll};
-use crate::pipeline::{CaptureSnapshot, Pipeline};
+use crate::live_server::LiveServer;
+use crate::pipeline::{CaptureSnapshot, LiveSnapshot, Pipeline};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,8 @@ pub(super) struct Limits {
     pub timeout: Duration,
     /// How long to keep capturing once every inventory section has arrived.
     pub grace: Duration,
+    /// Disabled in Live Import mode so capture runs until explicitly stopped.
+    pub auto_stop: bool,
 }
 
 #[derive(Default)]
@@ -26,6 +29,9 @@ impl StopPolicy {
         complete: bool,
         limits: &Limits,
     ) -> Option<CaptureEnd> {
+        if !limits.auto_stop {
+            return None;
+        }
         if self.capture_session != capture_session || !complete {
             self.complete_since = None;
             self.capture_session = capture_session;
@@ -43,13 +49,42 @@ impl StopPolicy {
     }
 }
 
+fn forward_live_events(pipeline: &mut Pipeline, live_server: Option<&LiveServer>) -> bool {
+    let events = pipeline.drain_live_events();
+    let had_events = !events.is_empty();
+    if let Some(server) = live_server {
+        for event in events {
+            server.publish(event);
+        }
+    }
+    had_events
+}
+
+fn snapshot(pipeline: &Pipeline, live_server: Option<&LiveServer>) -> CaptureSnapshot {
+    let mut snap = pipeline.snapshot();
+    if let Some(server) = live_server {
+        let status = server.status();
+        snap.live = Some(LiveSnapshot {
+            endpoint: status.endpoint,
+            health: pipeline.live_health().clone(),
+            active_origin: status.active_origin,
+            standby_clients: status.standby_clients,
+            capture_session: pipeline.capture_session_number(),
+            published_seq: status.published_seq,
+            has_backup_candidate: pipeline.last_good_inventory().is_some(),
+        });
+    }
+    snap
+}
+
 /// Feed `source` into `pipeline` until a limit, `stop` or a failure ends the
 /// capture, then finish the source. `progress` receives a snapshot about four
-/// times a second.
+/// times a second (and whenever Live Import state changes).
 pub(super) fn capture(
     pipeline: &mut Pipeline,
     source: &mut dyn DatagramSource,
     limits: &Limits,
+    live_server: Option<&LiveServer>,
     stop: &AtomicBool,
     mut progress: impl FnMut(CaptureSnapshot),
 ) -> CaptureEnd {
@@ -57,11 +92,13 @@ pub(super) fn capture(
     let mut policy = StopPolicy::default();
     let mut progress_at = Duration::ZERO;
     let mut snapshot_at = Duration::ZERO;
-    progress(pipeline.snapshot());
+    forward_live_events(pipeline, live_server);
+    progress(snapshot(pipeline, live_server));
     let mut end = loop {
         let elapsed = started.elapsed();
         if elapsed.saturating_sub(snapshot_at) >= Duration::from_millis(250) {
-            progress(pipeline.snapshot());
+            forward_live_events(pipeline, live_server);
+            progress(snapshot(pipeline, live_server));
             snapshot_at = elapsed;
         }
         if stop.load(Ordering::Relaxed) {
@@ -82,13 +119,39 @@ pub(super) fn capture(
         match source.poll() {
             Ok(Poll::Datagram(record)) => {
                 pipeline.feed_datagram(record.direction, &record.payload, record.timestamp);
+                if let Some(loss) = source.take_capture_loss() {
+                    pipeline.note_capture_loss(loss);
+                }
+                if forward_live_events(pipeline, live_server) && live_server.is_some() {
+                    progress(snapshot(pipeline, live_server));
+                }
             }
-            Ok(Poll::Idle) => {}
-            Ok(Poll::Ended) => break CaptureEnd::SourceEnded,
-            Err(error) => break CaptureEnd::Failed(error),
+            Ok(Poll::Idle) => {
+                if let Some(loss) = source.take_capture_loss() {
+                    pipeline.note_capture_loss(loss);
+                    if forward_live_events(pipeline, live_server) && live_server.is_some() {
+                        progress(snapshot(pipeline, live_server));
+                    }
+                }
+            }
+            Ok(Poll::Ended) => {
+                if let Some(loss) = source.take_capture_loss() {
+                    pipeline.note_capture_loss(loss);
+                }
+                forward_live_events(pipeline, live_server);
+                break CaptureEnd::SourceEnded;
+            }
+            Err(error) => {
+                if let Some(loss) = source.take_capture_loss() {
+                    pipeline.note_capture_loss(loss);
+                }
+                forward_live_events(pipeline, live_server);
+                break CaptureEnd::Failed(error);
+            }
         }
     };
-    progress(pipeline.snapshot());
+    forward_live_events(pipeline, live_server);
+    progress(snapshot(pipeline, live_server));
     // Always finish the source, including after failures and cancellation.
     if let Err(error) = source.finish() {
         if matches!(end, CaptureEnd::Failed(_)) {
@@ -110,6 +173,7 @@ mod tests {
         let limits = Limits {
             timeout: Duration::ZERO,
             grace: Duration::from_secs(5),
+            auto_stop: true,
         };
         let sec = Duration::from_secs;
         assert!(policy.check(sec(0), 1, true, &limits).is_none());
@@ -129,6 +193,7 @@ mod tests {
         let limits = Limits {
             timeout: Duration::from_secs(3),
             grace: Duration::ZERO,
+            auto_stop: true,
         };
         assert!(matches!(
             policy.check(Duration::from_secs(3), 1, false, &limits),
@@ -138,5 +203,25 @@ mod tests {
             policy.check(Duration::ZERO, 1, true, &limits),
             Some(CaptureEnd::Completed)
         ));
+    }
+
+    #[test]
+    fn continuous_mode_ignores_timeout_and_completion_auto_stop() {
+        let mut policy = StopPolicy::default();
+        let limits = Limits {
+            timeout: Duration::from_secs(3),
+            grace: Duration::ZERO,
+            auto_stop: false,
+        };
+        assert!(
+            policy
+                .check(Duration::from_secs(10), 1, true, &limits)
+                .is_none()
+        );
+        assert!(
+            policy
+                .check(Duration::from_secs(100), 2, false, &limits)
+                .is_none()
+        );
     }
 }

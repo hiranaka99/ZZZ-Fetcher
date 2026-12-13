@@ -41,6 +41,10 @@ pub enum Poll {
 }
 pub trait DatagramSource {
     fn poll(&mut self) -> Result<Poll, CaptureError>;
+    /// Return any newly observed capture-buffer loss since the previous check.
+    fn take_capture_loss(&mut self) -> Option<String> {
+        None
+    }
     fn finish(&mut self) -> Result<(), CaptureError> {
         Ok(())
     }
@@ -48,6 +52,7 @@ pub trait DatagramSource {
 
 pub struct LiveSource {
     capture: pktmon::Capture,
+    logged_loss: pktmon::CaptureLoss,
     reported_loss: pktmon::CaptureLoss,
     loss_warning_at: Option<Instant>,
 }
@@ -69,7 +74,7 @@ impl LiveSource {
             .start()
             .map_err(|e| CaptureError::Backend(e.to_string()))?;
         tracing::info!(
-            "capturing UDP port {} -- log into the game and open your inventory",
+            "capturing UDP port {} -- log into the game (inventory arrives during login without opening screens)",
             frame::GAME_PORT
         );
         tracing::info!(
@@ -82,6 +87,7 @@ impl LiveSource {
         );
         Ok(Self {
             capture,
+            logged_loss: pktmon::CaptureLoss::default(),
             reported_loss: pktmon::CaptureLoss::default(),
             loss_warning_at: None,
         })
@@ -90,7 +96,7 @@ impl LiveSource {
 impl DatagramSource for LiveSource {
     fn poll(&mut self) -> Result<Poll, CaptureError> {
         if let Some(loss) = self.capture.loss()
-            && loss != self.reported_loss
+            && loss != self.logged_loss
             && self
                 .loss_warning_at
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
@@ -100,7 +106,7 @@ impl DatagramSource for LiveSource {
                 loss.missed_reads,
                 loss.missed_writes
             );
-            self.reported_loss = loss;
+            self.logged_loss = loss;
             self.loss_warning_at = Some(Instant::now());
         }
         match self.capture.next_packet_timeout(Duration::from_millis(250)) {
@@ -115,6 +121,17 @@ impl DatagramSource for LiveSource {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(Poll::Idle),
             Err(e) => Err(CaptureError::Backend(e.to_string())),
         }
+    }
+    fn take_capture_loss(&mut self) -> Option<String> {
+        let loss = self.capture.loss()?;
+        if loss == self.reported_loss {
+            return None;
+        }
+        self.reported_loss = loss;
+        Some(format!(
+            "PktMon capture buffer loss: {} missed reads / {} missed writes",
+            loss.missed_reads, loss.missed_writes
+        ))
     }
     fn finish(&mut self) -> Result<(), CaptureError> {
         let stopped = self
@@ -157,6 +174,9 @@ impl<S: DatagramSource, W: Write> DatagramSource for Recording<S, W> {
                 .map_err(|e| CaptureError::io("write recording", e))?;
         }
         Ok(polled)
+    }
+    fn take_capture_loss(&mut self) -> Option<String> {
+        self.source.take_capture_loss()
     }
     fn finish(&mut self) -> Result<(), CaptureError> {
         let finished = self.source.finish();
@@ -229,5 +249,22 @@ mod tests {
         let cleanup = recording.finish().unwrap_err();
         assert!(cleanup.to_string().contains("cleanup failure"), "{cleanup}");
         assert!(finished.get() && recording.writer.flushed);
+    }
+
+    #[test]
+    fn recording_forwards_capture_loss_from_source() {
+        let source = ScriptedSource::new([Ok(Poll::Idle), Ok(Poll::Idle)])
+            .with_loss_after(2, "PktMon buffer loss: 1 missed read");
+        let mut recording = Recording::new(source, Vec::new());
+
+        assert!(matches!(recording.poll().unwrap(), Poll::Idle));
+        assert_eq!(recording.take_capture_loss(), None);
+
+        assert!(matches!(recording.poll().unwrap(), Poll::Idle));
+        assert_eq!(
+            recording.take_capture_loss().as_deref(),
+            Some("PktMon buffer loss: 1 missed read")
+        );
+        assert_eq!(recording.take_capture_loss(), None);
     }
 }
