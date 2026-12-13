@@ -31,11 +31,15 @@ fn error(message: impl Into<String>) -> PairError {
 #[derive(Debug, Deserialize)]
 pub struct FieldSchema {
     pub number: u32,
+    #[serde(default)]
+    pub name: String,
     /// A protobuf scalar type, or the name of a message or enum.
     #[serde(rename = "type")]
     pub ty: String,
     /// The constant a scalar value is XORed with on the wire.
     pub xor_value: Option<u32>,
+    #[serde(default)]
+    pub repeated: bool,
     #[serde(default)]
     pub is_native_type: bool,
     #[serde(default)]
@@ -43,10 +47,16 @@ pub struct FieldSchema {
 }
 
 impl FieldSchema {
+    /// Whether the field is a protobuf `map<K, V>` entry.
+    #[must_use]
+    pub fn is_map(&self) -> bool {
+        self.ty.starts_with("map<")
+    }
+
     /// Whether the field holds a nested message whose schema is named by `ty`.
     #[must_use]
     pub fn is_message(&self) -> bool {
-        !self.is_native_type && !self.is_enum
+        !self.is_native_type && !self.is_enum && !self.is_map()
     }
 }
 
@@ -142,13 +152,35 @@ pub struct InventoryResponses {
     pub wengines: InventoryResponse<WengineLayout>,
 }
 
+/// Field numbers for the login response (`PlayerGetTokenScRsp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginLayout {
+    pub cmd: u16,
+    pub status_field: Option<u32>,
+    pub uid_field: Option<u32>,
+}
+
+/// Field numbers for `PlayerSyncScNotify`, derived structurally from `nap.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerSyncLayout {
+    pub cmd: u16,
+    pub bag_field: u32,
+    pub discs_field: u32,
+    pub wengines_field: u32,
+    pub removed_discs_field: Option<u32>,
+    pub removed_wengines_field: Option<u32>,
+    pub agents_container_field: u32,
+    pub agents_field: u32,
+}
+
 /// A checked protocol pair.
 #[derive(Debug)]
 pub struct ProtocolPair {
     schemas: Schemas,
     regions: Vec<(String, u64)>,
-    login_command: u16,
+    login: LoginLayout,
     inventory: InventoryResponses,
+    player_sync: Option<PlayerSyncLayout>,
 }
 
 impl ProtocolPair {
@@ -179,7 +211,8 @@ impl ProtocolPair {
             return Err(error("xorSeeds: no regions"));
         }
 
-        schemas.command("cmdPlayerGetTokenScRsp", dm.cmd_player_get_token_sc_rsp)?;
+        let login_schema =
+            schemas.command("cmdPlayerGetTokenScRsp", dm.cmd_player_get_token_sc_rsp)?;
         let inventory = InventoryResponses {
             discs: schemas.response(
                 "cmdGetEquipDataScRsp",
@@ -203,12 +236,23 @@ impl ProtocolPair {
                 |wengine| dm.wengine_layout(wengine),
             )?,
         };
+        let login = derive_login_layout(
+            dm.cmd_player_get_token_sc_rsp,
+            login_schema,
+            &schemas,
+            &inventory,
+        );
+        let player_sync = derive_player_sync_layout(&schemas, &inventory);
+        if let Some(sync) = player_sync {
+            schemas.command("PlayerSyncScNotify", sync.cmd)?;
+        }
 
         Ok(Self {
             schemas,
             regions,
-            login_command: dm.cmd_player_get_token_sc_rsp,
+            login,
             inventory,
+            player_sync,
         })
     }
 
@@ -225,7 +269,13 @@ impl ProtocolPair {
     /// The command of the login response carrying the server's key.
     #[must_use]
     pub fn login_command(&self) -> u16 {
-        self.login_command
+        self.login.cmd
+    }
+
+    /// Structural layout of the login response.
+    #[must_use]
+    pub fn login(&self) -> LoginLayout {
+        self.login
     }
 
     /// Each region with the seed of its pre-login XOR pad, in display order.
@@ -238,6 +288,12 @@ impl ProtocolPair {
     #[must_use]
     pub fn inventory(&self) -> &InventoryResponses {
         &self.inventory
+    }
+
+    /// Structural layout of `PlayerSyncScNotify`, when uniquely identifiable.
+    #[must_use]
+    pub fn player_sync(&self) -> Option<PlayerSyncLayout> {
+        self.player_sync
     }
 }
 
@@ -347,15 +403,151 @@ impl Schemas {
     }
 }
 
+fn unique_one<T>(mut iter: impl Iterator<Item = T>) -> Option<T> {
+    match (iter.next(), iter.next()) {
+        (Some(value), None) => Some(value),
+        _ => None,
+    }
+}
+
 /// The field carrying a response's status code: its only `int32`.
 ///
 /// The upstream datamine does not name this field, so the rule lives here.
 fn status_field(schema: &MessageSchema) -> Option<u32> {
-    let mut candidates = schema.fields.iter().filter(|f| f.ty == "int32");
-    match (candidates.next(), candidates.next()) {
-        (Some(status), None) => Some(status.number),
+    unique_one(
+        schema
+            .fields
+            .iter()
+            .filter(|f| f.ty == "int32" && !f.repeated)
+            .map(|f| f.number),
+    )
+}
+
+fn item_schema(schemas: &Schemas, cmd: u16, items_field: u32) -> Option<&MessageSchema> {
+    let rsp = schemas.by_cmd(cmd)?;
+    let field = rsp.field(items_field)?;
+    schemas.by_name(&field.ty)
+}
+
+fn derive_login_layout(
+    cmd: u16,
+    login_schema: &MessageSchema,
+    schemas: &Schemas,
+    inventory: &InventoryResponses,
+) -> LoginLayout {
+    let disc_uid_name = item_schema(schemas, inventory.discs.cmd, inventory.discs.items_field)
+        .and_then(|s| s.field(inventory.discs.layout.uid))
+        .map(|f| f.name.as_str())
+        .filter(|name| !name.is_empty());
+    let wengine_uid_name = item_schema(
+        schemas,
+        inventory.wengines.cmd,
+        inventory.wengines.items_field,
+    )
+    .and_then(|s| s.field(inventory.wengines.layout.uid))
+    .map(|f| f.name.as_str())
+    .filter(|name| !name.is_empty());
+    let uid_field = match (disc_uid_name, wengine_uid_name) {
+        (Some(d), Some(w)) if d == w => unique_one(
+            login_schema
+                .fields
+                .iter()
+                .filter(|f| !f.repeated && f.ty == "uint32" && f.name == d)
+                .map(|f| f.number),
+        ),
         _ => None,
+    };
+    LoginLayout {
+        cmd,
+        status_field: status_field(login_schema),
+        uid_field,
     }
+}
+
+fn derive_player_sync_layout(
+    schemas: &Schemas,
+    inventory: &InventoryResponses,
+) -> Option<PlayerSyncLayout> {
+    let disc_ty = item_schema(schemas, inventory.discs.cmd, inventory.discs.items_field)?
+        .name
+        .as_str();
+    let wengine_ty = item_schema(
+        schemas,
+        inventory.wengines.cmd,
+        inventory.wengines.items_field,
+    )?
+    .name
+    .as_str();
+    let agent_ty = item_schema(schemas, inventory.agents.cmd, inventory.agents.items_field)?
+        .name
+        .as_str();
+
+    let candidates = schemas.list.iter().filter_map(|schema| {
+        let cmd = schema.cmd_id?;
+        if schema.fields.iter().any(|f| f.ty == "int32" && !f.repeated) {
+            return None;
+        }
+        let bag = unique_one(
+            schema
+                .fields
+                .iter()
+                .filter(|f| !f.repeated && f.is_message())
+                .filter_map(|f| {
+                    let sub = schemas.by_name(&f.ty)?;
+                    if sub.fields.iter().any(|sf| sf.ty == agent_ty) {
+                        return None;
+                    }
+                    let discs_field = unique_one(
+                        sub.fields
+                            .iter()
+                            .filter(|sf| sf.repeated && sf.ty == disc_ty)
+                            .map(|sf| sf.number),
+                    )?;
+                    let wengines_field = unique_one(
+                        sub.fields
+                            .iter()
+                            .filter(|sf| sf.repeated && sf.ty == wengine_ty)
+                            .map(|sf| sf.number),
+                    )?;
+                    Some((f.number, discs_field, wengines_field))
+                }),
+        )?;
+        let agents_container = unique_one(
+            schema
+                .fields
+                .iter()
+                .filter(|f| !f.repeated && f.is_message())
+                .filter_map(|f| {
+                    let sub = schemas.by_name(&f.ty)?;
+                    if sub
+                        .fields
+                        .iter()
+                        .any(|sf| sf.ty == disc_ty || sf.ty == wengine_ty)
+                    {
+                        return None;
+                    }
+                    let agents_field = unique_one(
+                        sub.fields
+                            .iter()
+                            .filter(|sf| sf.repeated && sf.ty == agent_ty)
+                            .map(|sf| sf.number),
+                    )?;
+                    Some((f.number, agents_field))
+                }),
+        )?;
+        Some(PlayerSyncLayout {
+            cmd,
+            bag_field: bag.0,
+            discs_field: bag.1,
+            wengines_field: bag.2,
+            removed_discs_field: None,
+            removed_wengines_field: None,
+            agents_container_field: agents_container.0,
+            agents_field: agents_container.1,
+        })
+    });
+
+    unique_one(candidates)
 }
 
 fn require<'a>(
@@ -751,5 +943,151 @@ mod tests {
         dm.as_object_mut().unwrap().remove("discStat");
         assert!(rejection(&dm, &nap()).starts_with("invalid datamine.json"));
         assert!(rejection(&datamine(), &json!({})).starts_with("invalid nap.json"));
+    }
+
+    #[test]
+    fn field_schema_excludes_maps_from_messages_and_parses_name_and_repeated() {
+        let mut nap = nap();
+        fields(&mut nap, "DiscRsp").push(json!({
+            "number": 99,
+            "name": "MAP_FIELD",
+            "type": "map<uint32, MissingMapValue>",
+            "repeated": false,
+            "is_native_type": false,
+            "is_enum": false,
+            "xor_value": 0
+        }));
+        fields(&mut nap, "DiscRsp").push(json!({
+            "number": 100,
+            "name": "REP_UINT",
+            "type": "uint32",
+            "repeated": true,
+            "is_native_type": true,
+            "is_enum": false
+        }));
+        let pair = parse(&datamine(), &nap).unwrap();
+        let schema = pair.schema_by_cmd(2).unwrap();
+        let map_field = schema.field(99).unwrap();
+        assert_eq!(map_field.name, "MAP_FIELD");
+        assert!(!map_field.repeated);
+        assert!(map_field.is_map());
+        assert!(!map_field.is_message());
+
+        let rep_field = schema.field(100).unwrap();
+        assert_eq!(rep_field.name, "REP_UINT");
+        assert!(rep_field.repeated);
+        assert!(!rep_field.is_map());
+    }
+
+    #[test]
+    fn derives_login_and_player_sync_layouts_structurally() {
+        let mut nap = nap();
+        fields(&mut nap, "Disc")[0]["name"] = json!("UID_NAME");
+        fields(&mut nap, "Wengine")[1]["name"] = json!("UID_NAME");
+        fields(&mut nap, "Login").push(scalar(9, "int32"));
+        fields(&mut nap, "Login").push(json!({
+            "number": 5,
+            "name": "UID_NAME",
+            "type": "uint32",
+            "repeated": false,
+            "is_native_type": true,
+            "is_enum": false,
+            "xor_value": 515
+        }));
+        let arr = nap.as_array_mut().unwrap();
+        arr.push(json!({
+            "name": "BagSync",
+            "fields": [
+                { "number": 10, "name": "discs", "type": "Disc", "repeated": true, "is_native_type": false, "is_enum": false },
+                { "number": 4, "name": "wengines", "type": "Wengine", "repeated": true, "is_native_type": false, "is_enum": false },
+                { "number": 2, "name": "bag_map", "type": "map<uint32, UnknownEntry>", "repeated": false, "is_native_type": false, "is_enum": false }
+            ]
+        }));
+        arr.push(json!({
+            "name": "AgentSync",
+            "fields": [
+                { "number": 11, "name": "agents", "type": "Agent", "repeated": true, "is_native_type": false, "is_enum": false }
+            ]
+        }));
+        arr.push(json!({
+            "name": "PlayerSyncNotify",
+            "cmd_id": 777,
+            "fields": [
+                message(2, "BagSync"),
+                message(10, "AgentSync")
+            ]
+        }));
+
+        let pair = parse(&datamine(), &nap).unwrap();
+        assert_eq!(
+            pair.login(),
+            LoginLayout {
+                cmd: 1,
+                status_field: Some(9),
+                uid_field: Some(5),
+            }
+        );
+        assert_eq!(
+            pair.player_sync(),
+            Some(PlayerSyncLayout {
+                cmd: 777,
+                bag_field: 2,
+                discs_field: 10,
+                wengines_field: 4,
+                removed_discs_field: None,
+                removed_wengines_field: None,
+                agents_container_field: 10,
+                agents_field: 11,
+            })
+        );
+
+        // An ambiguous second notify returns None rather than guessing.
+        nap.as_array_mut().unwrap().push(json!({
+            "name": "PlayerSyncNotifyDuplicate",
+            "cmd_id": 778,
+            "fields": [
+                message(2, "BagSync"),
+                message(10, "AgentSync")
+            ]
+        }));
+        assert_eq!(parse(&datamine(), &nap).unwrap().player_sync(), None);
+    }
+
+    #[test]
+    fn bundled_protocol_pair_resolves_login_and_player_sync() {
+        let pair = ProtocolPair::parse(
+            include_bytes!("../../../assets/datamine.json"),
+            include_bytes!("../../../assets/nap.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            pair.login(),
+            LoginLayout {
+                cmd: 1290,
+                status_field: Some(9),
+                uid_field: Some(5),
+            }
+        );
+        assert_eq!(
+            pair.schema_by_cmd(1290)
+                .unwrap()
+                .field(5)
+                .unwrap()
+                .xor_value,
+            Some(515)
+        );
+        assert_eq!(
+            pair.player_sync(),
+            Some(PlayerSyncLayout {
+                cmd: 3283,
+                bag_field: 2,
+                discs_field: 10,
+                wengines_field: 4,
+                removed_discs_field: None,
+                removed_wengines_field: None,
+                agents_container_field: 10,
+                agents_field: 11,
+            })
+        );
     }
 }

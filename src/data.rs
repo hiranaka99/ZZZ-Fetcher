@@ -1,18 +1,18 @@
 //! Validated extraction of game objects from schema-decoded message trees.
-use crate::proto::UfsField;
+use crate::proto::{FieldValue, UfsField, parse_packed_varints};
 use protocol_pair::{
     AgentLayout, AgentSkillLayout, DiscLayout, DiscStatLayout, DressedEquipLayout,
-    InventoryResponse, WengineLayout,
+    InventoryResponse, InventoryResponses, PlayerSyncLayout, WengineLayout,
 };
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiscStat {
     pub key: u32,
     /// Roll count including the initial roll (0 for the main stat).
     pub add_value: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiscInfo {
     pub uid: u32,
     pub id: u32,
@@ -41,18 +41,18 @@ impl DiscInfo {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentSkill {
     pub skill_type: u32,
     pub level: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DressedEquip {
     pub uid: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentInfo {
     pub id: u32,
     pub level: u32,
@@ -65,7 +65,7 @@ pub struct AgentInfo {
     pub dressed_equips: Vec<DressedEquip>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WeaponInfo {
     pub id: u32,
     pub uid: u32,
@@ -121,6 +121,47 @@ impl<'a> Fields<'a> {
             })
             .collect()
     }
+    fn u32_list(&self, number: u32) -> Result<Vec<u32>, ExtractionError> {
+        let mut out = Vec::new();
+        for field in self.fields.iter().filter(|f| f.number == number) {
+            match &field.value {
+                FieldValue::Varint(v) => {
+                    out.push(
+                        u32::try_from(*v)
+                            .map_err(|_| self.error(format!("field {number}: expected uint32")))?,
+                    );
+                }
+                FieldValue::Bytes(bytes) => {
+                    let values = parse_packed_varints(bytes).map_err(|err| {
+                        self.error(format!("field {number}: invalid packed uint32 ({err})"))
+                    })?;
+                    for v in values {
+                        out.push(
+                            u32::try_from(v).map_err(|_| {
+                                self.error(format!("field {number}: expected uint32"))
+                            })?,
+                        );
+                    }
+                }
+                _ => return Err(self.error(format!("field {number}: expected uint32"))),
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn extract_list<L, T>(
+    fields: &[UfsField],
+    context: &'static str,
+    items_field: u32,
+    layout: &L,
+    parse: fn(&[UfsField], &L) -> Result<T, ExtractionError>,
+) -> Result<Vec<T>, ExtractionError> {
+    Fields::new(fields, context)
+        .messages(items_field)?
+        .into_iter()
+        .map(|f| parse(f, layout))
+        .collect()
 }
 
 impl DiscStat {
@@ -155,11 +196,13 @@ impl DiscInfo {
         fields: &[UfsField],
         response: &InventoryResponse<DiscLayout>,
     ) -> Result<Vec<Self>, ExtractionError> {
-        Fields::new(fields, "disc response")
-            .messages(response.items_field)?
-            .into_iter()
-            .map(|f| Self::from_fields(f, &response.layout))
-            .collect()
+        extract_list(
+            fields,
+            "disc response",
+            response.items_field,
+            &response.layout,
+            Self::from_fields,
+        )
     }
 }
 impl AgentSkill {
@@ -210,11 +253,13 @@ impl AgentInfo {
         fields: &[UfsField],
         response: &InventoryResponse<AgentLayout>,
     ) -> Result<Vec<Self>, ExtractionError> {
-        Fields::new(fields, "agent response")
-            .messages(response.items_field)?
-            .into_iter()
-            .map(|f| Self::from_fields(f, &response.layout))
-            .collect()
+        extract_list(
+            fields,
+            "agent response",
+            response.items_field,
+            &response.layout,
+            Self::from_fields,
+        )
     }
 }
 impl WeaponInfo {
@@ -232,11 +277,76 @@ impl WeaponInfo {
         fields: &[UfsField],
         response: &InventoryResponse<WengineLayout>,
     ) -> Result<Vec<Self>, ExtractionError> {
-        Fields::new(fields, "W-Engine response")
-            .messages(response.items_field)?
-            .into_iter()
-            .map(|f| Self::from_fields(f, &response.layout))
-            .collect()
+        extract_list(
+            fields,
+            "W-Engine response",
+            response.items_field,
+            &response.layout,
+            Self::from_fields,
+        )
+    }
+}
+
+/// Partial inventory update decoded from `PlayerSyncScNotify`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncUpdate {
+    pub discs: Vec<DiscInfo>,
+    pub removed_discs: Vec<u32>,
+    pub wengines: Vec<WeaponInfo>,
+    pub removed_wengines: Vec<u32>,
+    pub agents: Vec<AgentInfo>,
+}
+
+impl SyncUpdate {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.discs.is_empty()
+            && self.removed_discs.is_empty()
+            && self.wengines.is_empty()
+            && self.removed_wengines.is_empty()
+            && self.agents.is_empty()
+    }
+
+    pub fn from_message(
+        fields: &[UfsField],
+        layout: &PlayerSyncLayout,
+        inventory: &InventoryResponses,
+    ) -> Result<Self, ExtractionError> {
+        let root = Fields::new(fields, "player sync");
+        let mut update = Self::default();
+        for bag in root.messages(layout.bag_field)? {
+            let bag_fields = Fields::new(bag, "bag sync");
+            update.discs.extend(extract_list(
+                bag,
+                "bag sync discs",
+                layout.discs_field,
+                &inventory.discs.layout,
+                DiscInfo::from_fields,
+            )?);
+            update.wengines.extend(extract_list(
+                bag,
+                "bag sync W-Engines",
+                layout.wengines_field,
+                &inventory.wengines.layout,
+                WeaponInfo::from_fields,
+            )?);
+            if let Some(field) = layout.removed_discs_field {
+                update.removed_discs.extend(bag_fields.u32_list(field)?);
+            }
+            if let Some(field) = layout.removed_wengines_field {
+                update.removed_wengines.extend(bag_fields.u32_list(field)?);
+            }
+        }
+        for container in root.messages(layout.agents_container_field)? {
+            update.agents.extend(extract_list(
+                container,
+                "agent sync",
+                layout.agents_field,
+                &inventory.agents.layout,
+                AgentInfo::from_fields,
+            )?);
+        }
+        Ok(update)
     }
 }
 
@@ -427,5 +537,124 @@ mod tests {
             value: FieldValue::Varint(u64::from(u32::MAX) + 1),
         }];
         assert!(WeaponInfo::from_message(&response(body), wengines).is_err());
+    }
+
+    #[test]
+    fn u32_list_supports_unpacked_varints_and_packed_bytes() {
+        let mut packed = Vec::new();
+        write_varint(&mut packed, 100);
+        write_varint(&mut packed, 300_000);
+
+        let fields = vec![
+            UfsField {
+                number: 7,
+                value: FieldValue::Varint(42),
+            },
+            UfsField {
+                number: 7,
+                value: FieldValue::Bytes(packed),
+            },
+            UfsField {
+                number: 7,
+                value: FieldValue::Bytes(Vec::new()),
+            },
+        ];
+        assert_eq!(
+            Fields::new(&fields, "test").u32_list(7).unwrap(),
+            vec![42, 100, 300_000]
+        );
+
+        let truncated = vec![UfsField {
+            number: 7,
+            value: FieldValue::Bytes(vec![0x80]),
+        }];
+        assert!(Fields::new(&truncated, "test").u32_list(7).is_err());
+
+        let mut overflow_packed = Vec::new();
+        write_varint(&mut overflow_packed, u64::from(u32::MAX) + 1);
+        let overflow = vec![UfsField {
+            number: 7,
+            value: FieldValue::Bytes(overflow_packed),
+        }];
+        assert!(Fields::new(&overflow, "test").u32_list(7).is_err());
+    }
+
+    #[test]
+    fn sync_update_extracts_partial_upserts_and_optional_removals() {
+        let pair = embedded_pair();
+        let inv = pair.inventory();
+        let mut layout = pair.player_sync().expect("bundled player sync layout");
+
+        let disc_bytes = {
+            let mut v = varint_field(inv.discs.layout.uid, 101);
+            v.extend(varint_field(inv.discs.layout.id, 31041));
+            v.extend(varint_field(inv.discs.layout.level, 12));
+            v.extend(bytes_field(
+                inv.discs.layout.main_stat,
+                &disc_stat_bytes(&inv.discs.layout.stat, 11103, 0),
+            ));
+            v
+        };
+        let wengine_bytes = {
+            let mut v = varint_field(inv.wengines.layout.id, 12001);
+            v.extend(varint_field(inv.wengines.layout.uid, 56));
+            v.extend(varint_field(inv.wengines.layout.level, 50));
+            v
+        };
+
+        // Partial update with only bag discs (no wengines, no agents).
+        let bag_only = bytes_field(
+            layout.bag_field,
+            &bytes_field(layout.discs_field, &disc_bytes),
+        );
+        let partial = SyncUpdate::from_message(&decoded(&bag_only), &layout, inv).unwrap();
+        assert_eq!(partial.discs.len(), 1);
+        assert_eq!(partial.discs[0].uid, 101);
+        assert!(partial.wengines.is_empty());
+        assert!(partial.agents.is_empty());
+        assert!(partial.removed_discs.is_empty());
+        assert!(partial.removed_wengines.is_empty());
+        assert!(!partial.is_empty());
+
+        // Empty notification produces an empty SyncUpdate.
+        assert!(
+            SyncUpdate::from_message(&[], &layout, inv)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Optional removal fields support both unpacked varints and packed bytes.
+        layout.removed_discs_field = Some(7);
+        layout.removed_wengines_field = Some(9);
+        let mut packed_removed_wengines = Vec::new();
+        write_varint(&mut packed_removed_wengines, 55);
+        write_varint(&mut packed_removed_wengines, 77);
+        let bag_fields = vec![
+            UfsField {
+                number: layout.wengines_field,
+                value: FieldValue::Message(parse_strict(&wengine_bytes).unwrap()),
+            },
+            UfsField {
+                number: 7,
+                value: FieldValue::Varint(100),
+            },
+            UfsField {
+                number: 9,
+                value: FieldValue::Bytes(packed_removed_wengines),
+            },
+        ];
+        let sync_fields = vec![UfsField {
+            number: layout.bag_field,
+            value: FieldValue::Message(bag_fields),
+        }];
+        let with_removals = SyncUpdate::from_message(&sync_fields, &layout, inv).unwrap();
+        assert_eq!(with_removals.wengines.len(), 1);
+        assert_eq!(with_removals.wengines[0].uid, 56);
+        assert_eq!(with_removals.removed_discs, vec![100]);
+        assert_eq!(with_removals.removed_wengines, vec![55, 77]);
+
+        // Extracted structs support PartialEq, Eq.
+        let again = SyncUpdate::from_message(&sync_fields, &layout, inv).unwrap();
+        assert_eq!(with_removals, again);
     }
 }

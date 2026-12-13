@@ -10,12 +10,25 @@ use std::rc::Rc;
 
 /// A login response body as the server would send it for `region`.
 pub fn login_body(region: &str, server_key: u64) -> Vec<u8> {
-    let (_, seed) = embedded_pair()
+    login_body_with_account(region, server_key, None, None)
+}
+
+/// A login response body carrying optional XORed account UID and status fields.
+pub fn login_body_with_account(
+    region: &str,
+    server_key: u64,
+    uid: Option<u32>,
+    status: Option<i32>,
+) -> Vec<u8> {
+    let pair = embedded_pair();
+    let (_, seed) = pair
         .regions()
         .find(|(name, _)| *name == region)
         .expect("bundled region");
     let ciphertext = rsa::testutil::encrypt_pkcs1v15(&server_key.to_le_bytes());
     let b64_ct = base64::engine::general_purpose::STANDARD.encode(&ciphertext);
+    let login_layout = pair.login();
+    let login_schema = pair.schema_by_cmd(login_layout.cmd).unwrap();
     // ScRsp body: field 6 (string) = b64 ciphertext, field 7 (string) = sign.
     let mut body = Vec::new();
     write_tag(&mut body, 6, 2);
@@ -24,6 +37,30 @@ pub fn login_body(region: &str, server_key: u64) -> Vec<u8> {
     write_tag(&mut body, 7, 2);
     write_varint(&mut body, 4);
     body.extend_from_slice(b"sign");
+    if let Some(uid) = uid {
+        let uid_field = login_layout.uid_field.expect("bundled login uid field");
+        let xor = u64::from(
+            login_schema
+                .field(uid_field)
+                .and_then(|f| f.xor_value)
+                .unwrap_or(0),
+        );
+        write_tag(&mut body, uid_field, 0);
+        write_varint(&mut body, u64::from(uid) ^ xor);
+    }
+    if let Some(status) = status {
+        let status_field = login_layout
+            .status_field
+            .expect("bundled login status field");
+        let xor = u64::from(
+            login_schema
+                .field(status_field)
+                .and_then(|f| f.xor_value)
+                .unwrap_or(0),
+        );
+        write_tag(&mut body, status_field, 0);
+        write_varint(&mut body, i64::from(status).cast_unsigned() ^ xor);
+    }
     mt64::xor_with_pad(&mut body, &mt64::generate_pad(seed, false));
     body
 }
