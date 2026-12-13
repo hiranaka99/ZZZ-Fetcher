@@ -22,6 +22,7 @@ mod persist;
 mod pipeline;
 #[cfg(windows)]
 mod platform;
+mod preferences;
 mod proto;
 mod run;
 #[cfg(test)]
@@ -116,6 +117,8 @@ impl ConsoleNote {
 #[derive(Default)]
 struct ConsoleLiveReporter {
     last: Option<pipeline::LiveSnapshot>,
+    /// Where Zenless Optimizer may connect from, for the first note.
+    sites: String,
 }
 
 impl ConsoleLiveReporter {
@@ -128,8 +131,8 @@ impl ConsoleLiveReporter {
 
         if prev.is_none() {
             notes.push(ConsoleNote::Info(format!(
-                "Live Import listening on {}; open Zenless Optimizer at http://localhost:4200 or http://localhost:4300 and log into the game (inventory arrives during login without opening screens)",
-                live.endpoint
+                "Live Import listening on {}; open Zenless Optimizer at {} and log into the game (inventory arrives during login without opening screens)",
+                live.endpoint, self.sites
             )));
         }
 
@@ -201,6 +204,14 @@ impl ConsoleLiveReporter {
 }
 
 fn run_console(options: &run::Options) -> ExitCode {
+    // Console runs use the sites saved in the desktop app too.
+    let options = &run::Options {
+        allow_origins: preferences::merge_origins(
+            &options.allow_origins,
+            &preferences::Preferences::load().extra_optimizer_sites,
+        ),
+        ..options.clone()
+    };
     let log_file = match logging::open_log(&options.log) {
         Ok(file) => file,
         Err(e) => {
@@ -222,7 +233,10 @@ fn run_console(options: &run::Options) -> ExitCode {
         tracing::error!("Cannot install Ctrl+C handler: {error}");
         return ExitCode::FAILURE;
     }
-    let mut reporter = ConsoleLiveReporter::default();
+    let mut reporter = ConsoleLiveReporter {
+        sites: live_import_contract::describe_origins(&options.allow_origins),
+        ..ConsoleLiveReporter::default()
+    };
     match run::run(options, capture::LiveSource::open, &stop, |snapshot| {
         for note in reporter.observe(&snapshot) {
             match note {
@@ -290,11 +304,37 @@ mod tests {
     }
 
     #[test]
+    fn parses_repeated_allow_origin_flags_into_browser_origins() {
+        let cli = Cli::try_parse_from([
+            "zzz-fetcher",
+            "--allow-origin",
+            "https://Optimizer.example/",
+            "--allow-origin",
+            "http://192.168.1.20:4300,https://other.example:443",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.options.allow_origins,
+            [
+                "https://optimizer.example",
+                "http://192.168.1.20:4300",
+                "https://other.example"
+            ]
+        );
+        for bad in ["optimizer.example", "https://optimizer.example/zzz"] {
+            assert!(Cli::try_parse_from(["zzz-fetcher", "--allow-origin", bad]).is_err());
+        }
+    }
+
+    #[test]
     fn console_live_reporter_logs_transitions_and_recovery_without_duplicates_or_uids() {
         use crate::inventory::{LiveHealth, OutOfDateReason};
         use crate::pipeline::{CaptureSnapshot, LiveSnapshot};
 
-        let mut reporter = ConsoleLiveReporter::default();
+        let mut reporter = ConsoleLiveReporter {
+            sites: live_import_contract::describe_origins(&["https://optimizer.example".into()]),
+            ..ConsoleLiveReporter::default()
+        };
         assert!(reporter.observe(&CaptureSnapshot::default()).is_empty());
 
         let mut snap = CaptureSnapshot {
@@ -317,6 +357,10 @@ mod tests {
                 .any(|n| n.text().contains("ws://127.0.0.1:23314/ws"))
         );
         assert!(first.iter().any(|n| n.text().contains("without opening")));
+        assert!(first.iter().any(|n| {
+            n.text()
+                .contains("http://localhost:4300 or https://optimizer.example")
+        }));
         // Identical snapshot produces no chatter.
         assert!(reporter.observe(&snap).is_empty());
 

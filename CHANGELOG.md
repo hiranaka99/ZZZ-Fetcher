@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Live Import can connect from Zenless Optimizer sites other than
+  `localhost:4200` and `:4300`. Add them under **More settings → Extra Zenless
+  Optimizer sites**, which is saved in `%APPDATA%\ZZZ-Fetcher\settings.json`
+  for future launches, or for one launch with `--allow-origin`. Each site
+  must match exactly.
 - Updated optimizer metadata to zzz-optimizer fork `d08dbef` (1.15.0+zo with
   3.4 content): agents Sunbringer, Kafka and Robin, the Monument of the Star and
   Bloodwing Nocturne disc sets, and W-Engines Dragonfire Mirage, Requiem

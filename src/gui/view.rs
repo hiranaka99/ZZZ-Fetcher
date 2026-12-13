@@ -128,7 +128,7 @@ impl Desktop {
                     LiveHealth::Live => (
                         "Live Import ready",
                         SUCCESS,
-                        "Validated inventory ready. Open Zenless Optimizer on localhost:4200 or 4300 to sync, or choose Stop capture to save a ZOD backup.",
+                        "Validated inventory ready. Open Zenless Optimizer to sync, or choose Stop capture to save a ZOD backup.",
                     ),
                     LiveHealth::OutOfDate { .. } => (
                         "Live Import out of date",
@@ -231,7 +231,7 @@ impl Desktop {
                     status,
                     color,
                     if self.settings.options.live_import {
-                        "Leave the game at its login screen, choose Start capture, then open Zenless Optimizer (localhost:4200 or 4300)."
+                        "Leave the game at its login screen, choose Start capture, then open Zenless Optimizer."
                     } else {
                         "Leave the game at its login screen, then choose Start capture."
                     },
@@ -532,6 +532,17 @@ impl Desktop {
             "Local WebSocket port for Zenless Optimizer (default 23314).",
         ));
         ui.add_space(12.0);
+        let label_id = ui.label(field_label("Extra Zenless Optimizer sites")).id;
+        ui.add(
+            egui::TextEdit::singleline(&mut settings.allowed_sites)
+                .desired_width(ui.available_width())
+                .hint_text("https://optimizer.example"),
+        )
+        .labelled_by(label_id);
+        ui.label(helper_text(
+            "Sites besides localhost:4200 and 4300 that may use Live Import, separated by commas. Saved for future launches.",
+        ));
+        ui.add_space(12.0);
         ui.checkbox(&mut settings.record, "Save diagnostic recording");
         ui.label(helper_text("Only needed for troubleshooting."));
         if settings.record {
@@ -826,7 +837,7 @@ impl Desktop {
         if matches!(self.run, Run::Active(_))
             && let Some(live) = self.progress.live.as_ref()
         {
-            let lines = live_status_lines(live);
+            let lines = live_status_lines(live, &self.run_sites);
             if !lines.is_empty() {
                 ui.add_space(6.0);
             }
@@ -992,7 +1003,7 @@ impl Desktop {
 }
 
 /// Live Import connection, health, and recovery lines shown on the board while active.
-fn live_status_lines(live: &LiveSnapshot) -> Vec<(Mark, Color32, String)> {
+fn live_status_lines(live: &LiveSnapshot, sites: &str) -> Vec<(Mark, Color32, String)> {
     let connection = if let Some(origin) = &live.active_origin {
         let text = if live.standby_clients > 0 {
             format!(
@@ -1008,7 +1019,7 @@ fn live_status_lines(live: &LiveSnapshot) -> Vec<(Mark, Color32, String)> {
             Mark::Next,
             MUTED,
             format!(
-                "Live Import {} · Waiting for Zenless Optimizer (http://localhost:4200 or http://localhost:4300)",
+                "Live Import {} · Waiting for Zenless Optimizer ({sites})",
                 live.endpoint
             ),
         )
@@ -1180,7 +1191,12 @@ mod tests {
         };
         let mut desktop = Desktop::new(opts, cwd);
         desktop.run_live_import = true;
-        assert!(desktop.guidance().next_step.contains("localhost:4200"));
+        assert!(
+            desktop
+                .guidance()
+                .next_step
+                .contains("open Zenless Optimizer")
+        );
 
         // Waiting for login / browser
         let waiting = LiveSnapshot {
@@ -1192,9 +1208,11 @@ mod tests {
             published_seq: 0,
             has_backup_candidate: false,
         };
-        let lines = live_status_lines(&waiting);
+        let sites = live_import_contract::describe_origins(&["https://optimizer.example".into()]);
+        let lines = live_status_lines(&waiting, &sites);
         assert!(lines[0].2.contains("ws://127.0.0.1:23314/ws"));
         assert!(lines[0].2.contains("localhost:4200"));
+        assert!(lines[0].2.contains("https://optimizer.example"));
         assert!(
             lines[1]
                 .2
@@ -1211,7 +1229,7 @@ mod tests {
             published_seq: 3,
             has_backup_candidate: true,
         };
-        let live_lines = live_status_lines(&live);
+        let live_lines = live_status_lines(&live, &sites);
         assert!(live_lines[0].2.contains("http://localhost:4300"));
         assert!(live_lines[0].2.contains("2 standby"));
         assert!(live_lines[1].2.contains("seq 3"));
@@ -1225,7 +1243,7 @@ mod tests {
             },
             ..live.clone()
         };
-        let stale_lines = live_status_lines(&stale);
+        let stale_lines = live_status_lines(&stale, &sites);
         assert_eq!(stale_lines[1].0, Mark::Missing);
         assert!(stale_lines[1].2.contains("Log into the game again"));
 
@@ -1235,7 +1253,7 @@ mod tests {
             has_backup_candidate: false,
             ..live
         };
-        let unv_lines = live_status_lines(&unverifiable);
+        let unv_lines = live_status_lines(&unverifiable, &sites);
         assert!(unv_lines[1].2.contains("standard JSON export"));
 
         // Clean Stop in Live Import mode is not flagged as a partial-capture caveat

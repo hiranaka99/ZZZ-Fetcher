@@ -23,6 +23,83 @@ pub fn is_allowed_origin(origin: &str) -> bool {
     ALLOWED_ORIGINS.contains(&origin)
 }
 
+/// Normalizes a browser origin that the player allows in addition to
+/// [`ALLOWED_ORIGINS`], such as a self-hosted Zenless Optimizer.
+///
+/// Accepts `http://` or `https://`, an ASCII host name and an optional port,
+/// with surrounding whitespace and one trailing `/` tolerated. Returns the
+/// origin exactly as browsers send it in the `Origin` header: lowercase, with
+/// no trailing slash and no default port. Paths, queries, credentials and
+/// wildcards are rejected.
+pub fn parse_origin(input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    let lower = trimmed
+        .strip_suffix('/')
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    let (scheme, rest, default_port) = if let Some(rest) = lower.strip_prefix("https://") {
+        ("https", rest, 443)
+    } else if let Some(rest) = lower.strip_prefix("http://") {
+        ("http", rest, 80)
+    } else {
+        return Err(format!("{trimmed:?} must start with http:// or https://"));
+    };
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    let valid_host = host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    if !valid_host {
+        return Err(format!(
+            "{trimmed:?} needs just a site address such as https://optimizer.example, without a path"
+        ));
+    }
+    let port = match port {
+        None => None,
+        Some(digits) => {
+            let port = (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| digits.parse::<u16>().ok())
+                .flatten()
+                .filter(|port| *port != 0)
+                .ok_or_else(|| format!("{trimmed:?} has an invalid port"))?;
+            (port != default_port).then_some(port)
+        }
+    };
+    Ok(match port {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+/// Returns `true` if `origin` is already in the exact form [`parse_origin`] produces.
+#[must_use]
+pub fn is_serialized_origin(origin: &str) -> bool {
+    parse_origin(origin).is_ok_and(|parsed| parsed == origin)
+}
+
+/// The built-in origins followed by `extra`, for player-facing text.
+#[must_use]
+pub fn describe_origins(extra: &[String]) -> String {
+    let all: Vec<&str> = ALLOWED_ORIGINS
+        .iter()
+        .copied()
+        .chain(extra.iter().map(String::as_str))
+        .collect();
+    match all.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => all.join(""),
+    }
+}
+
 /// Wire contract error mapped to WebSocket close codes (`4000` or `4001`).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ContractError {
@@ -1140,11 +1217,13 @@ pub fn validate_server_message(msg: &ServerMessage) -> Result<(), ContractError>
                     "active lease requires activeOrigin and activeClientId".into(),
                 ));
             }
+            // The handshake decides which origins may connect; the lease
+            // only has to name one in its serialized form.
             if let Some(origin) = lease.active_origin.as_deref()
-                && !is_allowed_origin(origin)
+                && !is_serialized_origin(origin)
             {
                 return Err(ContractError::InvalidMessage(format!(
-                    "lease activeOrigin {origin:?} is not an allowed origin"
+                    "lease activeOrigin {origin:?} is not a serialized origin"
                 )));
             }
             require_optional_non_empty("activeClientId", lease.active_client_id.as_deref())?;
@@ -1259,6 +1338,61 @@ mod tests {
                 "unexpectedly allowed {rejected:?}"
             );
         }
+    }
+
+    #[test]
+    fn parse_origin_returns_the_origin_browsers_send() {
+        for (input, expected) in [
+            ("https://optimizer.example", "https://optimizer.example"),
+            (" https://Optimizer.Example/ ", "https://optimizer.example"),
+            ("https://optimizer.example:443", "https://optimizer.example"),
+            ("http://optimizer.example:80", "http://optimizer.example"),
+            (
+                "https://optimizer.example:8443",
+                "https://optimizer.example:8443",
+            ),
+            ("http://localhost:4200", "http://localhost:4200"),
+            ("http://192.168.1.20:4300", "http://192.168.1.20:4300"),
+        ] {
+            assert_eq!(parse_origin(input).as_deref(), Ok(expected), "{input:?}");
+        }
+        for rejected in [
+            "",
+            "optimizer.example",
+            "ftp://optimizer.example",
+            "https://",
+            "https://optimizer.example/zzz",
+            "https://optimizer.example//",
+            "https://optimizer.example?x=1",
+            "https://user@optimizer.example",
+            "https://*.optimizer.example",
+            "https://optimizer..example",
+            "https://-optimizer.example",
+            "https://optimizer.example:",
+            "https://optimizer.example:0",
+            "https://optimizer.example:65536",
+            "https://optimizer.example:+1",
+            "https://[::1]:4200",
+            "null",
+        ] {
+            assert!(parse_origin(rejected).is_err(), "accepted {rejected:?}");
+        }
+        assert!(is_serialized_origin("https://optimizer.example"));
+        assert!(!is_serialized_origin("https://optimizer.example/"));
+        assert!(!is_serialized_origin("https://Optimizer.example"));
+        assert!(!is_serialized_origin("https://optimizer.example:443"));
+    }
+
+    #[test]
+    fn describe_origins_lists_built_in_then_extra_origins() {
+        assert_eq!(
+            describe_origins(&[]),
+            "http://localhost:4200 or http://localhost:4300"
+        );
+        assert_eq!(
+            describe_origins(&["https://optimizer.example".into()]),
+            "http://localhost:4200, http://localhost:4300 or https://optimizer.example"
+        );
     }
 
     #[test]
@@ -1384,7 +1518,7 @@ mod tests {
             "type": "lease",
             "runId": "run-001",
             "role": "standby",
-            "activeOrigin": "http://127.0.0.1:4200",
+            "activeOrigin": "http://localhost:4200/",
             "activeClientId": "client-1"
         })
         .to_string();

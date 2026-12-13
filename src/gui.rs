@@ -112,6 +112,8 @@ struct Desktop {
     run: Run,
     run_number: usize,
     run_live_import: bool,
+    /// Where Zenless Optimizer may connect from during the active run.
+    run_sites: String,
     /// The active run's latest progress and clock; the clock stays on screen
     /// after the run ends.
     progress: CaptureSnapshot,
@@ -133,7 +135,8 @@ struct Desktop {
 
 impl Desktop {
     fn new(options: Options, cwd: PathBuf) -> Self {
-        let settings = Settings::new(options);
+        let settings = Settings::new(options)
+            .with_saved_sites(crate::preferences::Preferences::load().extra_optimizer_sites);
         let walkthrough_read = first_run::read();
         let run_live_import = settings.options.live_import;
         Self {
@@ -153,6 +156,7 @@ impl Desktop {
             run: Run::Idle,
             run_number: 0,
             run_live_import,
+            run_sites: String::new(),
             progress: CaptureSnapshot::default(),
             elapsed: Duration::ZERO,
             log: LogView::default(),
@@ -208,6 +212,7 @@ impl Desktop {
         self.elapsed = Duration::ZERO;
         self.run_number += 1;
         self.run_live_import = options.live_import;
+        self.run_sites = live_import_contract::describe_origins(&options.allow_origins);
         self.log_path = Some(options.log.clone());
         self.log.push(
             format!(
@@ -303,6 +308,16 @@ impl Desktop {
         } else {
             self.settings.validate(&self.cwd)
         };
+        if let Some(sites) = self.settings.sites_to_save() {
+            let preferences = crate::preferences::Preferences {
+                extra_optimizer_sites: sites,
+            };
+            if let Err(error) = preferences.save() {
+                self.notice = Some(format!(
+                    "Cannot save Extra Zenless Optimizer sites for the next launch: {error}"
+                ));
+            }
+        }
     }
 }
 
