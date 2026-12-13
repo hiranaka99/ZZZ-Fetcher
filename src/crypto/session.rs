@@ -110,7 +110,20 @@ impl Handshake {
             let time = self.anchor.checked_add(delta)?;
             let client_key = crandom::client_rand_key(crandom::seed_from_unix_seconds(time));
             let pad = mt64::generate_pad(self.server_key ^ client_key, true);
-            open_with_pad(raw_body, &pad).map(|_| (delta, pad))
+            open_with_pad(raw_body, &pad)?;
+            // After earlier probes failed, one coincidental protobuf parse
+            // must not commit the session. A repeat is not independent evidence.
+            let mut earlier = self
+                .pending
+                .iter()
+                .filter(|f| f.body.len() >= MIN_PROBE_BODY)
+                .peekable();
+            if earlier.peek().is_some()
+                && !earlier.any(|f| f.body != raw_body && open_with_pad(&f.body, &pad).is_some())
+            {
+                return None;
+            }
+            Some((delta, pad))
         })
     }
 
@@ -399,6 +412,33 @@ mod tests {
         let mut dec = raw;
         mt64::xor_with_pad(&mut dec, recovery.active_pad().unwrap());
         assert_eq!(dec, plain);
+    }
+
+    #[test]
+    fn conflicting_login_frames_require_independent_confirmation() {
+        let pair = embedded_pair();
+        let anchor = 1_750_000_000;
+        let server_key = 0x0123_4567_89AB_CDEF;
+        let mut recovery =
+            KeyRecovery::from_login(pair, None, &login_body("Europe", server_key), anchor).unwrap();
+        // An earlier substantial message could not be decoded. A later
+        // isolated match, even if repeated, must not release the backlog.
+        let frame = |cmd, body| RawFrame { cmd, body };
+        let (_, other, _) = session_body(server_key, anchor + 100);
+        assert!(recovery.accept(frame(1, other), 0).is_empty());
+        let (_, raw, pad) = session_body(server_key, anchor);
+        for cmd in [2, 3] {
+            assert!(recovery.accept(frame(cmd, raw.clone()), 0).is_empty());
+        }
+        assert!(!recovery.ready());
+        let mut distinct = raw;
+        *distinct.last_mut().unwrap() ^= 1;
+        let released = recovery.accept(frame(4, distinct), 0);
+        assert_eq!(
+            released.iter().map(|f| f.cmd).collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(recovery.active_pad(), Some(&pad));
     }
 
     #[test]

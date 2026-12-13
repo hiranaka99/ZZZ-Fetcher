@@ -22,11 +22,12 @@ pub fn seed_from_unix_seconds(unix_seconds: i64) -> i32 {
 
 /// The client's per-login random key, derived from a time seed.
 ///
-/// `crk = (u32(rng.next(i32::MAX)) << 32) | u32(seed)`
+/// Use the integer draw directly. Scaling through a double as in
+/// `Next(int.MaxValue)` can truncate the draw by one and spoil a whole login.
 #[must_use]
 pub fn client_rand_key(seed: i32) -> u64 {
     let mut rng = DotNetRandom::new(seed);
-    let next_v = rng.next_upto_i32_max();
+    let next_v = rng.next_integer();
     u64::from(next_v.cast_unsigned()) << 32 | u64::from(seed.cast_unsigned())
 }
 
@@ -79,7 +80,7 @@ impl DotNetRandom {
         }
     }
 
-    fn internal_sample(&mut self) -> i32 {
+    fn next_integer(&mut self) -> i32 {
         let loc_inext = self.inext + 1;
         let loc_inextp = self.inextp + 1;
 
@@ -99,30 +100,13 @@ impl DotNetRandom {
         self.inextp = lp;
         ret
     }
-
-    /// `sample / 2147483647.0` in f64, matching .NET exactly.
-    #[must_use]
-    pub fn next_double(&mut self) -> f64 {
-        self.internal_sample() as f64 * (1.0 / self.m_big as f64)
-    }
-
-    /// `(int32)(nextDouble() * i32::MAX)` — the first draw the client makes.
-    #[must_use]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "mirrors the client's (int32) cast of a double in [0, i32::MAX)"
-    )]
-    pub fn next_upto_i32_max(&mut self) -> i32 {
-        (self.next_double() * self.m_big as f64) as i32
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Reference vectors generated with an independent Python implementation of the
-    /// .NET Random algorithm (seed -> first two `next(i32::MAX)` draws).
+    /// First two integer draws checked against .NET System.Random(seed).Next().
     const VECTORS: [(i32, i32, i32); 8] = [
         (0, 1_559_595_546, 1_755_192_844),
         (1, 534_011_718, 237_820_880),
@@ -137,22 +121,29 @@ mod tests {
     fn dotnet_random_vectors() {
         for (seed, first, second) in VECTORS {
             let mut rng = DotNetRandom::new(seed);
-            assert_eq!(rng.next_upto_i32_max(), first, "first draw seed={seed}");
-            assert_eq!(rng.next_upto_i32_max(), second, "second draw seed={seed}");
+            assert_eq!(rng.next_integer(), first, "first draw seed={seed}");
+            assert_eq!(rng.next_integer(), second, "second draw seed={seed}");
         }
+    }
+
+    #[test]
+    fn login_uses_integer_sample_even_when_scaling_would_round_down() {
+        // Independent .NET System.Random(106).Next() vector. The bounded
+        // overload rounds down to 221_892_127 for this seed.
+        assert_eq!(client_rand_key(106) >> 32, 221_892_128);
     }
 
     #[test]
     fn client_rand_key_layout() {
         let key = client_rand_key(42);
         let mut rng = DotNetRandom::new(42);
-        let first = rng.next_upto_i32_max();
+        let first = rng.next_integer();
         assert_eq!(key, u64::from(first.cast_unsigned()) << 32 | 42u64);
     }
 
     #[test]
     fn dotnet_random_wraps_indices() {
-        // Independently checked with System.Random(12345).Next(int.MaxValue).
+        // Independently checked with System.Random(12345).Next().
         for (draw, expected) in [
             (34, 1_042_369_160),
             (35, 542_895_576),
@@ -165,7 +156,7 @@ mod tests {
             // A separate generator makes each checkpoint independent.
             let mut checkpoint = DotNetRandom::new(12345);
             for _ in 0..draw {
-                value = checkpoint.next_upto_i32_max();
+                value = checkpoint.next_integer();
             }
             assert_eq!(value, expected, "draw {draw}");
         }
