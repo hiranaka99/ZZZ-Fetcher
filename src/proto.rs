@@ -115,6 +115,16 @@ pub fn parse_strict(data: &[u8]) -> Result<Vec<UfsField>, ProtoError> {
     Ok(out)
 }
 
+/// Parse a proto3 packed repeated varint byte slice into raw `u64` values.
+pub fn parse_packed_varints(data: &[u8]) -> Result<Vec<u64>, ProtoError> {
+    let mut cur = Cursor::new(data);
+    let mut values = Vec::new();
+    while cur.remaining() > 0 {
+        values.push(cur.read_varint()?);
+    }
+    Ok(values)
+}
+
 fn parse_level(
     cur: &mut Cursor,
     out: &mut Vec<UfsField>,
@@ -531,5 +541,67 @@ mod tests {
             value: FieldValue::Varint(1),
         }];
         assert!(apply_xor(&mut fields, pair, rsp).is_err());
+    }
+
+    #[test]
+    fn xor_transform_skips_map_fields_in_player_sync() {
+        let pair = crate::assets::embedded_pair();
+        let sync = pair.player_sync().expect("bundled player sync layout");
+        let sync_schema = pair.schema_by_cmd(sync.cmd).unwrap();
+        let wengine_layout = &pair.inventory().wengines.layout;
+        let bag_schema = pair
+            .schema_by_name(&sync_schema.field(sync.bag_field).unwrap().ty)
+            .unwrap();
+        let wengine_schema = pair
+            .schema_by_name(&bag_schema.field(sync.wengines_field).unwrap().ty)
+            .unwrap();
+        let xor = |num| u64::from(wengine_schema.field(num).unwrap().xor_value.unwrap());
+
+        // Include map<uint32, ...> field #2 in bag alongside a real W-Engine entry.
+        let map_entry = vec![
+            UfsField {
+                number: 1,
+                value: FieldValue::Varint(1),
+            },
+            UfsField {
+                number: 2,
+                value: FieldValue::Varint(2),
+            },
+        ];
+        let wengine = vec![
+            UfsField {
+                number: wengine_layout.id,
+                value: FieldValue::Varint(12001 ^ xor(wengine_layout.id)),
+            },
+            UfsField {
+                number: wengine_layout.uid,
+                value: FieldValue::Varint(55 ^ xor(wengine_layout.uid)),
+            },
+        ];
+        let bag = vec![
+            UfsField {
+                number: 2, // map<uint32, LFGBHAPILID>
+                value: FieldValue::Bytes(serialize(&map_entry)),
+            },
+            UfsField {
+                number: sync.wengines_field,
+                value: FieldValue::Bytes(serialize(&wengine)),
+            },
+        ];
+        let body = serialize(&[UfsField {
+            number: sync.bag_field,
+            value: FieldValue::Bytes(serialize(&bag)),
+        }]);
+
+        let mut fields = parse_strict(&body).unwrap();
+        apply_xor(&mut fields, pair, sync_schema).unwrap();
+        let bag_fields = fields[0].as_message().unwrap();
+        let w_fields = bag_fields
+            .iter()
+            .find(|f| f.number == sync.wengines_field)
+            .unwrap()
+            .as_message()
+            .unwrap();
+        assert_eq!(get_varint(w_fields, wengine_layout.uid), Some(55));
     }
 }

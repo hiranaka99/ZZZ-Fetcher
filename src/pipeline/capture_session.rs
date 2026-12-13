@@ -3,7 +3,7 @@
 
 use crate::assets::embedded_pair;
 use crate::crypto::mt64;
-use crate::crypto::session::KeyRecovery;
+use crate::crypto::session::{AccountIdentity, KeyRecovery};
 use crate::kcp::ConnectionId;
 use crate::wire::RawFrame;
 use protocol_pair::ProtocolPair;
@@ -48,6 +48,7 @@ pub struct NewCaptureSession {
     pub number: u64,
     pub region: String,
     pub retired_connection: Option<ConnectionId>,
+    pub account: AccountIdentity,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -63,6 +64,7 @@ pub struct CaptureSession {
     config: CaptureSessionConfig,
     pair: &'static ProtocolPair,
     recovery: KeyRecovery,
+    account: Option<AccountIdentity>,
     active_connection: Option<ConnectionId>,
     retired_connections: BTreeSet<ConnectionId>,
     session_number: u64,
@@ -75,6 +77,7 @@ impl CaptureSession {
             config,
             pair: embedded_pair(),
             recovery: KeyRecovery::default(),
+            account: None,
             active_connection: None,
             retired_connections: BTreeSet::new(),
             session_number: 0,
@@ -119,10 +122,10 @@ impl CaptureSession {
             return None;
         }
         let anchor = self.config.anchor_override.unwrap_or(arrival_unix);
-        let Some(login) = KeyRecovery::from_login(
+        let Some((login, account)) = KeyRecovery::from_login_frame(
             self.pair,
             self.config.region_filter.as_deref(),
-            &raw.body,
+            raw,
             anchor,
         ) else {
             if expected {
@@ -139,7 +142,9 @@ impl CaptureSession {
                 raw.cmd,
             );
         }
-        Some(FrameOutcome::Login(self.apply_login(connection, login)))
+        Some(FrameOutcome::Login(
+            self.apply_login(connection, login, account),
+        ))
     }
 
     /// Start a new capture session unless `login` repeats the active one.
@@ -147,6 +152,7 @@ impl CaptureSession {
         &mut self,
         connection: ConnectionId,
         login: KeyRecovery,
+        account: AccountIdentity,
     ) -> Option<NewCaptureSession> {
         let new_connection = self.active_connection != Some(connection);
         if !new_connection && self.recovery.server_key() == login.server_key() {
@@ -161,11 +167,13 @@ impl CaptureSession {
         }
         let region = login.region().unwrap_or("?").to_owned();
         self.recovery = login;
+        self.account = Some(account.clone());
         self.session_number += 1;
         Some(NewCaptureSession {
             number: self.session_number,
             region,
             retired_connection,
+            account,
         })
     }
 
@@ -199,6 +207,13 @@ impl CaptureSession {
     pub fn session_pad(&self) -> Option<&[u8; mt64::PAD_SIZE]> {
         self.recovery.active_pad()
     }
+
+    // Exposed for Live Import consumers (#36) and verified in unit tests.
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn account(&self) -> Option<&AccountIdentity> {
+        self.account.as_ref()
+    }
 }
 
 #[cfg(test)]
@@ -225,8 +240,28 @@ mod tests {
         }
     }
 
+    fn assert_unverifiable_login(
+        outcome: FrameOutcome,
+        number: u64,
+        region: &str,
+        retired_connection: Option<ConnectionId>,
+        expected_reason: crate::crypto::session::UnverifiableReason,
+    ) {
+        let FrameOutcome::Login(Some(session)) = outcome else {
+            panic!("expected Login(Some(...)), got {outcome:?}");
+        };
+        assert_eq!(session.number, number);
+        assert_eq!(session.region, region);
+        assert_eq!(session.retired_connection, retired_connection);
+        assert!(matches!(
+            session.account,
+            AccountIdentity::Unverifiable { reason, .. } if reason == expected_reason
+        ));
+    }
+
     #[test]
     fn reconnect_starts_new_capture_session_and_ignores_retired_connection() {
+        use crate::crypto::session::UnverifiableReason;
         let anchor: i64 = 1_750_000_000;
         let region = "Europe";
         let key_a: u64 = 0x1122_3344_5566_7788;
@@ -235,13 +270,12 @@ mod tests {
 
         // Connection A logs in and recovers its session pad.
         let outcome = session.accept(conn(1), login_frame(region, key_a), anchor);
-        assert_eq!(
+        assert_unverifiable_login(
             outcome,
-            FrameOutcome::Login(Some(NewCaptureSession {
-                number: 1,
-                region: region.into(),
-                retired_connection: None,
-            }))
+            1,
+            region,
+            None,
+            UnverifiableReason::MissingAccountUid,
         );
         assert_eq!(session.phase(), Phase::RecoveringKey);
 
@@ -265,13 +299,12 @@ mod tests {
 
         // Connection B logs in, starting capture session 2 and retiring A.
         let outcome = session.accept(conn(3), login_frame(region, key_b), anchor);
-        assert_eq!(
+        assert_unverifiable_login(
             outcome,
-            FrameOutcome::Login(Some(NewCaptureSession {
-                number: 2,
-                region: region.into(),
-                retired_connection: Some(conn(1)),
-            }))
+            2,
+            region,
+            Some(conn(1)),
+            UnverifiableReason::MissingAccountUid,
         );
         assert_eq!(session.phase(), Phase::RecoveringKey);
         assert_eq!(session.session_pad(), None);
@@ -335,13 +368,12 @@ mod tests {
 
         // Same connection logs in again with a new server key.
         let outcome = session.accept(conn(1), login_frame(region, key_2), anchor);
-        assert_eq!(
+        assert_unverifiable_login(
             outcome,
-            FrameOutcome::Login(Some(NewCaptureSession {
-                number: 2,
-                region: region.into(),
-                retired_connection: None,
-            }))
+            2,
+            region,
+            None,
+            crate::crypto::session::UnverifiableReason::MissingAccountUid,
         );
         assert_eq!(session.phase(), Phase::RecoveringKey);
         assert_eq!(session.session_number(), 2);
@@ -385,13 +417,12 @@ mod tests {
         );
         assert_eq!(session.phase(), Phase::WaitingForLogin);
 
-        assert_eq!(
+        assert_unverifiable_login(
             session.accept(conn(1), login_frame(region, server_key), anchor),
-            FrameOutcome::Login(Some(NewCaptureSession {
-                number: 1,
-                region: region.into(),
-                retired_connection: None,
-            }))
+            1,
+            region,
+            None,
+            crate::crypto::session::UnverifiableReason::MissingAccountUid,
         );
         assert_eq!(session.phase(), Phase::RecoveringKey);
 
@@ -424,13 +455,12 @@ mod tests {
             },
             anchor,
         );
-        assert_eq!(
+        assert_unverifiable_login(
             outcome,
-            FrameOutcome::Login(Some(NewCaptureSession {
-                number: 1,
-                region: region.into(),
-                retired_connection: None,
-            }))
+            1,
+            region,
+            None,
+            crate::crypto::session::UnverifiableReason::FallbackLoginCommand,
         );
         assert_eq!(session.phase(), Phase::RecoveringKey);
         assert_eq!(session.region(), Some(region));
@@ -562,13 +592,12 @@ mod tests {
             },
             anchor,
         );
-        assert_eq!(
+        assert_unverifiable_login(
             outcome,
-            FrameOutcome::Login(Some(NewCaptureSession {
-                number: 2,
-                region: region.into(),
-                retired_connection: Some(conn(1)),
-            }))
+            2,
+            region,
+            Some(conn(1)),
+            crate::crypto::session::UnverifiableReason::FallbackLoginCommand,
         );
         assert_eq!(session.phase(), Phase::RecoveringKey);
     }
@@ -677,5 +706,71 @@ mod tests {
         assert_eq!(session.phase(), Phase::WaitingForLogin);
         assert_eq!(session.region(), None);
         assert_eq!(session.session_number(), 0);
+        assert_eq!(session.account(), None);
+    }
+
+    #[test]
+    fn tracks_verified_account_across_logins_and_surfaces_unverifiable() {
+        use crate::crypto::session::{AccountIdentity, UnverifiableReason, VerifiedAccount};
+        use crate::testutil::login_body_with_account;
+
+        let anchor: i64 = 1_750_000_000;
+        let mut session = CaptureSession::new(CaptureSessionConfig::default());
+        assert_eq!(session.account(), None);
+
+        let FrameOutcome::Login(Some(first)) = session.accept(
+            conn(1),
+            RawFrame {
+                cmd: login_cmd(),
+                body: login_body_with_account("Europe", 0x1111_2222_3333_4444, Some(4242), Some(0)),
+            },
+            anchor,
+        ) else {
+            panic!("expected verified login");
+        };
+        let expected_first = AccountIdentity::Verified(VerifiedAccount {
+            region: "Europe".into(),
+            uid: 4242,
+        });
+        assert_eq!(first.account, expected_first);
+        assert_eq!(session.account(), Some(&expected_first));
+
+        // Account switch on a new connection updates account identity cleanly.
+        let FrameOutcome::Login(Some(second)) = session.accept(
+            conn(2),
+            RawFrame {
+                cmd: login_cmd(),
+                body: login_body_with_account("Asia", 0x5555_6666_7777_8888, Some(9876), Some(0)),
+            },
+            anchor,
+        ) else {
+            panic!("expected second verified login");
+        };
+        let expected_second = AccountIdentity::Verified(VerifiedAccount {
+            region: "Asia".into(),
+            uid: 9876,
+        });
+        assert_eq!(second.account, expected_second);
+        assert_eq!(session.account(), Some(&expected_second));
+
+        // Fallback login command marks account unverifiable rather than keeping previous account.
+        let FrameOutcome::Login(Some(third)) = session.accept(
+            conn(3),
+            RawFrame {
+                cmd: 60000,
+                body: login_body_with_account("Europe", 0x9999_AAAA_BBBB_CCCC, Some(4242), Some(0)),
+            },
+            anchor,
+        ) else {
+            panic!("expected fallback login");
+        };
+        assert!(matches!(
+            third.account,
+            AccountIdentity::Unverifiable {
+                reason: UnverifiableReason::FallbackLoginCommand,
+                ..
+            }
+        ));
+        assert_eq!(session.account(), Some(&third.account));
     }
 }

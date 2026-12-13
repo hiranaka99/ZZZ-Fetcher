@@ -53,7 +53,7 @@ pub struct CharacterMetadata {
     pub key: String,
     pub specialty: Specialty,
 }
-#[derive(Debug, Clone, Copy, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Specialty {
     Attack,
