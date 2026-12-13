@@ -16,6 +16,7 @@ mod frame;
 mod gui;
 mod inventory;
 mod kcp;
+mod live_server;
 mod logging;
 mod persist;
 mod pipeline;
