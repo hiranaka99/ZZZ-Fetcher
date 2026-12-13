@@ -633,8 +633,8 @@ fn validate_disc(
         rarity,
         main_stat_key: stats.main,
         location,
-        lock: None,
-        trash: None,
+        lock: disc.lock,
+        trash: disc.trash,
         substats: stats.substats,
     })
 }
@@ -657,7 +657,7 @@ fn validate_wengine(
         modification,
         phase: bounded("phase", engine.phase.max(1), 1, 5)?,
         location,
-        lock: None,
+        lock: engine.lock,
         rarity: Rarity::of_wengine(engine.id),
     })
 }
@@ -707,6 +707,8 @@ mod tests {
 
     fn disc(uid: u32, id: u32, main: u32, subs: &[(u32, u32)]) -> DiscInfo {
         DiscInfo {
+            lock: None,
+            trash: None,
             uid,
             id,
             level: 15,
@@ -735,6 +737,7 @@ mod tests {
             &[(20103, 2), (12102, 1), (13103, 2), (13102, 3)],
         )];
         let wengines = vec![WeaponInfo {
+            lock: None,
             id: 12001,
             uid: 55,
             level: 60,
@@ -785,6 +788,7 @@ mod tests {
             &[(20103, 2), (12102, 1), (13103, 2), (13102, 3)],
         )];
         let engine = |id, uid| WeaponInfo {
+            lock: None,
             id,
             uid,
             level: 60,
@@ -823,6 +827,7 @@ mod tests {
         let agents = vec![agent(9999, 0, &[])];
         let discs = vec![disc(1, 39999, 12103, &[]), disc(2, 31041, 99999, &[])];
         let wengines = vec![WeaponInfo {
+            lock: None,
             id: 99999,
             uid: 1,
             level: 1,
@@ -935,6 +940,7 @@ mod tests {
 
     fn valid_wengine(uid: u32) -> WeaponInfo {
         WeaponInfo {
+            lock: None,
             id: 12001,
             uid,
             level: 60,

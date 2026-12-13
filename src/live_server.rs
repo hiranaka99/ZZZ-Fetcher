@@ -1796,6 +1796,8 @@ mod tests {
 
     fn test_disc_with_subs(uid: u32, level: u32, subs: &[(u32, u32)]) -> DiscInfo {
         DiscInfo {
+            lock: None,
+            trash: None,
             uid,
             id: 31041,
             level,
@@ -1824,6 +1826,7 @@ mod tests {
 
     fn test_wengine(uid: u32, level: u32, modification: u32) -> WeaponInfo {
         WeaponInfo {
+            lock: None,
             id: 12001,
             uid,
             level,
@@ -2179,10 +2182,13 @@ mod tests {
         assert_eq!(snap.wengines[0].phase, 2);
         assert_eq!(snap.agents[0].potential, None);
 
-        // Play update emits Delta(baseSeq: 1, seq: 2).
+        // A play update must include explicit false values on the wire.
+        let mut flagged_disc = test_disc(101, 3);
+        flagged_disc.lock = Some(false);
+        flagged_disc.trash = Some(true);
         tracker.on_inventory_event(
             InventoryEvent::Sync(SyncUpdate {
-                discs: vec![test_disc(101, 3)],
+                discs: vec![flagged_disc],
                 removed_wengines: vec![],
                 ..Default::default()
             }),
@@ -2199,9 +2205,12 @@ mod tests {
         assert_eq!(delta.discs.upsert.len(), 1);
         assert_eq!(delta.discs.upsert[0].id, "disc:101");
         assert_eq!(delta.discs.upsert[0].level, 3);
+        assert_eq!(delta.discs.upsert[0].lock, Some(false));
+        assert_eq!(delta.discs.upsert[0].trash, Some(true));
 
         // A phase upgrade changes neither the engine's level nor its identity.
         housekeeper.phase = 5;
+        housekeeper.lock = Some(true);
         tracker.on_inventory_event(
             InventoryEvent::Sync(SyncUpdate {
                 wengines: vec![housekeeper],
@@ -2217,6 +2226,7 @@ mod tests {
         assert_eq!(upgrade.wengines.upsert.len(), 1);
         assert_eq!(upgrade.wengines.upsert[0].id, snap.wengines[0].id);
         assert_eq!(upgrade.wengines.upsert[0].phase, 5);
+        assert_eq!(upgrade.wengines.upsert[0].lock, Some(true));
 
         let st = server.status();
         assert_eq!(st.state, SessionState::Ready);

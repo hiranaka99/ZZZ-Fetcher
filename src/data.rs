@@ -17,6 +17,8 @@ pub struct DiscInfo {
     pub uid: u32,
     pub id: u32,
     pub level: u32,
+    pub lock: Option<bool>,
+    pub trash: Option<bool>,
     pub main_stat: DiscStat,
     pub sub_stats: Vec<DiscStat>,
 }
@@ -72,6 +74,7 @@ pub struct WeaponInfo {
     pub level: u32,
     pub phase: u32,
     pub modification: u32,
+    pub lock: Option<bool>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +105,14 @@ impl<'a> Fields<'a> {
             Some(field) => field
                 .as_u32()
                 .ok_or_else(|| self.error(format!("field {number}: expected uint32"))),
+        }
+    }
+    fn flag(&self, field: Option<u32>) -> Result<Option<bool>, ExtractionError> {
+        let Some(number) = field else { return Ok(None) };
+        match self.scalar(number)? {
+            0 => Ok(Some(false)),
+            1 => Ok(Some(true)),
+            _ => Err(self.error(format!("field {number}: expected boolean"))),
         }
     }
     fn identity(&self, number: u32) -> Result<u32, ExtractionError> {
@@ -184,6 +195,8 @@ impl DiscInfo {
             uid: f.identity(layout.uid)?,
             id: f.identity(layout.id)?,
             level: f.scalar(layout.level)?,
+            lock: f.flag(layout.lock)?,
+            trash: f.flag(layout.trash)?,
             main_stat: DiscStat::from_fields(mains[0], &layout.stat)?,
             sub_stats: f
                 .messages(layout.sub_stats)?
@@ -271,6 +284,7 @@ impl WeaponInfo {
             level: f.scalar(layout.level)?,
             phase: f.scalar(layout.phase)?,
             modification: f.scalar(layout.modification)?,
+            lock: f.flag(layout.lock)?,
         })
     }
     pub fn from_message(
@@ -494,6 +508,17 @@ mod tests {
         assert_eq!(weapons[0].level, 60);
         assert_eq!(weapons[0].phase, 5);
         assert_eq!(weapons[0].modification, 3);
+    }
+
+    #[test]
+    fn unknown_flag_layout_does_not_clear_local_flags() {
+        let fields = decoded(&varint_field(7, 1));
+        let item = Fields::new(&fields, "gear");
+        assert_eq!(item.flag(None).unwrap(), None);
+        assert_eq!(item.flag(Some(7)).unwrap(), Some(true));
+        assert_eq!(item.flag(Some(12)).unwrap(), Some(false));
+        let malformed = decoded(&varint_field(7, 2));
+        assert!(Fields::new(&malformed, "gear").flag(Some(7)).is_err());
     }
 
     #[test]

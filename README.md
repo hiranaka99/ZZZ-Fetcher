@@ -71,7 +71,7 @@ launches), or pass `--allow-origin https://optimizer.example` for one launch:
 
 ## What to check after import
 
-- **Drive Discs and W-Engines** import unlocked. Drive Discs also lose their trash flags.
+- **Gear flags** sync from the game on version 3.4, including Drive Disc and W-Engine locks and Drive Disc discard marks. A fresh login can replace local optimizer flags with the in-game values. If a game update makes a flag unreadable, Live Import preserves its local value and the JSON backup uses `false`.
 - **Agent potential** defaults to 0. Review it in the optimizer.
 - **Teams, builds, and preferences** aren’t included in the export.
 - **New game content** may be missing until the app’s item data is updated.

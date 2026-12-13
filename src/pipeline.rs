@@ -661,6 +661,70 @@ mod tests {
     }
 
     #[test]
+    fn flag_only_syncs_publish_locks_discard_marks_and_clears() {
+        use crate::proto::{FieldValue, UfsField};
+        let (mut pipeline, mut builder) = live_pipeline();
+        let inventory = builder.pair.inventory();
+        let w = &inventory.wengines.layout;
+        let scalar = |number, value| UfsField {
+            number,
+            value: FieldValue::Varint(value),
+        };
+        let message = |number, fields| UfsField {
+            number,
+            value: FieldValue::Message(fields),
+        };
+        let initial = pipeline.last_good_inventory().unwrap();
+        assert_eq!(initial.wengines[&55].lock, Some(false));
+        assert_eq!(initial.discs[&100].trash, Some(false));
+        for (lock, trash, engine_changed) in [
+            (true, false, true),
+            (false, false, true),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            let mut disc = crate::testutil::disc_ufs(&inventory.discs, 100, 31041, 0);
+            let mut engine = vec![
+                scalar(w.uid, 55),
+                scalar(w.id, 12001),
+                scalar(w.level, 50),
+                scalar(w.phase, 1),
+                scalar(w.modification, 5),
+            ];
+            if lock {
+                disc.push(scalar(5, 1));
+                engine.push(scalar(7, 1));
+            }
+            if trash {
+                disc.push(scalar(12, 1));
+            }
+            // Field 13 is unrelated. False flags are omitted in the game.
+            disc.push(scalar(13, 1));
+            engine.push(scalar(13, 1));
+            let pkt = builder.encode_session_msg(
+                3283,
+                &[message(2, vec![message(10, disc), message(4, engine)])],
+            );
+            pipeline.feed_datagram(Direction::Incoming, &pkt, builder.anchor);
+            let events = pipeline.drain_live_events();
+            let [LiveEvent::Delta { delta, .. }] = events.as_slice() else {
+                panic!("expected a delta when only flags change");
+            };
+            let d = &delta.upserted_discs[0];
+            assert_eq!((d.lock, d.trash), (Some(lock), Some(trash)));
+            if engine_changed {
+                assert_eq!(delta.upserted_wengines[0].lock, Some(lock));
+            } else {
+                assert!(delta.upserted_wengines.is_empty());
+            }
+            let backup = pipeline.last_good_inventory().unwrap().to_zood("test");
+            assert_eq!(backup.discs[0].lock, lock);
+            assert_eq!(backup.discs[0].trash, trash);
+            assert_eq!(backup.wengines[0].lock, lock);
+        }
+    }
+
+    #[test]
     fn dismantling_a_disc_removes_only_the_reported_copy_before_relogin() {
         use crate::proto::{FieldValue, UfsField};
         let (mut pipeline, mut builder) = live_pipeline();

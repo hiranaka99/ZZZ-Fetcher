@@ -454,7 +454,7 @@ fn varint(number: u32, value: u32) -> UfsField {
     }
 }
 
-fn disc_ufs(
+pub fn disc_ufs(
     d: &protocol_pair::InventoryResponse<protocol_pair::DiscLayout>,
     uid: u32,
     id: u32,
