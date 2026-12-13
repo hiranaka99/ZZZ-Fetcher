@@ -51,16 +51,18 @@ Every protocol assumption below was derived structurally from the bundled 3.4 pr
   - Verify bulk disc dismantling and confirm that the optimizer removes only the intended copies before the next login.
   - Confirm the optimizer applies both refinement changes before the next login. Check multi-copy refinement and W-Engine dismantling separately. Repeat verification after any relevant schema change.
 
-## 5. Lock / Trash / Potential Field Candidates
+## 5. Lock, discard and potential fields
 
 - **Current assumption**:
   - `ValidatedDisc::{lock, trash}`, `ValidatedWengine::lock`, and `ValidatedAgent::potential` stay `None` when unknown and are omitted from Live Import payloads instead of defaulting to `false` / `0`.
-  - Unmapped `bool` candidates in `nap.json`:
-    - Drive Disc (`LKNNIENMKPN`): `#5` (`HHJBKLFJHMH`), `#12` (`BBGHIHAIFIG`), `#13` (`MOJPCHPAJLB`)
-    - W-Engine (`IMFOJFPGCGM`): `#7` (`HHJBKLFJHMH`), `#13` (`MOJPCHPAJLB`)
+  - Verified on 3.4 using the full login inventory and consecutive `3283` updates. Replay emitted all six changes. True flags were present as `1` and false flags were absent.
+    - Drive Disc (`LKNNIENMKPN`): locking and unlocking changed `#5` (`HHJBKLFJHMH`). Marking and unmarking for discard changed `#12` (`BBGHIHAIFIG`).
+    - W-Engine (`IMFOJFPGCGM`): unlocking and relocking changed `#7` (`HHJBKLFJHMH`).
+  - Unmapped fields:
+    - Both item types still have an unrelated `#13` (`MOJPCHPAJLB`).
     - Agent (`ONKABMHKBPD`): scalar/bool fields (including `#12` `ECCANOFIKHK`, `#51` `FOCHNOPGLAK`, `#137` `KGDJHNAJANF`, `#311` `PLOJMMNCOFH`, `#717` `MBGMGLDCNPF`, `#875` `DJOKAIGMLOC`, plus unmapped uint32 fields)
 - **What to verify in real gameplay**:
-  - Toggle Drive Disc lock and trash/discard flags and W-Engine lock flag in-game, then inspect `LKNNIENMKPN` (`#5`, `#12`, `#13`) and `IMFOJFPGCGM` (`#7`, `#13`) in both full responses and `cmd 3283`.
+  - Confirm the optimizer renders each flag change immediately with the updated build. Check the saved ZOD backup after Stop.
   - Check whether Agent `potential` (if introduced/used for upgraded characters) corresponds to any unmapped `ONKABMHKBPD` uint32 field.
 
 ## 6. Large-Inventory Response Chunking (`Get*DataScRsp`)

@@ -368,6 +368,8 @@ mod tests {
 
         // Applying SyncUpdate while sections are None does NOT mark them Some.
         let disc = |uid: u32, level: u32| DiscInfo {
+            lock: None,
+            trash: None,
             uid,
             id: 31041,
             level,

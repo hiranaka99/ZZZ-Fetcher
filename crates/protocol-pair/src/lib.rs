@@ -83,6 +83,8 @@ pub struct DiscLayout {
     pub uid: u32,
     pub id: u32,
     pub level: u32,
+    pub lock: Option<u32>,
+    pub trash: Option<u32>,
     pub main_stat: u32,
     pub sub_stats: u32,
     /// Shared by the main stat and every sub-stat.
@@ -131,6 +133,8 @@ pub struct WengineLayout {
     pub level: u32,
     pub phase: u32,
     pub modification: u32,
+    #[serde(skip)]
+    pub lock: Option<u32>,
 }
 
 /// One inventory response: its command, status field and repeated item field.
@@ -487,6 +491,20 @@ fn verified_removal_field(
     .then_some(field.number)
 }
 
+// Game 3.4 sends the same gear messages on login and on flag changes.
+// Only a known flag can use the protobuf default of false when omitted.
+fn verified_flag(item: &MessageSchema, schema: &str, number: u32, name: &str) -> Option<u32> {
+    let field = item.field(number)?;
+    (item.name == schema
+        && field.name == name
+        && field.ty == "bool"
+        && !field.repeated
+        && field.is_native_type
+        && !field.is_enum
+        && field.xor_value == Some(0))
+    .then_some(number)
+}
+
 fn derive_player_sync_layout(
     schemas: &Schemas,
     inventory: &InventoryResponses,
@@ -684,6 +702,8 @@ impl RawDatamine {
             uid: d.uid,
             id: d.id,
             level: d.level,
+            lock: verified_flag(disc, "LKNNIENMKPN", 5, "HHJBKLFJHMH"),
+            trash: verified_flag(disc, "LKNNIENMKPN", 12, "BBGHIHAIFIG"),
             main_stat: d.main_stat,
             sub_stats: d.sub_stats,
             stat: self.disc_stat,
@@ -742,7 +762,10 @@ impl RawDatamine {
                 ("weaponInfo.modification", w.modification),
             ],
         )?;
-        Ok(self.weapon_info)
+        Ok(WengineLayout {
+            lock: verified_flag(wengine, "IMFOJFPGCGM", 7, "HHJBKLFJHMH"),
+            ..self.weapon_info
+        })
     }
 }
 
@@ -843,6 +866,9 @@ mod tests {
             ]
         );
         let inventory = pair.inventory();
+        assert_eq!(inventory.discs.layout.lock, None);
+        assert_eq!(inventory.discs.layout.trash, None);
+        assert_eq!(inventory.wengines.layout.lock, None);
         assert_eq!(inventory.discs.cmd, 2);
         assert_eq!(inventory.discs.status_field, 1);
         assert_eq!(inventory.discs.items_field, 2);

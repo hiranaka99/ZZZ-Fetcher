@@ -237,6 +237,8 @@ mod tests {
 
     fn valid_disc(uid: u32) -> DiscInfo {
         DiscInfo {
+            lock: None,
+            trash: None,
             uid,
             id: 31041,
             level: 0,
@@ -253,6 +255,7 @@ mod tests {
 
     fn valid_wengine(uid: u32) -> WeaponInfo {
         WeaponInfo {
+            lock: None,
             id: 12001,
             uid,
             level: 60,
