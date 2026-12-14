@@ -2,6 +2,7 @@
 
 mod board;
 mod first_run;
+mod game_watch;
 mod log_sink;
 mod log_view;
 mod settings;
@@ -32,6 +33,7 @@ use crate::run::{Options, RunReport};
 use board::Stop;
 use chrono::{DateTime, Local};
 use eframe::egui;
+use game_watch::GameWatch;
 use log_view::LogView;
 use settings::{Settings, Validation, absolute_from};
 use std::path::{Path, PathBuf};
@@ -137,6 +139,8 @@ struct Desktop {
     close_pending: bool,
     /// A capture starts on the first frame, as the saved settings ask.
     start_pending: bool,
+    /// Present while "Close ZZZ-Fetcher when the game closes" is on.
+    game_watch: Option<GameWatch>,
 }
 
 impl Desktop {
@@ -170,6 +174,7 @@ impl Desktop {
             notice: None,
             close_pending: false,
             start_pending,
+            game_watch: None,
         }
     }
 
@@ -253,6 +258,26 @@ impl Desktop {
         }
     }
 
+    /// Keep a game watch running exactly while the setting asks for one. A
+    /// watch started with the game already running closes the window when
+    /// that session of the game exits.
+    fn watch_game(&mut self, ctx: &egui::Context) {
+        match (self.settings.close_with_game, self.game_watch.is_some()) {
+            (true, false) => match GameWatch::spawn(ctx) {
+                Ok(watch) => self.game_watch = Some(watch),
+                Err(error) => {
+                    self.settings.close_with_game = false;
+                    self.notice = Some(format!(
+                        "Cannot watch for {}, so the app will not close with the game: {error}",
+                        game_watch::GAME_EXE
+                    ));
+                }
+            },
+            (false, true) => self.game_watch = None,
+            _ => {}
+        }
+    }
+
     fn finish(&mut self, completion: Completion, time: f64) {
         if let Some(error) = completion.log_error {
             let message = format!("The diagnostic log could not be fully saved: {error}");
@@ -302,6 +327,16 @@ impl Desktop {
                 }
             }
             settled => self.run = settled,
+        }
+        self.watch_game(ctx);
+        // The game closing closes the window the same way the user would.
+        if !self.close_pending && self.game_watch.as_ref().is_some_and(GameWatch::exited) {
+            self.log.push(
+                "Zenless Zone Zero closed · closing ZZZ-Fetcher".to_owned(),
+                MUTED,
+            );
+            self.close_pending = true;
+            self.request_stop();
         }
         // Closing during a capture stops it first; the window follows once
         // the worker has cleaned up.
@@ -489,6 +524,63 @@ mod tests {
         desktop.notice = None;
         desktop.poll(&ctx);
         assert!(desktop.notice.is_none());
+    }
+
+    #[test]
+    fn the_game_exiting_stops_the_capture_and_then_closes_the_window() {
+        let ctx = egui::Context::default();
+        let mut desktop = Desktop::new(
+            Options::default(),
+            std::env::temp_dir(),
+            Preferences::default(),
+        );
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped_clone = Arc::clone(&stopped);
+        let worker = Worker::spawn(&ctx, move |job| {
+            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stopped_clone.store(true, std::sync::atomic::Ordering::Release);
+            Completion {
+                result: Err("stopped".into()),
+                log_error: None,
+            }
+        })
+        .unwrap();
+        desktop.run = Run::Active(worker);
+        desktop.poll(&ctx);
+        assert!(!desktop.close_pending);
+
+        let watch = game_watch::tests::scripted(vec![Ok(true)]);
+        game_watch::tests::wait_for_exit(&watch);
+        desktop.settings.close_with_game = true;
+        desktop.game_watch = Some(watch);
+        desktop.poll(&ctx);
+        assert!(desktop.close_pending);
+        while desktop.busy() {
+            desktop.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+        // No new capture can start while the window is closing.
+        desktop.start(&ctx);
+        assert!(!desktop.busy());
+    }
+
+    #[test]
+    fn the_close_with_game_setting_starts_and_stops_the_watch() {
+        let ctx = egui::Context::default();
+        let preferences = Preferences {
+            close_with_game: true,
+            ..Preferences::default()
+        };
+        let mut desktop = Desktop::new(Options::default(), std::env::temp_dir(), preferences);
+        desktop.poll(&ctx);
+        assert!(desktop.game_watch.is_some());
+        desktop.settings.close_with_game = false;
+        desktop.poll(&ctx);
+        assert!(desktop.game_watch.is_none());
+        assert!(!desktop.close_pending);
     }
 
     #[test]

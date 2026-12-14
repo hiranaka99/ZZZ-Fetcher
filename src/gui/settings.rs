@@ -219,6 +219,9 @@ pub struct Settings {
     pub allowed_sites: String,
     /// Start a capture as soon as the window opens. Saved for later launches.
     pub start_on_launch: bool,
+    /// Close the window once the game has run and exited. Saved for later
+    /// launches.
+    pub close_with_game: bool,
     /// The preferences last loaded from or written to the saved settings.
     saved: Preferences,
     /// The Live Import switch as last seen, so only a change made in the
@@ -261,6 +264,7 @@ impl Settings {
         Self {
             allowed_sites: String::new(),
             start_on_launch: false,
+            close_with_game: false,
             saved: Preferences::default(),
             seen_live_import: options.live_import,
             out: PathField::new(options.out.clone()),
@@ -287,6 +291,7 @@ impl Settings {
         self.options.live_import |= preferences.live_import;
         self.seen_live_import = self.options.live_import;
         self.start_on_launch = preferences.start_capture_on_launch;
+        self.close_with_game = preferences.close_with_game;
         self.saved = preferences;
         self
     }
@@ -304,6 +309,7 @@ impl Settings {
             wanted.live_import = self.options.live_import;
         }
         wanted.start_capture_on_launch = self.start_on_launch;
+        wanted.close_with_game = self.close_with_game;
         if wanted == self.saved {
             return None;
         }
@@ -587,19 +593,22 @@ mod tests {
     }
 
     #[test]
-    fn live_import_and_start_on_launch_are_remembered() {
+    fn live_import_and_launch_switches_are_remembered() {
         let saved = Preferences {
             live_import: true,
             start_capture_on_launch: true,
+            close_with_game: true,
             ..Preferences::default()
         };
         let mut settings = Settings::new(Options::default()).with_preferences(saved.clone());
         assert!(settings.options.live_import);
         assert!(settings.start_on_launch);
+        assert!(settings.close_with_game);
         assert_eq!(settings.preferences_to_save(), None);
 
         settings.options.live_import = false;
         settings.start_on_launch = false;
+        settings.close_with_game = false;
         assert_eq!(settings.preferences_to_save(), Some(Preferences::default()));
         assert_eq!(settings.preferences_to_save(), None);
         // A saved preference is not an advanced tweak.

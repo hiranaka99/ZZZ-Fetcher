@@ -1,7 +1,7 @@
 //! Settings the player keeps across launches, in
 //! `%APPDATA%\ZZZ-Fetcher\settings.json`: Live Import's switch and extra
-//! Zenless Optimizer sites, and whether a capture starts when the window
-//! opens. Nothing about the player's account or game is stored.
+//! Zenless Optimizer sites, whether a capture starts when the window opens,
+//! and whether it closes when the game exits. Nothing about the player's account or game is stored.
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,15 +15,22 @@ pub struct Preferences {
     pub live_import: bool,
     /// Start a capture as soon as the window opens.
     pub start_capture_on_launch: bool,
+    /// Close the window once Zenless Zone Zero has run and exited.
+    pub close_with_game: bool,
+}
+
+/// `%APPDATA%\ZZZ-Fetcher`, where the app keeps what it remembers. Tests get
+/// none, so they can never read or overwrite the player's own settings.
+pub fn app_data_folder() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let roaming = std::env::var_os("APPDATA").filter(|value| !value.is_empty())?;
+    Some(PathBuf::from(roaming).join(crate::APP_NAME))
 }
 
 fn path() -> Option<PathBuf> {
-    let roaming = std::env::var_os("APPDATA").filter(|value| !value.is_empty())?;
-    Some(
-        PathBuf::from(roaming)
-            .join(crate::APP_NAME)
-            .join("settings.json"),
-    )
+    Some(app_data_folder()?.join("settings.json"))
 }
 
 impl Preferences {
@@ -103,13 +110,14 @@ mod tests {
             extra_optimizer_sites: vec!["https://optimizer.example".into()],
             live_import: true,
             start_capture_on_launch: true,
+            close_with_game: true,
         };
         saved.save_to(&path).unwrap();
         assert_eq!(Preferences::load_from(&path), saved);
 
         std::fs::write(
             &path,
-            r#"{"extraOptimizerSites":["https://optimizer.example","https://optimizer.example","https://Bad.example/","*"],"liveImport":true,"startCaptureOnLaunch":true,"futureSetting":1}"#,
+            r#"{"extraOptimizerSites":["https://optimizer.example","https://optimizer.example","https://Bad.example/","*"],"liveImport":true,"startCaptureOnLaunch":true,"closeWithGame":true,"futureSetting":1}"#,
         )
         .unwrap();
         assert_eq!(Preferences::load_from(&path), saved);

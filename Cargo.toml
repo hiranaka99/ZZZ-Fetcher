@@ -48,7 +48,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 libloading = "0.8"
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "accesskit", "clipboard"] }
 rfd = { version = "0.18", default-features = false }
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 embed-resource = "3"

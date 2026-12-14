@@ -506,6 +506,14 @@ impl Desktop {
         ui.label(helper_text(
             "Open the app with the game at its login screen. Saved for future launches.",
         ));
+        ui.add_space(GROUP_GAP);
+        ui.checkbox(
+            &mut settings.close_with_game,
+            "Close ZZZ-Fetcher when the game closes",
+        );
+        ui.label(helper_text(
+            "Once Zenless Zone Zero has run and exited, stop and save the capture, then close the app. Saved for future launches.",
+        ));
         ui.add_space(12.0);
         let live_import = settings.options.live_import;
         if live_import {

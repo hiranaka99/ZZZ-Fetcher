@@ -2,9 +2,14 @@
 
 #![cfg(windows)]
 
-use std::{os::windows::process::CommandExt, path::Path, process::Command};
+use std::{io, os::windows::process::CommandExt, path::Path, process::Command};
 use windows_sys::Win32::{
+    Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
     System::Console::{ATTACH_PARENT_PROCESS, AttachConsole},
+    System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    },
     UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
 };
 
@@ -59,4 +64,61 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|error| format!("Could not open output folder {}: {error}", folder.display()))?;
     Ok(())
+}
+
+/// Whether a process started from an executable named `exe` (such as
+/// `ZenlessZoneZero.exe`, compared without regard to ASCII case) is running.
+/// Only names are read, so this works for elevated and protected processes
+/// alike.
+pub fn process_running(exe: &str) -> io::Result<bool> {
+    // SAFETY: Plain value arguments; the returned handle is checked below and
+    // closed before returning.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: PROCESSENTRY32W is plain data, for which all zeroes is valid.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = u32::try_from(size_of::<PROCESSENTRY32W>()).expect("entry size fits in u32");
+    // SAFETY: `snapshot` is a live process snapshot and `entry` is a writable
+    // PROCESSENTRY32W with `dwSize` set, as both calls require.
+    let mut more = unsafe { Process32FirstW(snapshot, &raw mut entry) } != 0;
+    let result = if more {
+        let mut found = false;
+        while more {
+            let name = &entry.szExeFile;
+            let len = name
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(name.len());
+            if String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case(exe) {
+                found = true;
+                break;
+            }
+            // SAFETY: As for Process32FirstW above.
+            more = unsafe { Process32NextW(snapshot, &raw mut entry) } != 0;
+        }
+        Ok(found)
+    } else {
+        Err(io::Error::last_os_error())
+    };
+    // SAFETY: `snapshot` is a valid handle owned here and closed exactly once.
+    unsafe {
+        CloseHandle(snapshot);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_this_process_by_executable_name_in_any_case() {
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        assert!(process_running(name).unwrap());
+        assert!(process_running(&name.to_uppercase()).unwrap());
+        assert!(!process_running("zzz-fetcher-no-such-process.exe").unwrap());
+    }
 }
