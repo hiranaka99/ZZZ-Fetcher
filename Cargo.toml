@@ -1,6 +1,6 @@
 [package]
 name = "zzz-fetcher"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 license = "MIT"
 description = "Drive disc / agent / wengine fetcher for Zenless Zone Zero via pktmon, exporting zenless-optimizer compatible ZOD JSON"
