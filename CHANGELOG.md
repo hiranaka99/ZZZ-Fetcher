@@ -1,5 +1,14 @@
 # Changelog
 
+## version 1.6.1
+
+- Live Import now always allows the
+  [hosted Zenless Optimizer](https://hiranaka99.github.io/zzz-optimizer/)
+  (`https://hiranaka99.github.io`), as well as `localhost:4200` and `:4300`, so it
+  connects without adding it under **More settings → Extra Zenless Optimizer
+  sites**. Help text in the window and on the command line no longer says
+  Live Import only works with a local optimizer.
+
 ## version 1.6.0
 
 - New **More settings → Close ZZZ-Fetcher when the game closes** closes the app once
