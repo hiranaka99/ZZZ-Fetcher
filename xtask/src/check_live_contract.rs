@@ -158,15 +158,16 @@ pub fn validate_contract_files(root: &Path) -> Result<usize> {
         .map_err(|err| format!("failed to read {}: {err}", doc_path.display()))?;
     for token in [
         "ws://127.0.0.1:23314/ws",
-        "http://localhost:4200",
-        "http://localhost:4300",
         "protocolVersion",
         "4000",
         "4001",
         "1001",
         "1003",
         "requiresNewLogin",
-    ] {
+    ]
+    .into_iter()
+    .chain(ALLOWED_ORIGINS)
+    {
         if !doc.contains(token) {
             return Err(format!(
                 "{} is missing required normative token {token:?}",

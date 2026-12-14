@@ -11,6 +11,7 @@
       "description": "Built-in origins Fetcher always accepts. Players can allow more with --allow-origin.",
       "type": "string",
       "enum": [
+        "https://hiranaka99.github.io",
         "http://localhost:4200",
         "http://localhost:4300"
       ]

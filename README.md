@@ -39,15 +39,16 @@ game. To also open it automatically with the game, see
 
 ## Live Import (optional)
 
-Tick **Live Import** in the setup panel before starting a run to stream your
-inventory (the app remembers the choice for future launches) directly to Zenless Optimizer over `ws://127.0.0.1:23314/ws` without
-uploading a file. Local Zenless Optimizer (`http://localhost:4200` or
-`http://localhost:4300`) can always connect. To use a hosted copy, add its address
-under **More settings → Extra Zenless Optimizer sites** (saved for future
-launches), or pass `--allow-origin https://optimizer.example` for one launch:
+Tick **Live Import** in the setup panel to stream your inventory to Zenless
+Optimizer over `ws://127.0.0.1:23314/ws`. The app remembers your choice.
+The [hosted optimizer](https://hiranaka99.github.io/zzz-optimizer/) and local
+copies at `http://localhost:4200` and `http://localhost:4300` can connect
+without extra settings. For another site, save its address under
+**More settings → Extra Zenless Optimizer sites** or pass
+`--allow-origin https://optimizer.example` for one launch.
 
 1. **Leave the game at its login screen**, tick **Live Import**, and click **Start capture**.
-2. **Open Zenless Optimizer** (local, or a site you allowed)
+2. **Open [Zenless Optimizer](https://hiranaka99.github.io/zzz-optimizer/)**
    and enable Live Import (you can connect before or after logging into the game).
 3. **Log in to the game.** Drive Discs, Agents, and W-Engines arrive automatically
    without opening inventory screens.

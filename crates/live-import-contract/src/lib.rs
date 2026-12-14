@@ -9,7 +9,11 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_PORT: u16 = 23314;
 pub const ENDPOINT_PATH: &str = "/ws";
 pub const DEFAULT_ENDPOINT_URL: &str = "ws://127.0.0.1:23314/ws";
-pub const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:4200", "http://localhost:4300"];
+pub const ALLOWED_ORIGINS: [&str; 3] = [
+    "https://hiranaka99.github.io",
+    "http://localhost:4200",
+    "http://localhost:4300",
+];
 
 pub const CLOSE_NORMAL: u16 = 1000;
 pub const CLOSE_GOING_AWAY: u16 = 1001;
@@ -92,7 +96,12 @@ pub fn describe_origins(extra: &[String]) -> String {
     let all: Vec<&str> = ALLOWED_ORIGINS
         .iter()
         .copied()
-        .chain(extra.iter().map(String::as_str))
+        .chain(
+            extra
+                .iter()
+                .map(String::as_str)
+                .filter(|s| !is_allowed_origin(s)),
+        )
         .collect();
     match all.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
@@ -1315,7 +1324,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn allowed_origins_match_exact_localhost_ports_only() {
+    fn allowed_origins_match_hosted_optimizer_and_local_sites_exactly() {
+        assert!(is_allowed_origin("https://hiranaka99.github.io"));
         assert!(is_allowed_origin("http://localhost:4200"));
         assert!(is_allowed_origin("http://localhost:4300"));
 
@@ -1331,6 +1341,10 @@ mod tests {
             " http://localhost:4200",
             "http://localhost:4200 ",
             "https://frzyc.github.io",
+            "http://hiranaka99.github.io",
+            "https://hiranaka99.github.io:8443",
+            "https://hiranaka99.github.io/zzz-optimizer/",
+            "https://hiranaka99.github.io.example",
             "null",
         ] {
             assert!(
@@ -1387,11 +1401,14 @@ mod tests {
     fn describe_origins_lists_built_in_then_extra_origins() {
         assert_eq!(
             describe_origins(&[]),
-            "http://localhost:4200 or http://localhost:4300"
+            "https://hiranaka99.github.io, http://localhost:4200 or http://localhost:4300"
         );
         assert_eq!(
-            describe_origins(&["https://optimizer.example".into()]),
-            "http://localhost:4200, http://localhost:4300 or https://optimizer.example"
+            describe_origins(&[
+                "https://hiranaka99.github.io".into(),
+                "https://optimizer.example".into()
+            ]),
+            "https://hiranaka99.github.io, http://localhost:4200, http://localhost:4300 or https://optimizer.example"
         );
     }
 

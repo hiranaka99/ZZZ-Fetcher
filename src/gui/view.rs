@@ -72,7 +72,7 @@ const STEPS: [(&str, &str); 3] = [
     ),
     (
         "Export JSON or stream with Live Import",
-        "File mode saves a ZOD JSON once all three sections arrive. Turn on Live Import to keep local Zenless Optimizer updated until Stop, then save a backup.",
+        "File mode saves a ZOD JSON once all three sections arrive. Turn on Live Import to keep Zenless Optimizer updated until Stop, then save a backup.",
     ),
 ];
 
@@ -556,7 +556,7 @@ impl Desktop {
         )
         .labelled_by(label_id);
         ui.label(helper_text(
-            "Sites besides localhost:4200 and 4300 that may use Live Import, separated by commas. Saved for future launches.",
+            "Live Import always allows https://hiranaka99.github.io and localhost ports 4200 and 4300. Separate extra sites with commas to save them for future launches.",
         ));
         ui.add_space(12.0);
         ui.checkbox(&mut settings.record, "Save diagnostic recording");
@@ -708,7 +708,7 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.settings.options.live_import, "Live Import");
                 ui.label(helper_text(
-                    "Stream updates to local Zenless Optimizer until Stop (inventory arrives during login).",
+                    "Stream updates to Zenless Optimizer until Stop (inventory arrives during login).",
                 ));
             });
         });
@@ -1229,6 +1229,7 @@ mod tests {
         let lines = live_status_lines(&waiting, &sites);
         assert!(lines[0].2.contains("ws://127.0.0.1:23314/ws"));
         assert!(lines[0].2.contains("localhost:4200"));
+        assert!(lines[0].2.contains("https://hiranaka99.github.io"));
         assert!(lines[0].2.contains("https://optimizer.example"));
         assert!(
             lines[1]

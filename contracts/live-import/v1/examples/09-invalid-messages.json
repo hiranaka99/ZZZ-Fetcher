@@ -17,7 +17,15 @@
       "expectedRejection": "http_403",
       "origin": "http://127.0.0.1:4200",
       "path": "/ws",
-      "note": "Only exact http://localhost:4200 and http://localhost:4300 are permitted."
+      "note": "The loopback IP does not match the localhost origin."
+    },
+    {
+      "name": "handshake_disallowed_origin_other_github_pages_site",
+      "direction": "handshake",
+      "expectedRejection": "http_403",
+      "origin": "https://other.github.io",
+      "path": "/ws",
+      "note": "Allowing the hosted optimizer does not allow other GitHub Pages origins."
     },
     {
       "name": "handshake_disallowed_origin_trailing_slash",

@@ -2003,7 +2003,7 @@ mod tests {
             );
         }
 
-        // Both allowed origins connect cleanly and receive hello -> lease -> status.
+        // Both local origins connect cleanly and receive hello -> lease -> status.
         let mut ws_4200 = connect_client(addr, "/ws", Some("http://localhost:4200")).unwrap();
         let hello = recv_server_msg(&mut ws_4200);
         let ServerMessage::Hello(hello) = hello else {

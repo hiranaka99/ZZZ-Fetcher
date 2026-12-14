@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
-    /// Origins allowed to use Live Import besides the built-in local sites.
+    /// Origins allowed to use Live Import besides the built-in sites.
     pub extra_optimizer_sites: Vec<String>,
     /// Live Import was on when the window last changed it.
     pub live_import: bool,
