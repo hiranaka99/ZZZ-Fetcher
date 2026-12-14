@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## version 1.6.0
 
 - New **More settings → Close ZZZ-Fetcher when the game closes** closes the app once
   Zenless Zone Zero has run and exited, stopping and saving any capture first,
