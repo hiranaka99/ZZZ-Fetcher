@@ -17,14 +17,15 @@ See the [quick start](../README.md#export-your-inventory) for desktop instructio
 
 # Useful flags:
 --live-import            # stream verified updates over ws://127.0.0.1:<port>/ws
-                         # to local Zenless Optimizer until Stop / Ctrl+C.
+                         # to Zenless Optimizer until Stop / Ctrl+C.
                          # In the window it turns Live Import on for this
                          # launch; the window otherwise remembers the switch.
 --live-port 23314        # WebSocket port when --live-import is active (default 23314)
 --allow-origin https://optimizer.example
                          # also let this Zenless Optimizer site connect for
-                         # this launch (repeatable; localhost:4200 and :4300
-                         # always can). Sites saved under More settings →
+                         # this launch (repeatable). https://hiranaka99.github.io,
+                         # http://localhost:4200 and http://localhost:4300
+                         # are built in. Sites saved under More settings →
                          # Extra Zenless Optimizer sites apply to every launch.
 --region Asia            # only accept this region's initial pad
                          # (Europe, America, Asia, TW,HK,MO)

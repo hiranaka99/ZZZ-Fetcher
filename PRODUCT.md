@@ -12,7 +12,7 @@ Zenless Zone Zero players exporting their drive discs, agents, and W-Engines to 
 
 ## Product Purpose
 
-Capture game traffic, recover the login/session keys, and either write optimizer-compatible ZOD JSON (importable through Zenless Optimizer's Settings → Upload) or stream verified Live Import snapshots and incremental updates to Zenless Optimizer (local at `http://localhost:4200` or `http://localhost:4300`, or a site the player allows) over `ws://127.0.0.1:23314/ws`.
+Capture game traffic, recover the login/session keys, and either write optimizer-compatible ZOD JSON (importable through Zenless Optimizer's Settings → Upload) or stream verified Live Import snapshots and incremental updates to Zenless Optimizer over `ws://127.0.0.1:23314/ws`.
 
 ## Operating Context
 
@@ -24,7 +24,7 @@ Double-click the standalone executable and approve the Windows administrator pro
 
 Players opt in with a desktop toggle or an equivalent CLI flag (`--live-import`, optional `--live-port`) and explicitly start each run before logging in. The walkthrough, capture board and console ask the player to log in, then show inventory progress without prompting them to open inventory screens.
 
-The [Zenless Optimizer fork](https://github.com/hiranaka99/zzz-optimizer) remembers whether the player enabled Live Import and connects automatically when enabled. The local development site at `http://localhost:4200` and the local preview at `http://localhost:4300` are always allowed. Players can allow more sites, such as a self-hosted optimizer, in the Extra Zenless Optimizer sites setting, which is saved across launches, or for one launch with `--allow-origin`. Each site has its own browser storage and account links. Both apps show connection status.
+The [hosted Zenless Optimizer](https://hiranaka99.github.io/zzz-optimizer/) remembers whether the player enabled Live Import and connects automatically when enabled. Fetcher always allows `https://hiranaka99.github.io`, `http://localhost:4200` and `http://localhost:4300`. Players can allow more sites, such as a self-hosted optimizer, in the Extra Zenless Optimizer sites setting, which is saved across launches, or for one launch with `--allow-origin`. Each site has its own browser storage and account links. Both apps show connection status.
 
 ### Importing during play
 

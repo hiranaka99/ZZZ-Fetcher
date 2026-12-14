@@ -55,7 +55,7 @@ pub struct Options {
     #[arg(long, value_name = "NAME", default_value = env!("CARGO_PKG_NAME"))]
     pub source: String,
 
-    /// Stream live inventory updates to local Zenless Optimizer over loopback WebSocket until stopped.
+    /// Stream live inventory updates to Zenless Optimizer over loopback WebSocket until stopped.
     #[arg(long)]
     pub live_import: bool,
 
@@ -65,8 +65,9 @@ pub struct Options {
 
     /// Extra Zenless Optimizer site allowed to connect to Live Import for this
     /// launch, such as https://optimizer.example (repeatable, or separated by
-    /// commas). Adds to the sites saved under More settings;
-    /// http://localhost:4200 and http://localhost:4300 are always allowed.
+    /// commas). Adds to the sites saved under More settings.
+    /// https://hiranaka99.github.io, http://localhost:4200 and
+    /// http://localhost:4300 are always allowed.
     #[arg(
         long = "allow-origin",
         value_name = "ORIGIN",
@@ -849,7 +850,7 @@ mod tests {
             "Live Import must not auto-stop on completion or timeout"
         );
 
-        let mut ws = connect_live_ws(&live_snap.endpoint, "http://localhost:4200");
+        let mut ws = connect_live_ws(&live_snap.endpoint, "https://hiranaka99.github.io");
         assert!(matches!(recv_live_msg(&mut ws), ServerMessage::Hello(_)));
         let ServerMessage::Lease(lease) = recv_live_msg(&mut ws) else {
             panic!("expected Lease");
@@ -867,7 +868,7 @@ mod tests {
         loop {
             let snap = snap_rx.recv_timeout(Duration::from_secs(3)).unwrap();
             if snap.live.as_ref().and_then(|l| l.active_origin.as_deref())
-                == Some("http://localhost:4200")
+                == Some("https://hiranaka99.github.io")
             {
                 break;
             }

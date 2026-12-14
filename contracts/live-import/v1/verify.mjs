@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..', '..', '..');
 
-const ALLOWED_ORIGINS = ['http://localhost:4200', 'http://localhost:4300'];
 const ENDPOINT_PATH = '/ws';
 const PROTOCOL_VERSION = 1;
 
@@ -445,6 +444,7 @@ function checkSchemaMatchesOptimizerContract(schema, contract) {
 
 function main() {
   const schema = readJson('contracts/live-import/v1/schema.json');
+  const allowedOrigins = schema.$defs.AllowedOrigin.enum;
   const contract = readJson('assets/optimizer-contract.json');
   const doc = readFileSync(resolve(REPO_ROOT, 'docs/live-import-contract.md'), 'utf8');
 
@@ -455,8 +455,7 @@ function main() {
 
   for (const requiredText of [
     'ws://127.0.0.1:23314/ws',
-    'http://localhost:4200',
-    'http://localhost:4300',
+    ...allowedOrigins,
     'protocolVersion',
     '4000',
     '4001',
@@ -478,7 +477,7 @@ function main() {
       }
       for (const c of data.cases) {
         if (c.direction === 'handshake') {
-          const originOk = ALLOWED_ORIGINS.includes(c.origin);
+          const originOk = allowedOrigins.includes(c.origin);
           const pathOk = c.path === ENDPOINT_PATH;
           const actual = !originOk ? 'http_403' : !pathOk ? 'http_404' : 'accepted';
           if (actual !== c.expectedRejection) {
@@ -503,7 +502,7 @@ function main() {
     const tabLease = new Map();
     const tabHasSnapshot = new Map();
     for (const step of data.steps) {
-      if (!ALLOWED_ORIGINS.includes(step.origin)) {
+      if (!allowedOrigins.includes(step.origin)) {
         throw new Error(`${filename} step ${step.step}: disallowed origin ${step.origin}`);
       }
       const err = validateMessageSemantics(step.direction, step.message, contract);
