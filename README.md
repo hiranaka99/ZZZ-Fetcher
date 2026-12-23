@@ -79,7 +79,7 @@ without extra settings. For another site, save its address under
 ## What to check after import
 
 - **Gear flags** sync from the game on version 3.4, including Drive Disc and W-Engine locks and Drive Disc discard marks. A fresh login can replace local optimizer flags with the in-game values. If a game update makes a flag unreadable, Live Import preserves its local value and the JSON backup uses `false`.
-- **Agent potential** defaults to 0. Review it in the optimizer.
+- **Agent Potential levels** sync from the game on version 3.4. If a game update makes them unreadable, Fetcher leaves them out, and Zenless Optimizer keeps the levels you set there.
 - **Teams, builds, and preferences** aren’t included in the export.
 - **New game content** may be missing until the app’s item data is updated.
   Check the export warnings for skipped items.

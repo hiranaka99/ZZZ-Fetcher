@@ -62,6 +62,8 @@ pub struct AgentInfo {
     pub promotion: u32,
     pub weapon_uid: u32,
     pub mindscape: u32,
+    /// Potential level (0..=6); `None` when the game's value is not understood.
+    pub potential: Option<u8>,
     /// Identified by game skill type; ordering does not affect export.
     pub skills: Vec<AgentSkill>,
     pub dressed_equips: Vec<DressedEquip>,
@@ -241,11 +243,27 @@ impl DressedEquip {
         })
     }
 }
+/// The Potential level named by a stage ID, which is the Agent's game ID followed
+/// by a two-digit stage: 117100 is Burnice at Lv. 1 and 117105 is Lv. 6. The game
+/// omits the ID at Lv. 0.
+fn potential_level(agent_id: u32, stage_id: u32) -> Option<u8> {
+    if stage_id == 0 {
+        return Some(0);
+    }
+    let stage = u8::try_from(stage_id % 100).ok()?;
+    (stage_id / 100 == agent_id && stage < 6).then_some(stage + 1)
+}
 impl AgentInfo {
     fn from_fields(fields: &[UfsField], layout: &AgentLayout) -> Result<Self, ExtractionError> {
         let f = Fields::new(fields, "agent");
+        let id = f.identity(layout.id)?;
+        let potential = match layout.potential {
+            Some(number) => potential_level(id, f.scalar(number)?),
+            None => None,
+        };
         Ok(Self {
-            id: f.identity(layout.id)?,
+            id,
+            potential,
             level: f.scalar(layout.level)?,
             promotion: f.scalar(layout.promotion)?,
             weapon_uid: f.scalar(layout.weapon_uid)?,
@@ -483,6 +501,18 @@ mod tests {
         assert_eq!(a.skills[4].level, 1); // core
         assert_eq!(a.dressed_equips.len(), 1);
         assert_eq!(a.dressed_equips[0].uid, 100);
+    }
+
+    #[test]
+    fn potential_stage_ids_map_to_levels() {
+        assert_eq!(potential_level(1171, 0), Some(0));
+        assert_eq!(potential_level(1171, 117_100), Some(1));
+        assert_eq!(potential_level(1381, 138_104), Some(5));
+        assert_eq!(potential_level(1171, 117_105), Some(6));
+        // Another Agent's stage, a stage past Lv. 6, or a bare level is unknown.
+        assert_eq!(potential_level(1171, 138_104), None);
+        assert_eq!(potential_level(1171, 117_106), None);
+        assert_eq!(potential_level(1171, 5), None);
     }
 
     #[test]

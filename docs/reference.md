@@ -159,7 +159,7 @@ The bundled protocol snapshot targets game version 3.4; see
 [asset sources](../assets/README.md) for its upstream revision. Synthetic captures
 verify the decode/export path. A real desktop login on 2026-11-02 confirmed all
 three inventory responses on game 3.3 with no reported capture-buffer loss; the
-3.4 snapshot has not yet been confirmed with a real login.
+3.4 snapshot was confirmed with a real login on 2026-12-23.
 
 ## Build and test
 
