@@ -1,5 +1,13 @@
 # Changelog
 
+## version 1.7.0
+
+- Agent Potential levels now sync from the game on 3.4, in Live Import and in
+  the ZOD export. Upgrades made while you play reach the optimizer live.
+- Uploading an export no longer resets the Potential levels in Zenless
+  Optimizer to 0. If Fetcher can't read a level, it leaves it out and the
+  optimizer keeps its own.
+
 ## version 1.6.1
 
 - Live Import now always allows the
