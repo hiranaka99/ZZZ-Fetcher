@@ -47,7 +47,9 @@ pub struct ZodCharacter {
     pub chain: u8,
     pub special: u8,
     pub assist: u8,
-    pub potential: u8,
+    /// Omitted when unknown, so an upload keeps the level set in the optimizer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub potential: Option<u8>,
     pub id: String,
 }
 
@@ -270,7 +272,7 @@ impl ValidatedAgent {
             chain: self.chain,
             special: self.special,
             assist: self.assist,
-            potential: self.potential.unwrap_or(0),
+            potential: self.potential,
             id: self.id,
         }
     }
@@ -308,7 +310,7 @@ impl InventoryDelta {
 }
 
 impl ValidatedInventory {
-    /// Convert this validated snapshot into a ZOD export (`lock`/`trash`/`potential`
+    /// Convert this validated snapshot into a ZOD export (`lock`/`trash`
     /// fall back to ZOD's required scalar defaults only at serialization time).
     #[must_use]
     pub fn to_zood(&self, source: &str) -> Zood {
@@ -605,7 +607,7 @@ fn validate_character(agent: &AgentInfo, maps: &IdMaps) -> Result<ValidatedAgent
         chain: Skill::Chain.level(agent)?,
         special: Skill::Special.level(agent)?,
         assist: Skill::Assist.level(agent)?,
-        potential: None,
+        potential: agent.potential,
     })
 }
 
@@ -692,6 +694,7 @@ mod tests {
             promotion: 6,
             weapon_uid,
             mindscape: 3,
+            potential: None,
             skills: (0..6)
                 .map(|i| AgentSkill {
                     skill_type: [0, 1, 2, 3, 5, 6][i as usize],

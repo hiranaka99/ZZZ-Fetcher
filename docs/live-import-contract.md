@@ -87,9 +87,9 @@ A `snapshot` or `delta` MUST ONLY be emitted for a **verified account**.
 
 ## 4. Item Schemas, Stable IDs, Unknown Flags, and ZOD Compatibility
 
-The ZOD file format is unchanged. File exports omit Drive Disc IDs and include verified gear flags. Unknown values fall back to `lock: false`, `trash: false`, and `potential: 0` because the file schema requires those fields.
+The ZOD file format is unchanged. File exports omit Drive Disc IDs and include verified gear flags and Agent Potential levels. Unknown flags fall back to `lock: false` and `trash: false` because the file schema requires those fields. An unknown `potential` is omitted, so an upload keeps the optimizer's existing level.
 
-On game 3.4 a verified gear message omits false booleans. Fetcher sends an explicit `false` for these flags so unlocking or clearing a discard mark reaches the optimizer. If the schema no longer matches, the Live Import message omits the affected flag.
+On game 3.4 a verified gear message omits false booleans. Fetcher sends an explicit `false` for these flags so unlocking or clearing a discard mark reaches the optimizer. If the schema no longer matches, the Live Import message omits the affected flag. The same applies to Agent `potential`: the game omits it at Lv. 0, and Fetcher sends an explicit `0`.
 
 1. **Stable account-scoped IDs** disambiguate identical copies:
    - `LiveDisc.id`: `"disc:<uid>"` (positive base-10 integer without leading zeros, e.g. `"disc:100"`).

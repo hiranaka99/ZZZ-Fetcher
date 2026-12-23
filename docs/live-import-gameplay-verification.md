@@ -58,12 +58,14 @@ Every protocol assumption below was derived structurally from the bundled 3.4 pr
   - Verified on 3.4 using the full login inventory and consecutive `3283` updates. Replay emitted all six changes. True flags were present as `1` and false flags were absent.
     - Drive Disc (`LKNNIENMKPN`): locking and unlocking changed `#5` (`HHJBKLFJHMH`). Marking and unmarking for discard changed `#12` (`BBGHIHAIFIG`).
     - W-Engine (`IMFOJFPGCGM`): unlocking and relocking changed `#7` (`HHJBKLFJHMH`).
+  - Verified on 3.4 by comparing Potential levels in the optimizer with the game and upgrading Vivian, which reached the optimizer live. Agent `potential` is `#370` (`LHLHEENIAHL`) of `ONKABMHKBPD`. It holds a stage ID, not a level: Agent game ID followed by `00` for Lv. 1 through `05` for Lv. 6, and is absent at Lv. 0. Any other value stays unknown.
+    - A recorded 3.3 login showed the format in `#795` (`ANNJFKPCGFK`) of `CCLLIEJENHM`: `117105`, `121105` and `138104` for three upgraded Agents, absent for the other 39.
+    - Field names change between versions, but the number of messages sharing each name does not. `#370` is the only unmapped Agent `uint32` on 3.4 whose name is shared by the same three message shapes as `#795` on 3.3.
   - Unmapped fields:
     - Both item types still have an unrelated `#13` (`MOJPCHPAJLB`).
     - Agent (`ONKABMHKBPD`): scalar/bool fields (including `#12` `ECCANOFIKHK`, `#51` `FOCHNOPGLAK`, `#137` `KGDJHNAJANF`, `#311` `PLOJMMNCOFH`, `#717` `MBGMGLDCNPF`, `#875` `DJOKAIGMLOC`, plus unmapped uint32 fields)
 - **What to verify in real gameplay**:
   - Confirm the optimizer renders each flag change immediately with the updated build. Check the saved ZOD backup after Stop.
-  - Check whether Agent `potential` (if introduced/used for upgraded characters) corresponds to any unmapped `ONKABMHKBPD` uint32 field.
 
 ## 6. Large-Inventory Response Chunking (`Get*DataScRsp`)
 

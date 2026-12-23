@@ -497,7 +497,7 @@ pub fn disc_ufs(
     out
 }
 
-fn agent_ufs(
+pub fn agent_ufs(
     a: &protocol_pair::InventoryResponse<protocol_pair::AgentLayout>,
     id: u32,
     level: u32,

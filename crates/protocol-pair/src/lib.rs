@@ -106,6 +106,8 @@ pub struct AgentLayout {
     pub promotion: u32,
     pub weapon_uid: u32,
     pub mindscape: u32,
+    /// Holds the ID of the reached Potential stage, not the level itself.
+    pub potential: Option<u32>,
     pub skills: u32,
     pub dressed_equips: u32,
     pub skill: AgentSkillLayout,
@@ -495,14 +497,25 @@ fn verified_removal_field(
 // Only a known flag can use the protobuf default of false when omitted.
 fn verified_flag(item: &MessageSchema, schema: &str, number: u32, name: &str) -> Option<u32> {
     let field = item.field(number)?;
+    (field.xor_value == Some(0)).then_some(())?;
+    verified_scalar(item, schema, number, name, "bool")
+}
+
+fn verified_scalar(
+    item: &MessageSchema,
+    schema: &str,
+    number: u32,
+    name: &str,
+    ty: &str,
+) -> Option<u32> {
+    let field = item.field(number)?;
     (item.name == schema
         && field.name == name
-        && field.ty == "bool"
+        && field.ty == ty
         && !field.repeated
         && field.is_native_type
-        && !field.is_enum
-        && field.xor_value == Some(0))
-    .then_some(number)
+        && !field.is_enum)
+        .then_some(number)
 }
 
 fn derive_player_sync_layout(
@@ -743,6 +756,7 @@ impl RawDatamine {
             promotion: a.promotion,
             weapon_uid: a.weapon_uid,
             mindscape: a.mindscape,
+            potential: verified_scalar(agent, "ONKABMHKBPD", 370, "LHLHEENIAHL", "uint32"),
             skills: a.skills,
             dressed_equips: a.dressed_equips,
             skill: self.agent_skill,
@@ -869,6 +883,7 @@ mod tests {
         assert_eq!(inventory.discs.layout.lock, None);
         assert_eq!(inventory.discs.layout.trash, None);
         assert_eq!(inventory.wengines.layout.lock, None);
+        assert_eq!(inventory.agents.layout.potential, None);
         assert_eq!(inventory.discs.cmd, 2);
         assert_eq!(inventory.discs.status_field, 1);
         assert_eq!(inventory.discs.items_field, 2);

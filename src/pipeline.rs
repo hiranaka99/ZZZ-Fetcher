@@ -725,6 +725,46 @@ mod tests {
     }
 
     #[test]
+    fn potential_upgrades_sync_and_unreadable_values_stay_unknown() {
+        use crate::proto::{FieldValue, UfsField};
+        let (mut pipeline, mut builder) = live_pipeline();
+        let layout = builder.pair.inventory().agents;
+        let sync = builder.pair.player_sync().unwrap();
+        let potential = layout.layout.potential.unwrap();
+        let initial = pipeline.last_good_inventory().unwrap();
+        assert_eq!(initial.agents[&1021].potential, Some(0));
+        for (stage_id, level) in [(102_100, Some(1)), (102_105, Some(6)), (117_105, None)] {
+            let mut agent = crate::testutil::agent_ufs(&layout, 1021, 50, 55, &[100]);
+            agent.push(UfsField {
+                number: potential,
+                value: FieldValue::Varint(stage_id),
+            });
+            let message = |number, fields| UfsField {
+                number,
+                value: FieldValue::Message(fields),
+            };
+            let agents = message(sync.agents_field, agent);
+            let pkt = builder.encode_session_msg(
+                sync.cmd,
+                &[message(sync.agents_container_field, vec![agents])],
+            );
+            pipeline.feed_datagram(Direction::Incoming, &pkt, builder.anchor);
+            let events = pipeline.drain_live_events();
+            let [LiveEvent::Delta { delta, .. }] = events.as_slice() else {
+                panic!("expected a delta when only Potential changes");
+            };
+            assert_eq!(delta.upserted_agents[0].potential, level);
+            let backup = pipeline.last_good_inventory().unwrap().to_zood("test");
+            let backup = serde_json::to_value(&backup.characters[0]).unwrap();
+            // An unknown level is left out instead of resetting the optimizer to 0.
+            assert_eq!(
+                backup.get("potential"),
+                level.map(serde_json::Value::from).as_ref()
+            );
+        }
+    }
+
+    #[test]
     fn dismantling_a_disc_removes_only_the_reported_copy_before_relogin() {
         use crate::proto::{FieldValue, UfsField};
         let (mut pipeline, mut builder) = live_pipeline();
