@@ -7,6 +7,7 @@ pub use contract::{MAX_LEVEL, Rarity, Slot, Stat};
 use contract::{Skill, bounded, disc_stats, level_and_promotion};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Substat {
@@ -375,9 +376,90 @@ fn diff_upserts<T: Clone + PartialEq>(prev: &BTreeMap<u32, T>, next: &BTreeMap<u
         .collect()
 }
 
+/// Something in the game that the embedded item data has no entry for, named by
+/// the game id that a newer version has to add.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UnknownItem {
+    Agent(u32),
+    Wengine(u32),
+    DiscSet(u32),
+}
+
+impl fmt::Display for UnknownItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Agent(id) => write!(f, "Agent {id}"),
+            Self::Wengine(id) => write!(f, "W-Engine {id}"),
+            Self::DiscSet(id) => write!(f, "Drive Disc set {id}"),
+        }
+    }
+}
+
+/// Every unknown item of one inventory, each listed once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownItems(BTreeSet<UnknownItem>);
+
+impl UnknownItems {
+    /// How many items are named before the rest are only counted.
+    const NAMED: usize = 3;
+
+    fn find(
+        agents: &BTreeMap<u32, AgentInfo>,
+        discs: &BTreeMap<u32, DiscInfo>,
+        wengines: &BTreeMap<u32, WeaponInfo>,
+        maps: &IdMaps,
+    ) -> Option<Self> {
+        let agents = agents
+            .values()
+            .filter(|agent| !maps.characters.contains_key(&agent.id))
+            .map(|agent| UnknownItem::Agent(agent.id));
+        let wengines = wengines
+            .values()
+            .filter(|engine| !maps.wengines.contains_key(&engine.id))
+            .map(|engine| UnknownItem::Wengine(engine.id));
+        // An id without a real rarity and slot is damaged, not a new set.
+        let disc_sets = discs
+            .values()
+            .filter(|disc| {
+                !maps.disc_sets.contains_key(&disc.set_id())
+                    && Rarity::from_game(disc.rarity()).is_ok()
+                    && Slot::from_game(disc.slot()).is_ok()
+            })
+            .map(|disc| UnknownItem::DiscSet(disc.set_id()));
+        let items: BTreeSet<_> = agents.chain(wengines).chain(disc_sets).collect();
+        (!items.is_empty()).then_some(Self(items))
+    }
+}
+
+/// "Agent 1671, W-Engine 14167 and Drive Disc set 34500", or the first few and
+/// "4 more items".
+impl fmt::Display for UnknownItems {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names: Vec<_> = self
+            .0
+            .iter()
+            .take(Self::NAMED)
+            .map(ToString::to_string)
+            .collect();
+        match self.0.len() - names.len() {
+            0 => {}
+            1 => names.push("1 more item".into()),
+            more => names.push(format!("{more} more items")),
+        }
+        match names.split_last() {
+            Some((last, [])) => f.write_str(last),
+            Some((last, rest)) => write!(f, "{} and {last}", rest.join(", ")),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Strict live-import validation failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ValidationError {
+    /// The game is newer than the embedded item data; only an update helps.
+    #[error("This version of ZZZ-Fetcher doesn't know {0} yet")]
+    UnknownItems(UnknownItems),
     #[error("missing {} section", .0.plural())]
     MissingSection(Section),
     #[error("invalid {} {id}: {detail}", .section.singular())]
@@ -402,6 +484,8 @@ pub enum ValidationError {
 
 /// Validate that all 3 sections are present, every item matches the optimizer
 /// contract with zero skips, and all equipment references/slots are consistent.
+/// Unknown items are reported before any other problem, because no fresh login
+/// can get past them.
 pub fn validate_inventory(
     inventory: &Inventory,
     maps: &IdMaps,
@@ -418,6 +502,9 @@ pub fn validate_inventory(
         .wengines
         .as_ref()
         .ok_or(ValidationError::MissingSection(Section::Wengines))?;
+    if let Some(unknown) = UnknownItems::find(raw_agents, raw_discs, raw_wengines, maps) {
+        return Err(ValidationError::UnknownItems(unknown));
+    }
 
     let mut agents = BTreeMap::new();
     let mut seen_keys = BTreeSet::new();
@@ -968,13 +1055,15 @@ mod tests {
         assert!(validated_empty.discs.is_empty());
         assert!(validated_empty.wengines.is_empty());
 
-        // Unknown item fails strictly (zero skipped items allowed).
-        let bad_item = full_inventory(vec![agent(9999, 0, &[])], vec![], vec![]);
+        // Invalid item fails strictly (zero skipped items allowed).
+        let mut bad_agent = agent(1021, 0, &[]);
+        bad_agent.level = 61;
+        let bad_item = full_inventory(vec![bad_agent], vec![], vec![]);
         assert!(matches!(
             validate_inventory(&bad_item, maps),
             Err(ValidationError::InvalidItem {
                 section: Section::Agents,
-                id: 9999,
+                id: 1021,
                 ..
             })
         ));
@@ -1034,6 +1123,60 @@ mod tests {
                 slot: Slot::One
             })
         );
+    }
+
+    #[test]
+    fn unknown_items_are_all_named_once_ahead_of_other_errors_and_shortened() {
+        let maps = IdMaps::get();
+        let error = |agents, discs, wengines| {
+            validate_inventory(&full_inventory(agents, discs, wengines), maps)
+                .unwrap_err()
+                .to_string()
+        };
+        let new_disc = |uid, id| DiscInfo {
+            id,
+            ..valid_disc(uid, 1)
+        };
+        let new_wengine = |uid, id| WeaponInfo {
+            id,
+            ..valid_wengine(uid)
+        };
+
+        // Discs and W-Engines are named by set or model, not by the copy's
+        // uid. The missing W-Engine 77 would otherwise be reported first.
+        assert_eq!(
+            error(
+                vec![agent(1021, 77, &[]), agent(9999, 0, &[])],
+                vec![new_disc(1, 39941), new_disc(2, 39951)],
+                vec![new_wengine(5, 14999), new_wengine(6, 14999)],
+            ),
+            "This version of ZZZ-Fetcher doesn't know Agent 9999, W-Engine 14999 and Drive Disc set 39900 yet"
+        );
+        assert_eq!(
+            error(vec![agent(9999, 0, &[])], vec![], vec![]),
+            "This version of ZZZ-Fetcher doesn't know Agent 9999 yet"
+        );
+        let many = |count| (0..count).map(|n| agent(9990 + n, 0, &[])).collect();
+        assert!(
+            error(many(4), vec![], vec![])
+                .contains("Agent 9990, Agent 9991, Agent 9992 and 1 more item yet")
+        );
+        assert!(
+            error(many(8), vec![], vec![])
+                .contains("Agent 9990, Agent 9991, Agent 9992 and 5 more items yet")
+        );
+
+        // A disc id with an impossible rarity or slot is damage, not a new set.
+        for id in [39999, 39940] {
+            assert!(matches!(
+                validate_inventory(&full_inventory(vec![], vec![new_disc(1, id)], vec![]), maps),
+                Err(ValidationError::InvalidItem {
+                    section: Section::Discs,
+                    id: 1,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

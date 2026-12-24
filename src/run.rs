@@ -4,7 +4,7 @@ mod capture_loop;
 
 use crate::assets::{IdMaps, embedded_pair};
 use crate::capture::{self, CaptureError, DatagramSource};
-use crate::inventory::{LiveHealth, PerSection};
+use crate::inventory::{LiveHealth, OutOfDateReason, PerSection, update_advice};
 use crate::live_server::LiveServer;
 use crate::pipeline::{CaptureSessionConfig, CaptureSnapshot, DEFAULT_BRUTE_WINDOW, Pipeline};
 use crate::{export, persist};
@@ -309,10 +309,18 @@ fn export_live_backup(
     if zood.is_empty() {
         return Err(no_valid_backup_error(pipeline, end));
     }
-    if matches!(pipeline.live_health(), LiveHealth::OutOfDate { .. }) {
-        tracing::warn!(
+    match pipeline.live_health() {
+        LiveHealth::OutOfDate {
+            reason: OutOfDateReason::UnknownItems,
+            detail,
+            ..
+        } => tracing::warn!(
+            "{detail}; saving the current capture session's last complete, validated inventory from before that arrived"
+        ),
+        LiveHealth::OutOfDate { .. } => tracing::warn!(
             "capture had a gap after the last validated snapshot; saving the current capture session's last complete, validated inventory"
-        );
+        ),
+        _ => {}
     }
     if let CaptureEnd::Failed(error) = &end {
         tracing::error!(
@@ -322,6 +330,14 @@ fn export_live_backup(
     save_zood(out, &zood, 0, true, true, end)
 }
 
+/// Why Stop saved nothing after a login with items this version does not know.
+pub(crate) fn unknown_items_stop_message(detail: &str) -> String {
+    format!(
+        "{detail}, so no Live Import backup was saved and the output file was left untouched. {}",
+        update_advice()
+    )
+}
+
 fn no_valid_backup_error(pipeline: &Pipeline, end: CaptureEnd) -> RunError {
     if let CaptureEnd::Failed(error) = end {
         return RunError::Interrupted(error);
@@ -329,6 +345,13 @@ fn no_valid_backup_error(pipeline: &Pipeline, end: CaptureEnd) -> RunError {
     let message = match pipeline.live_health() {
         LiveHealth::UnverifiableAccount => {
             "Live Import could not verify the account identity, so no Live Import backup was saved and the output file was left untouched. Turn off Live Import and run a standard JSON export if needed."
+        }
+        LiveHealth::OutOfDate {
+            reason: OutOfDateReason::UnknownItems,
+            detail,
+            ..
+        } => {
+            return RunError::NoValidBackup(unknown_items_stop_message(detail));
         }
         LiveHealth::OutOfDate { .. } => {
             "The current capture session has no complete, validated inventory snapshot; the output file was left untouched. Log into the game again or run a standard JSON export."
@@ -1075,6 +1098,111 @@ mod tests {
             Some(LiveHealth::OutOfDate { .. })
         )));
         assert_eq!(saved(&opts.out)["discs"].as_array().unwrap().len(), 1);
+    }
+
+    /// Run a login that delivers `agent_level`/`agent_id`, then `sync` during
+    /// play, and return the result with everything written to the log.
+    fn run_login(
+        options: &Options,
+        (agent_id, agent_level): (u32, u32),
+        sync: impl FnOnce(&mut LiveSessionBuilder) -> Option<Vec<u8>>,
+    ) -> (Result<RunReport, RunError>, String) {
+        #[derive(Clone, Default)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut b = LiveSessionBuilder::new(
+            ConnectionId {
+                conversation: 9,
+                token: 1,
+            },
+            "Europe",
+            0x1111_2222_3333_4444,
+            1_750_000_000,
+        );
+        let mut packets = vec![
+            b.login(Some(4242), Some(0)),
+            b.dummy_probe(),
+            b.wengines_rsp(&[(55, 12001, 50)]),
+            b.discs_rsp(&[(100, 31041, 0)]),
+            b.agents_rsp(&[(1021, 50, 55, &[100]), (agent_id, agent_level, 0, &[])]),
+        ];
+        packets.extend(sync(&mut b));
+        let anchor = b.anchor;
+        let source = ScriptedSource::new(
+            packets
+                .into_iter()
+                .map(|packet| Ok(LiveSessionBuilder::incoming_poll(anchor, packet))),
+        );
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let result = tracing::subscriber::with_default(subscriber, || run_source(options, source));
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        (result, log)
+    }
+
+    #[test]
+    fn unknown_items_ask_for_an_update_while_a_standard_export_skips_them() {
+        const UNKNOWN: &str = "This version of ZZZ-Fetcher doesn't know Agent 9999 yet";
+        let scratch = Scratch::new("live-unknown-item");
+        let live = Options {
+            live_import: true,
+            live_port: 0,
+            ..options(&scratch)
+        };
+        std::fs::write(&live.out, "keep-me").unwrap();
+
+        // Unknown at login: nothing to save, and no advice to log in again.
+        let (result, log) = run_login(&live, (9999, 50), |_| None);
+        let error = result.unwrap_err();
+        assert!(matches!(error, RunError::NoValidBackup(_)), "{error}");
+        for text in [error.to_string(), log] {
+            assert!(text.contains(UNKNOWN), "{text}");
+            assert!(text.contains(crate::RELEASES_URL), "{text}");
+            assert!(text.contains("logging in again won't help"), "{text}");
+            assert!(!text.contains("Log into the game again"), "{text}");
+        }
+        assert_eq!(std::fs::read_to_string(&live.out).unwrap(), "keep-me");
+
+        // Damaged at login: a fresh login is still the way out.
+        let (result, log) = run_login(&live, (1011, 61), |_| None);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Log into the game again"), "{error}");
+        assert!(!log.contains("Update ZZZ-Fetcher"), "{log}");
+        assert_eq!(std::fs::read_to_string(&live.out).unwrap(), "keep-me");
+
+        // The advice's fallback is real: a standard export of that login works.
+        let file = Options {
+            live_import: false,
+            ..live.clone()
+        };
+        let (result, log) = run_login(&file, (9999, 50), |_| None);
+        let report = result.unwrap();
+        assert!(report.complete);
+        assert_eq!((report.exported.agents, report.skipped), (1, 1));
+        assert_eq!(saved(&file.out)["discs"].as_array().unwrap().len(), 1);
+        assert!(!log.contains("Live Import"), "{log}");
+
+        // Unknown during play: the inventory from before it is saved on Stop.
+        let (result, log) = run_login(&live, (1011, 50), |b| {
+            Some(b.player_sync(&[], &[], &[(9999, 50, 0, &[])]))
+        });
+        assert_eq!(result.unwrap().exported.agents, 2);
+        assert!(log.contains(UNKNOWN), "{log}");
+        assert!(log.contains("from before that arrived"), "{log}");
+        assert!(!log.contains("capture had a gap"), "{log}");
     }
 
     #[test]

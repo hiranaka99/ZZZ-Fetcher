@@ -66,6 +66,16 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Open a web page in the default browser. Explorer hands the address to the
+/// desktop's browser, so the page does not inherit this app's elevation.
+pub fn open_url(url: &str) -> Result<(), String> {
+    Command::new("explorer.exe")
+        .arg(url)
+        .spawn()
+        .map_err(|error| format!("Could not open {url}: {error}"))?;
+    Ok(())
+}
+
 /// Whether a process started from an executable named `exe` (such as
 /// `ZenlessZoneZero.exe`, compared without regard to ASCII case) is running.
 /// Only names are read, so this works for elevated and protected processes

@@ -1,7 +1,7 @@
 //! Live Import inventory state machine: verified snapshots, change deltas, and staleness tracking.
 use crate::assets::IdMaps;
 use crate::crypto::session::{AccountIdentity, VerifiedAccount};
-use crate::export::{InventoryDelta, ValidatedInventory, validate_inventory};
+use crate::export::{InventoryDelta, ValidatedInventory, ValidationError, validate_inventory};
 use crate::inventory::{Inventory, InventoryEvent};
 use std::collections::VecDeque;
 
@@ -11,6 +11,9 @@ pub enum OutOfDateReason {
     CaptureLoss,
     DecodeError,
     ValidationError,
+    /// The game holds items this version has no data for. Unlike every other
+    /// reason, a fresh login repeats it until the app is updated.
+    UnknownItems,
 }
 
 impl OutOfDateReason {
@@ -20,8 +23,31 @@ impl OutOfDateReason {
             Self::CaptureLoss => "capture packet loss",
             Self::DecodeError => "message decode error",
             Self::ValidationError => "inventory validation error",
+            Self::UnknownItems => "unknown game items",
         }
     }
+}
+
+impl From<&ValidationError> for OutOfDateReason {
+    fn from(error: &ValidationError) -> Self {
+        match error {
+            ValidationError::UnknownItems(_) => Self::UnknownItems,
+            _ => Self::ValidationError,
+        }
+    }
+}
+
+/// What helps with unknown items while no newer version exists. A standard
+/// export skips the items it does not know instead of refusing the inventory.
+pub const NO_UPDATE_YET: &str = "If you already have the newest version, wait for the next one. Until then, turn off Live Import and run a standard JSON export, which skips unknown items.";
+
+/// The advice for [`OutOfDateReason::UnknownItems`] where only text can be shown.
+#[must_use]
+pub fn update_advice() -> String {
+    format!(
+        "Update ZZZ-Fetcher ({}); logging in again won't help. {NO_UPDATE_YET}",
+        crate::RELEASES_URL
+    )
 }
 
 /// Live Import readiness and health for the active capture session.
@@ -145,9 +171,7 @@ impl LiveTracker {
                         self.working = next_working;
                         self.publish_validated(verified_account, validated);
                     }
-                    Err(err) => {
-                        self.mark_out_of_date(OutOfDateReason::ValidationError, err.to_string());
-                    }
+                    Err(err) => self.mark_out_of_date((&err).into(), err.to_string()),
                 }
             }
             section_event @ (InventoryEvent::Discs(_)
@@ -159,9 +183,7 @@ impl LiveTracker {
                 }
                 match validate_inventory(&self.working, maps) {
                     Ok(validated) => self.publish_validated(verified_account, validated),
-                    Err(err) => {
-                        self.mark_out_of_date(OutOfDateReason::ValidationError, err.to_string());
-                    }
+                    Err(err) => self.mark_out_of_date((&err).into(), err.to_string()),
                 }
             }
         }
@@ -204,6 +226,20 @@ impl LiveTracker {
         }
         // Require all three full sections since becoming stale before publishing again.
         self.working = Inventory::default();
+        // Losing more data does not make unknown items known: asking for a new
+        // login now would only bring the player back here.
+        if matches!(
+            self.health,
+            LiveHealth::OutOfDate {
+                reason: OutOfDateReason::UnknownItems,
+                ..
+            }
+        ) && matches!(
+            reason,
+            OutOfDateReason::CaptureLoss | OutOfDateReason::DecodeError
+        ) {
+            return;
+        }
         self.set_health(LiveHealth::OutOfDate {
             reason,
             detail: detail.into(),
@@ -297,7 +333,7 @@ mod tests {
         assert!(matches!(
             tracker.health(),
             LiveHealth::OutOfDate {
-                reason: OutOfDateReason::ValidationError,
+                reason: OutOfDateReason::UnknownItems,
                 requires_new_login: true,
                 ..
             }
@@ -352,5 +388,148 @@ mod tests {
         assert_eq!(delta.removed_wengines, vec![20]);
         assert!(tracker.last_good().unwrap().discs.is_empty());
         assert!(tracker.last_good().unwrap().wengines.is_empty());
+    }
+    fn reason(tracker: &LiveTracker) -> OutOfDateReason {
+        match tracker.health() {
+            LiveHealth::OutOfDate { reason, .. } => *reason,
+            health => panic!("expected out of date, got {health:?}"),
+        }
+    }
+
+    /// Log in and deliver the three full sections.
+    fn login(
+        tracker: &mut LiveTracker,
+        discs: Vec<DiscInfo>,
+        wengines: Vec<WeaponInfo>,
+        agents: Vec<AgentInfo>,
+    ) {
+        let maps = IdMaps::get();
+        tracker.on_login(1, verified(100));
+        tracker.on_key_ready();
+        tracker.on_inventory_event(InventoryEvent::Discs(discs), maps);
+        tracker.on_inventory_event(InventoryEvent::Wengines(wengines), maps);
+        tracker.on_inventory_event(InventoryEvent::Agents(agents), maps);
+    }
+
+    #[test]
+    fn unknown_items_are_told_apart_at_login_and_during_play() {
+        let maps = IdMaps::get();
+        let new_disc = DiscInfo {
+            id: 39941,
+            ..valid_disc(11)
+        };
+        let new_wengine = WeaponInfo {
+            id: 14999,
+            ..valid_wengine(21)
+        };
+        let cases = [
+            (
+                "Agent 9999",
+                SyncUpdate {
+                    agents: vec![valid_agent(9999)],
+                    ..Default::default()
+                },
+            ),
+            (
+                "W-Engine 14999",
+                SyncUpdate {
+                    wengines: vec![new_wengine],
+                    ..Default::default()
+                },
+            ),
+            (
+                "Drive Disc set 39900",
+                SyncUpdate {
+                    discs: vec![new_disc],
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (name, update) in cases {
+            let assert_unknown = |tracker: &LiveTracker| {
+                assert_eq!(
+                    tracker.health(),
+                    &LiveHealth::OutOfDate {
+                        reason: OutOfDateReason::UnknownItems,
+                        detail: format!("This version of ZZZ-Fetcher doesn't know {name} yet"),
+                        requires_new_login: true,
+                    }
+                );
+            };
+
+            let mut tracker = LiveTracker::default();
+            login(
+                &mut tracker,
+                update.discs.clone(),
+                update.wengines.clone(),
+                update.agents.clone(),
+            );
+            assert_unknown(&tracker);
+            assert_eq!(tracker.last_good(), None);
+
+            let mut tracker = LiveTracker::default();
+            login(
+                &mut tracker,
+                vec![valid_disc(10)],
+                vec![valid_wengine(20)],
+                vec![valid_agent(1021)],
+            );
+            assert_eq!(tracker.health(), &LiveHealth::Live);
+            let good = tracker.last_good().cloned();
+            tracker.drain_events();
+            tracker.on_inventory_event(InventoryEvent::Sync(update), maps);
+            assert_unknown(&tracker);
+            assert_eq!(tracker.last_good(), good.as_ref());
+            assert!(matches!(
+                tracker.drain_events().as_slice(),
+                [LiveEvent::StatusChanged { .. }]
+            ));
+
+            // A later gap changes nothing the player can fix by logging in.
+            tracker.note_capture_loss("gap");
+            tracker.note_decode_error("glitch");
+            assert_unknown(&tracker);
+            assert!(tracker.drain_events().is_empty());
+        }
+    }
+
+    #[test]
+    fn other_causes_keep_their_own_reason() {
+        let maps = IdMaps::get();
+        let too_high = AgentInfo {
+            level: 61,
+            ..valid_agent(1021)
+        };
+        let mut tracker = LiveTracker::default();
+        login(&mut tracker, vec![], vec![], vec![too_high.clone()]);
+        assert_eq!(reason(&tracker), OutOfDateReason::ValidationError);
+
+        let live = |tracker: &mut LiveTracker| {
+            login(tracker, vec![], vec![], vec![valid_agent(1021)]);
+            assert_eq!(tracker.health(), &LiveHealth::Live);
+        };
+        live(&mut tracker);
+        tracker.on_inventory_event(
+            InventoryEvent::Sync(SyncUpdate {
+                agents: vec![too_high],
+                ..Default::default()
+            }),
+            maps,
+        );
+        assert_eq!(reason(&tracker), OutOfDateReason::ValidationError);
+
+        live(&mut tracker);
+        tracker.note_capture_loss("gap");
+        assert_eq!(reason(&tracker), OutOfDateReason::CaptureLoss);
+        // Full sections that turn out to hold an unknown item replace the
+        // log-in-again advice.
+        tracker.on_inventory_event(InventoryEvent::Discs(vec![]), maps);
+        tracker.on_inventory_event(InventoryEvent::Wengines(vec![]), maps);
+        tracker.on_inventory_event(InventoryEvent::Agents(vec![valid_agent(9999)]), maps);
+        assert_eq!(reason(&tracker), OutOfDateReason::UnknownItems);
+
+        live(&mut tracker);
+        tracker.note_decode_error("glitch");
+        assert_eq!(reason(&tracker), OutOfDateReason::DecodeError);
     }
 }

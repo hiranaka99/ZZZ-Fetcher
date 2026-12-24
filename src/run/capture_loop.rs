@@ -1,6 +1,7 @@
 //! The capture loop of a run: feed datagrams to the pipeline until the run ends.
 use super::CaptureEnd;
 use crate::capture::{DatagramSource, Poll};
+use crate::inventory::{LiveEvent, LiveHealth, OutOfDateReason, update_advice};
 use crate::live_server::LiveServer;
 use crate::pipeline::{CaptureSnapshot, LiveSnapshot, Pipeline};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +55,21 @@ fn forward_live_events(pipeline: &mut Pipeline, live_server: Option<&LiveServer>
     let had_events = !events.is_empty();
     if let Some(server) = live_server {
         for event in events {
+            if let LiveEvent::StatusChanged {
+                health:
+                    LiveHealth::OutOfDate {
+                        reason: OutOfDateReason::UnknownItems,
+                        detail,
+                        ..
+                    },
+                ..
+            } = &event
+            {
+                tracing::warn!(
+                    "Live Import needs an app update: {detail}. {}",
+                    update_advice()
+                );
+            }
             server.publish(event);
         }
     }

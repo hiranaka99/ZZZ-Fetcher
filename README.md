@@ -67,6 +67,8 @@ without extra settings. For another site, save its address under
    leaves capture running so a returning tab resyncs from the latest validated
    snapshot. If game packet loss or a validation error marks Live Import **Out of date**,
    log in to the game again so a new capture session collects a fresh snapshot.
+   If it says it **needs an app update** instead, logging in again won't help: see
+   [Troubleshooting](#troubleshooting).
 7. **Stopping safely saves one backup.** Live Import ignores auto-stop and runs
    until you click **Stop capture**, close the window, or press Ctrl+C. On Stop,
    ZZZ-Fetcher closes the WebSocket listener cleanly and saves **one** ZOD JSON
@@ -93,6 +95,7 @@ without extra settings. For another site, save its address under
 | A section says **Not received** | Return to the login screen, start a new capture, then log in again. Stopping early can save a partial export. |
 | The app can’t save a file | Choose an existing writable folder with **Browse…**. Check the log destination under **More settings… → Log and export details** too. |
 | Live Import says **Out of date** | Return to the login screen and log in again so a new capture session collects a fresh snapshot. |
+| Live Import **needs an app update** | The game has an Agent, W-Engine or Drive Disc set this version doesn't know, often right after a game patch. Install the [latest release](https://github.com/hiranaka99/ZZZ-Fetcher/releases/latest), then start a new capture and log in again. If you already have it, wait for the next release. Until then, turn off **Live Import** and run a standard file export, which skips unknown items. |
 | Fetcher is connected but gear hasn't updated | Check **Settings → Live Import** in the optimizer. Complete any pending review and select the linked database. Adding a separate copy leaves the old item in place. |
 | Live Import says **Unverifiable account** | Turn off **Live Import**, run a standard file export, and upload the JSON via **Settings → Upload**. |
 

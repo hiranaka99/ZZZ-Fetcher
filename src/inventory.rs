@@ -7,7 +7,9 @@ use protocol_pair::{InventoryResponses, ProtocolPair};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::{Index, IndexMut};
-pub use tracker::{LiveEvent, LiveHealth, LiveTracker, OutOfDateReason};
+pub use tracker::{
+    LiveEvent, LiveHealth, LiveTracker, NO_UPDATE_YET, OutOfDateReason, update_advice,
+};
 
 /// The three inventory responses a capture collects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -36,6 +36,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_subscriber::util::SubscriberInitExt;
 
 const APP_NAME: &str = "ZZZ-Fetcher";
+/// Where players get a newer version; the README links here too.
+const RELEASES_URL: &str = "https://github.com/hiranaka99/ZZZ-Fetcher/releases/latest";
 
 /// Drive disc / agent / wengine fetcher for Zenless Zone Zero via pktmon.
 #[derive(Parser, Debug)]
@@ -163,7 +165,7 @@ impl ConsoleLiveReporter {
         let session_or_health_changed = prev
             .is_none_or(|p| p.health != live.health || p.capture_session != live.capture_session);
         if session_or_health_changed {
-            use crate::inventory::LiveHealth;
+            use crate::inventory::{LiveHealth, OutOfDateReason};
             match &live.health {
                 LiveHealth::WaitingForLogin => {
                     if prev.is_some() {
@@ -185,6 +187,11 @@ impl ConsoleLiveReporter {
                     "Inventory ready (capture session {}, seq {}). Check Settings → Live Import in Zenless Optimizer. Link your database once for automatic updates. Ctrl+C saves a ZOD backup.",
                     live.capture_session, live.published_seq
                 ))),
+                // The capture loop logs the update advice for every kind of run.
+                LiveHealth::OutOfDate {
+                    reason: OutOfDateReason::UnknownItems,
+                    ..
+                } => {}
                 LiveHealth::OutOfDate { reason, detail, .. } => notes.push(ConsoleNote::Warn(
                     format!(
                         "Live Import out of date ({}: {detail}) — log into the game again to collect a fresh snapshot and restore live sync",
@@ -411,6 +418,15 @@ mod tests {
                 && !n.text().contains("CaptureLoss")
                 && n.text().contains("log into the game again")
         }));
+
+        // Unknown items get the capture loop's update advice, not this one.
+        let live = snap.live.as_mut().unwrap();
+        live.health = LiveHealth::OutOfDate {
+            reason: OutOfDateReason::UnknownItems,
+            detail: "This version of ZZZ-Fetcher doesn't know Agent 9999 yet".into(),
+            requires_new_login: true,
+        };
+        assert!(reporter.observe(&snap).is_empty());
 
         // UnverifiableAccount warns user to fall back to standard JSON export.
         let live = snap.live.as_mut().unwrap();

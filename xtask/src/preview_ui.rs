@@ -114,6 +114,24 @@ const CASES: &[PreviewCase] = &[
         zoom: "1",
     },
     PreviewCase {
+        name: "desktop-unknown-items",
+        state: "unknown-items",
+        size: "1120x760",
+        zoom: "1",
+    },
+    PreviewCase {
+        name: "compact-unknown-items",
+        state: "unknown-items-playing",
+        size: "760x640",
+        zoom: "1",
+    },
+    PreviewCase {
+        name: "compact-unknown-items-stopped",
+        state: "unknown-items-stopped",
+        size: "760x640",
+        zoom: "1",
+    },
+    PreviewCase {
         name: "desktop-zoom",
         state: "long-path",
         size: "1120x760",

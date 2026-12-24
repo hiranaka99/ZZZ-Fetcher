@@ -4,8 +4,8 @@ use super::theme::TEXT;
 use super::worker::{self, Completion, Worker};
 use super::{Arrival, Desktop, MIN_WINDOW_SIZE, Run};
 use crate::export::{Breakdown, RarityCounts};
-use crate::inventory::{PerSection, Section};
-use crate::pipeline::{CaptureSnapshot, CaptureStage};
+use crate::inventory::{LiveHealth, OutOfDateReason, PerSection, Section};
+use crate::pipeline::{CaptureSnapshot, CaptureStage, LiveSnapshot};
 use crate::run::{CaptureEnd, RunError, RunReport};
 use chrono::{DateTime, Local, TimeZone as _};
 use eframe::egui;
@@ -231,6 +231,39 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                 arrival.lit = Some(ctx.input(|input| input.time));
             }
             active(&mut desktop, progress);
+        }
+        // The longest advice: several unknown items, with and without a
+        // backup from earlier in the same login.
+        "unknown-items" | "unknown-items-playing" | "unknown-items-stopped" => {
+            ran(&mut desktop, 9);
+            let detail = "This version of ZZZ-Fetcher doesn't know Agent 1671, W-Engine 14167, Drive Disc set 34500 and 4 more items yet";
+            let progress = CaptureSnapshot {
+                stage: CaptureStage::Complete,
+                sections: INVENTORY.map(Some),
+                live: Some(LiveSnapshot {
+                    endpoint: "ws://127.0.0.1:23314/ws".into(),
+                    health: LiveHealth::OutOfDate {
+                        reason: OutOfDateReason::UnknownItems,
+                        detail: detail.into(),
+                        requires_new_login: true,
+                    },
+                    active_origin: Some("https://hiranaka99.github.io".into()),
+                    standby_clients: 0,
+                    capture_session: 1,
+                    published_seq: 0,
+                    has_backup_candidate: state == "unknown-items-playing",
+                }),
+            };
+            desktop.settings.options.live_import = true;
+            // Previews never save Live Import as on in the real settings.
+            let _ = desktop.settings.preferences_to_save();
+            desktop.run_live_import = true;
+            reached(&mut desktop, progress.clone());
+            if state == "unknown-items-stopped" {
+                desktop.run = desktop.failed(crate::run::unknown_items_stop_message(detail));
+            } else {
+                active(&mut desktop, progress);
+            }
         }
         "settings" => {
             desktop.advanced_open = true;

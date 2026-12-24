@@ -8,18 +8,19 @@ use super::theme::{
 };
 use super::{Desktop, Run};
 use crate::export::{MAX_LEVEL, RarityCounts};
-use crate::inventory::{LiveHealth, Section};
+use crate::inventory::{LiveHealth, NO_UPDATE_YET, OutOfDateReason, Section};
 use crate::pipeline::{CaptureSnapshot, CaptureStage, LiveSnapshot};
 use crate::run::RunReport;
 use chrono::Timelike as _;
 use eframe::egui::{self, Color32, RichText, vec2};
+use std::borrow::Cow;
 use std::time::Duration;
 
 /// The status line and the instruction under it, always chosen together.
 struct Guidance {
     status: &'static str,
     color: Color32,
-    next_step: &'static str,
+    next_step: Cow<'static, str>,
 }
 
 /// Whether the capture has passed `stop`, judged from its latest snapshot.
@@ -78,6 +79,17 @@ const STEPS: [(&str, &str); 3] = [
 
 impl Desktop {
     fn guidance(&self) -> Guidance {
+        if let Run::Active(worker) = &self.run
+            && !worker.stopping()
+            && let Some(unknown) = self.unknown_items()
+        {
+            return Guidance {
+                status: "Live Import needs an app update",
+                color: TEXT,
+                next_step: format!("{unknown}. Update ZZZ-Fetcher; logging in again won't help.")
+                    .into(),
+            };
+        }
         let (status, color, next_step) = match &self.run {
             Run::Active(worker) if worker.stopping() => {
                 if self.run_live_import {
@@ -241,7 +253,7 @@ impl Desktop {
         Guidance {
             status,
             color,
-            next_step,
+            next_step: next_step.into(),
         }
     }
 
@@ -821,9 +833,6 @@ impl Desktop {
                 _ => {}
             },
         );
-        if let Some(error) = opened {
-            self.notice = Some(error);
-        }
         // The sentence is the next thing to do while a capture runs and
         // once an export is waiting to be imported.
         let step = if self.busy() || matches!(self.run, Run::Saved(_)) {
@@ -834,6 +843,18 @@ impl Desktop {
         ui.add(egui::Label::new(step).wrap());
         if let Run::Failed(error) = &self.run {
             ui.add(egui::Label::new(body_text(error).color(ERROR)).wrap());
+        }
+        if self.unknown_items().is_some()
+            && matches!(self.run, Run::Active(_) | Run::Failed(_))
+            && ui
+                .link("Get the latest version")
+                .on_hover_text(crate::RELEASES_URL)
+                .clicked()
+        {
+            opened = crate::platform::open_url(crate::RELEASES_URL).err();
+        }
+        if let Some(error) = opened {
+            self.notice = Some(error);
         }
         if let Some(notice) = &self.notice {
             ui.add(egui::Label::new(helper_text(notice).color(WARNING)).wrap());
@@ -877,6 +898,18 @@ impl Desktop {
                     ui.add(egui::Label::new(helper_text(note).color(WARNING)).wrap());
                 });
             }
+        }
+    }
+
+    /// What only a newer version knows in the latest login, as a sentence.
+    fn unknown_items(&self) -> Option<&str> {
+        match &self.progress.live.as_ref()?.health {
+            LiveHealth::OutOfDate {
+                reason: OutOfDateReason::UnknownItems,
+                detail,
+                ..
+            } => Some(detail),
+            _ => None,
         }
     }
 
@@ -1050,19 +1083,21 @@ fn live_status_lines(live: &LiveSnapshot, sites: &str) -> Vec<(Mark, Color32, St
             ),
         ),
         LiveHealth::OutOfDate { reason, detail, .. } => {
-            let why = reason.label();
             let backup = if live.has_backup_candidate {
                 " Earlier validated snapshot from this login will be saved on Stop."
             } else {
                 ""
             };
-            (
-                Mark::Missing,
-                WARNING,
+            let text = if *reason == OutOfDateReason::UnknownItems {
+                // The guidance above the board names the items.
+                format!("{NO_UPDATE_YET}{backup}")
+            } else {
                 format!(
-                    "Out of date ({why}): {detail}. Log into the game again to restore live sync.{backup}"
-                ),
-            )
+                    "Out of date ({}): {detail}. Log into the game again to restore live sync.{backup}",
+                    reason.label()
+                )
+            };
+            (Mark::Missing, WARNING, text)
         }
         LiveHealth::UnverifiableAccount => (
             Mark::Missing,
@@ -1265,6 +1300,23 @@ mod tests {
         assert_eq!(stale_lines[1].0, Mark::Missing);
         assert!(stale_lines[1].2.contains("Log into the game again"));
 
+        assert!(!stale_lines[1].2.contains("newest version"));
+
+        // Unknown items point to an app update instead
+        let outdated = LiveSnapshot {
+            health: LiveHealth::OutOfDate {
+                reason: OutOfDateReason::UnknownItems,
+                detail: "This version of ZZZ-Fetcher doesn't know Agent 9999 yet".into(),
+                requires_new_login: true,
+            },
+            ..live.clone()
+        };
+        let (mark, _, text) = &live_status_lines(&outdated, &sites)[1];
+        assert_eq!(*mark, Mark::Missing);
+        assert!(text.contains("standard JSON export, which skips unknown items"));
+        assert!(text.contains("will be saved on Stop"));
+        assert!(!text.contains("Log into the game again"));
+
         // Unverifiable points to JSON fallback
         let unverifiable = LiveSnapshot {
             health: LiveHealth::UnverifiableAccount,
@@ -1336,6 +1388,16 @@ mod tests {
         };
         let export_row = desktop.row(Stop::Export);
         assert_eq!(export_row.status, "On Stop");
+        desktop.progress.live = Some(stale);
+        assert_eq!(desktop.guidance().status, "Live Import out of date");
+        assert!(desktop.guidance().next_step.starts_with("Log into"));
+        assert_eq!(desktop.unknown_items(), None);
+        desktop.progress.live = Some(outdated);
+        assert_eq!(desktop.guidance().status, "Live Import needs an app update");
+        assert_eq!(
+            desktop.guidance().next_step,
+            "This version of ZZZ-Fetcher doesn't know Agent 9999 yet. Update ZZZ-Fetcher; logging in again won't help."
+        );
         desktop.progress.live = Some(live);
         assert_eq!(desktop.guidance().status, "Optimizer connected");
         assert!(desktop.guidance().next_step.contains("Link your database"));
