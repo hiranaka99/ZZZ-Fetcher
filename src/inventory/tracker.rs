@@ -1,53 +1,42 @@
 //! Live Import inventory state machine: verified snapshots, change deltas, and staleness tracking.
 use crate::assets::IdMaps;
 use crate::crypto::session::{AccountIdentity, VerifiedAccount};
-use crate::export::{InventoryDelta, ValidatedInventory, ValidationError, validate_inventory};
+use crate::export::{
+    InventoryDelta, UnknownItems, ValidatedInventory, ValidationError, validate_inventory,
+};
 use crate::inventory::{Inventory, InventoryEvent};
 use std::collections::VecDeque;
 
 /// Why the current capture session's live inventory became unreliable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutOfDateReason {
     CaptureLoss,
     DecodeError,
     ValidationError,
     /// The game holds items this version has no data for. Unlike every other
     /// reason, a fresh login repeats it until the app is updated.
-    UnknownItems,
+    UnknownItems(UnknownItems),
 }
 
 impl OutOfDateReason {
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub const fn label(&self) -> &'static str {
         match self {
             Self::CaptureLoss => "capture packet loss",
             Self::DecodeError => "message decode error",
             Self::ValidationError => "inventory validation error",
-            Self::UnknownItems => "unknown game items",
+            Self::UnknownItems(_) => "unknown game items",
         }
     }
 }
 
-impl From<&ValidationError> for OutOfDateReason {
-    fn from(error: &ValidationError) -> Self {
+impl From<ValidationError> for OutOfDateReason {
+    fn from(error: ValidationError) -> Self {
         match error {
-            ValidationError::UnknownItems(_) => Self::UnknownItems,
+            ValidationError::UnknownItems(items) => Self::UnknownItems(items),
             _ => Self::ValidationError,
         }
     }
-}
-
-/// What helps with unknown items while no newer version exists. A standard
-/// export skips the items it does not know instead of refusing the inventory.
-pub const NO_UPDATE_YET: &str = "If you already have the newest version, wait for the next one. Until then, turn off Live Import and run a standard JSON export, which skips unknown items.";
-
-/// The advice for [`OutOfDateReason::UnknownItems`] where only text can be shown.
-#[must_use]
-pub fn update_advice() -> String {
-    format!(
-        "Update ZZZ-Fetcher ({}); logging in again won't help. {NO_UPDATE_YET}",
-        crate::RELEASES_URL
-    )
 }
 
 /// Live Import readiness and health for the active capture session.
@@ -64,6 +53,20 @@ pub enum LiveHealth {
         detail: String,
         requires_new_login: bool,
     },
+}
+
+impl LiveHealth {
+    /// The items that keep Live Import out of date until the app is updated.
+    #[must_use]
+    pub fn unknown_items(&self) -> Option<&UnknownItems> {
+        match self {
+            Self::OutOfDate {
+                reason: OutOfDateReason::UnknownItems(items),
+                ..
+            } => Some(items),
+            _ => None,
+        }
+    }
 }
 
 /// Ordered state transitions and inventory outputs emitted for Live Import consumers.
@@ -171,7 +174,7 @@ impl LiveTracker {
                         self.working = next_working;
                         self.publish_validated(verified_account, validated);
                     }
-                    Err(err) => self.mark_out_of_date((&err).into(), err.to_string()),
+                    Err(err) => self.mark_invalid(err),
                 }
             }
             section_event @ (InventoryEvent::Discs(_)
@@ -183,7 +186,7 @@ impl LiveTracker {
                 }
                 match validate_inventory(&self.working, maps) {
                     Ok(validated) => self.publish_validated(verified_account, validated),
-                    Err(err) => self.mark_out_of_date((&err).into(), err.to_string()),
+                    Err(err) => self.mark_invalid(err),
                 }
             }
         }
@@ -217,6 +220,11 @@ impl LiveTracker {
         });
     }
 
+    fn mark_invalid(&mut self, error: ValidationError) {
+        let detail = error.to_string();
+        self.mark_out_of_date(error.into(), detail);
+    }
+
     fn mark_out_of_date(&mut self, reason: OutOfDateReason, detail: impl Into<String>) {
         if matches!(
             self.health,
@@ -228,16 +236,12 @@ impl LiveTracker {
         self.working = Inventory::default();
         // Losing more data does not make unknown items known: asking for a new
         // login now would only bring the player back here.
-        if matches!(
-            self.health,
-            LiveHealth::OutOfDate {
-                reason: OutOfDateReason::UnknownItems,
-                ..
-            }
-        ) && matches!(
-            reason,
-            OutOfDateReason::CaptureLoss | OutOfDateReason::DecodeError
-        ) {
+        if self.health.unknown_items().is_some()
+            && matches!(
+                reason,
+                OutOfDateReason::CaptureLoss | OutOfDateReason::DecodeError
+            )
+        {
             return;
         }
         self.set_health(LiveHealth::OutOfDate {
@@ -263,6 +267,7 @@ impl LiveTracker {
 mod tests {
     use super::*;
     use crate::data::{AgentInfo, AgentSkill, DiscInfo, DiscStat, SyncUpdate, WeaponInfo};
+    use crate::export::UnknownItem;
 
     fn verified(uid: u32) -> AccountIdentity {
         AccountIdentity::Verified(VerifiedAccount {
@@ -333,7 +338,7 @@ mod tests {
         assert!(matches!(
             tracker.health(),
             LiveHealth::OutOfDate {
-                reason: OutOfDateReason::UnknownItems,
+                reason: OutOfDateReason::UnknownItems(_),
                 requires_new_login: true,
                 ..
             }
@@ -391,7 +396,7 @@ mod tests {
     }
     fn reason(tracker: &LiveTracker) -> OutOfDateReason {
         match tracker.health() {
-            LiveHealth::OutOfDate { reason, .. } => *reason,
+            LiveHealth::OutOfDate { reason, .. } => reason.clone(),
             health => panic!("expected out of date, got {health:?}"),
         }
     }
@@ -424,34 +429,34 @@ mod tests {
         };
         let cases = [
             (
-                "Agent 9999",
+                UnknownItem::Agent(9999),
                 SyncUpdate {
                     agents: vec![valid_agent(9999)],
                     ..Default::default()
                 },
             ),
             (
-                "W-Engine 14999",
+                UnknownItem::Wengine(14999),
                 SyncUpdate {
                     wengines: vec![new_wengine],
                     ..Default::default()
                 },
             ),
             (
-                "Drive Disc set 39900",
+                UnknownItem::DiscSet(39900),
                 SyncUpdate {
                     discs: vec![new_disc],
                     ..Default::default()
                 },
             ),
         ];
-        for (name, update) in cases {
+        for (item, update) in cases {
             let assert_unknown = |tracker: &LiveTracker| {
                 assert_eq!(
                     tracker.health(),
                     &LiveHealth::OutOfDate {
-                        reason: OutOfDateReason::UnknownItems,
-                        detail: format!("This version of ZZZ-Fetcher doesn't know {name} yet"),
+                        reason: OutOfDateReason::UnknownItems(UnknownItems::new([item]).unwrap()),
+                        detail: format!("This version of ZZZ-Fetcher doesn't know {item} yet"),
                         requires_new_login: true,
                     }
                 );
@@ -526,7 +531,7 @@ mod tests {
         tracker.on_inventory_event(InventoryEvent::Discs(vec![]), maps);
         tracker.on_inventory_event(InventoryEvent::Wengines(vec![]), maps);
         tracker.on_inventory_event(InventoryEvent::Agents(vec![valid_agent(9999)]), maps);
-        assert_eq!(reason(&tracker), OutOfDateReason::UnknownItems);
+        assert!(tracker.health().unknown_items().is_some());
 
         live(&mut tracker);
         tracker.note_decode_error("glitch");

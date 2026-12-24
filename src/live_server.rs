@@ -1090,8 +1090,9 @@ impl CoordinatorState {
                 } else {
                     let message = match self.current_status.state {
                         SessionState::OutOfDate if self.needs_update => format!(
-                            "Capture session {} is out_of_date; update ZZZ-Fetcher, logging in again won't help.",
-                            self.capture_session
+                            "Capture session {} is out_of_date. {}",
+                            self.capture_session,
+                            crate::update_notice::UPDATE
                         ),
                         SessionState::OutOfDate => format!(
                             "Capture session {} is out_of_date; log in again for a fresh validated snapshot.",
@@ -1283,14 +1284,14 @@ impl CoordinatorState {
                         .cloned();
                 }
                 self.validated_inventory = None;
-                self.needs_update = reason == InternalOutOfDateReason::UnknownItems;
+                self.needs_update = matches!(reason, InternalOutOfDateReason::UnknownItems(_));
                 let mapped_reason = match reason {
                     InternalOutOfDateReason::CaptureLoss => OutOfDateReason::PacketLoss,
                     InternalOutOfDateReason::DecodeError => OutOfDateReason::DecodeError,
                     // The contract has no reason for unknown items; the
                     // message names them.
                     InternalOutOfDateReason::ValidationError
-                    | InternalOutOfDateReason::UnknownItems => {
+                    | InternalOutOfDateReason::UnknownItems(_) => {
                         if self.had_snapshot_in_session {
                             OutOfDateReason::DecodeError
                         } else {
@@ -2499,7 +2500,7 @@ mod tests {
         };
         assert_eq!(err.code, ErrorCode::ResyncUnavailable);
         assert!(
-            err.message.contains("update ZZZ-Fetcher"),
+            err.message.contains("Update ZZZ-Fetcher"),
             "{}",
             err.message
         );

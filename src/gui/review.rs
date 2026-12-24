@@ -3,10 +3,11 @@ use super::board::Stop;
 use super::theme::TEXT;
 use super::worker::{self, Completion, Worker};
 use super::{Arrival, Desktop, MIN_WINDOW_SIZE, Run};
-use crate::export::{Breakdown, RarityCounts};
+use crate::export::{Breakdown, RarityCounts, UnknownItem, UnknownItems};
 use crate::inventory::{LiveHealth, OutOfDateReason, PerSection, Section};
 use crate::pipeline::{CaptureSnapshot, CaptureStage, LiveSnapshot};
 use crate::run::{CaptureEnd, RunError, RunReport};
+use crate::update_notice;
 use chrono::{DateTime, Local, TimeZone as _};
 use eframe::egui;
 use std::sync::atomic::Ordering;
@@ -236,15 +237,17 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
         // backup from earlier in the same login.
         "unknown-items" | "unknown-items-playing" | "unknown-items-stopped" => {
             ran(&mut desktop, 9);
-            let detail = "This version of ZZZ-Fetcher doesn't know Agent 1671, W-Engine 14167, Drive Disc set 34500 and 4 more items yet";
+            let items = UnknownItems::new((0..7).map(|n| UnknownItem::Wengine(14167 + n)))
+                .expect("seven items");
+            let stop_message = update_notice::no_backup(&items);
             let progress = CaptureSnapshot {
                 stage: CaptureStage::Complete,
                 sections: INVENTORY.map(Some),
                 live: Some(LiveSnapshot {
                     endpoint: "ws://127.0.0.1:23314/ws".into(),
                     health: LiveHealth::OutOfDate {
-                        reason: OutOfDateReason::UnknownItems,
-                        detail: detail.into(),
+                        detail: update_notice::cause(&items),
+                        reason: OutOfDateReason::UnknownItems(items),
                         requires_new_login: true,
                     },
                     active_origin: Some("https://hiranaka99.github.io".into()),
@@ -260,7 +263,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
             desktop.run_live_import = true;
             reached(&mut desktop, progress.clone());
             if state == "unknown-items-stopped" {
-                desktop.run = desktop.failed(crate::run::unknown_items_stop_message(detail));
+                desktop.run = desktop.failed(stop_message);
             } else {
                 active(&mut desktop, progress);
             }

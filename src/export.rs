@@ -403,6 +403,14 @@ impl UnknownItems {
     /// How many items are named before the rest are only counted.
     const NAMED: usize = 3;
 
+    /// `None` when there are no items at all.
+    pub fn new(items: impl IntoIterator<Item = UnknownItem>) -> Option<Self> {
+        let items: BTreeSet<_> = items.into_iter().collect();
+        (!items.is_empty()).then_some(Self(items))
+    }
+
+    /// The items missing from `maps`. An id outside the game's own numbering
+    /// is damaged data, not a new item, and is left to the item checks.
     fn find(
         agents: &BTreeMap<u32, AgentInfo>,
         discs: &BTreeMap<u32, DiscInfo>,
@@ -411,13 +419,16 @@ impl UnknownItems {
     ) -> Option<Self> {
         let agents = agents
             .values()
-            .filter(|agent| !maps.characters.contains_key(&agent.id))
+            .filter(|agent| {
+                !maps.characters.contains_key(&agent.id) && (1000..=9999).contains(&agent.id)
+            })
             .map(|agent| UnknownItem::Agent(agent.id));
         let wengines = wengines
             .values()
-            .filter(|engine| !maps.wengines.contains_key(&engine.id))
+            .filter(|engine| {
+                !maps.wengines.contains_key(&engine.id) && Rarity::of_wengine(engine.id).is_some()
+            })
             .map(|engine| UnknownItem::Wengine(engine.id));
-        // An id without a real rarity and slot is damaged, not a new set.
         let disc_sets = discs
             .values()
             .filter(|disc| {
@@ -426,8 +437,7 @@ impl UnknownItems {
                     && Slot::from_game(disc.slot()).is_ok()
             })
             .map(|disc| UnknownItem::DiscSet(disc.set_id()));
-        let items: BTreeSet<_> = agents.chain(wengines).chain(disc_sets).collect();
-        (!items.is_empty()).then_some(Self(items))
+        Self::new(agents.chain(wengines).chain(disc_sets))
     }
 }
 
@@ -458,7 +468,7 @@ impl fmt::Display for UnknownItems {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ValidationError {
     /// The game is newer than the embedded item data; only an update helps.
-    #[error("This version of ZZZ-Fetcher doesn't know {0} yet")]
+    #[error("{}", crate::update_notice::cause(.0))]
     UnknownItems(UnknownItems),
     #[error("missing {} section", .0.plural())]
     MissingSection(Section),
@@ -1166,16 +1176,32 @@ mod tests {
                 .contains("Agent 9990, Agent 9991, Agent 9992 and 5 more items yet")
         );
 
-        // A disc id with an impossible rarity or slot is damage, not a new set.
-        for id in [39999, 39940] {
-            assert!(matches!(
-                validate_inventory(&full_inventory(vec![], vec![new_disc(1, id)], vec![]), maps),
-                Err(ValidationError::InvalidItem {
-                    section: Section::Discs,
-                    id: 1,
-                    ..
-                })
-            ));
+        // An id outside the game's numbering is damage, not a new item: a disc
+        // with an impossible rarity or slot, a W-Engine without a rank, or an
+        // Agent id of the wrong length.
+        for (section, damaged) in [
+            (
+                Section::Discs,
+                full_inventory(vec![], vec![new_disc(1, 39999)], vec![]),
+            ),
+            (
+                Section::Discs,
+                full_inventory(vec![], vec![new_disc(1, 39940)], vec![]),
+            ),
+            (
+                Section::Wengines,
+                full_inventory(vec![], vec![], vec![new_wengine(1, 99)]),
+            ),
+            (
+                Section::Agents,
+                full_inventory(vec![agent(99_999, 0, &[])], vec![], vec![]),
+            ),
+        ] {
+            let error = validate_inventory(&damaged, maps).unwrap_err();
+            assert!(
+                matches!(&error, ValidationError::InvalidItem { section: found, .. } if *found == section),
+                "{error}"
+            );
         }
     }
 

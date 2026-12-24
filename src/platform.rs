@@ -2,7 +2,7 @@
 
 #![cfg(windows)]
 
-use std::{io, os::windows::process::CommandExt, path::Path, process::Command};
+use std::{ffi::OsStr, io, os::windows::process::CommandExt, path::Path, process::Command};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
     System::Console::{ATTACH_PARENT_PROCESS, AttachConsole},
@@ -55,25 +55,26 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
         .parent()
         .ok_or_else(|| format!("Output path has no containing folder: {}", output.display()))?;
 
-    // CREATE_NO_WINDOW: launching Explorer must not flash a console. Use an
-    // OsStr argument directly; no shell expansion, string quoting, or PowerShell.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new("explorer.exe")
-        .arg(folder.as_os_str())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|error| format!("Could not open output folder {}: {error}", folder.display()))?;
-    Ok(())
+    explorer(folder.as_os_str())
+        .map_err(|error| format!("Could not open output folder {}: {error}", folder.display()))
 }
 
 /// Open a web page in the default browser. Explorer hands the address to the
 /// desktop's browser, so the page does not inherit this app's elevation.
 pub fn open_url(url: &str) -> Result<(), String> {
+    explorer(OsStr::new(url)).map_err(|error| format!("Could not open {url}: {error}"))
+}
+
+/// Hand `target` to Explorer as one argument; no shell expansion, string
+/// quoting, or PowerShell.
+fn explorer(target: &OsStr) -> io::Result<()> {
+    // Launching Explorer must not flash a console.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     Command::new("explorer.exe")
-        .arg(url)
+        .arg(target)
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|error| format!("Could not open {url}: {error}"))?;
-    Ok(())
+        .map(drop)
 }
 
 /// Whether a process started from an executable named `exe` (such as
