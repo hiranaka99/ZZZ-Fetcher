@@ -561,3 +561,14 @@ fn apply_xor_encode(
     encode_fields(&mut fields, pair, schema);
     proto::serialize(&fields)
 }
+
+/// Live Import out of date because of one Agent this version does not know.
+pub fn unknown_agent_health(id: u32) -> crate::inventory::LiveHealth {
+    use crate::export::{UnknownItem, UnknownItems};
+    let items = UnknownItems::new([UnknownItem::Agent(id)]).unwrap();
+    crate::inventory::LiveHealth::OutOfDate {
+        detail: crate::update_notice::cause(&items),
+        reason: crate::inventory::OutOfDateReason::UnknownItems(items),
+        requires_new_login: true,
+    }
+}

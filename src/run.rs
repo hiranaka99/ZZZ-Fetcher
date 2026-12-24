@@ -7,7 +7,7 @@ use crate::capture::{self, CaptureError, DatagramSource};
 use crate::inventory::{LiveHealth, PerSection};
 use crate::live_server::LiveServer;
 use crate::pipeline::{CaptureSessionConfig, CaptureSnapshot, DEFAULT_BRUTE_WINDOW, Pipeline};
-use crate::{export, persist};
+use crate::{export, persist, update_notice};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -309,7 +309,12 @@ fn export_live_backup(
     if zood.is_empty() {
         return Err(no_valid_backup_error(pipeline, end));
     }
-    if matches!(pipeline.live_health(), LiveHealth::OutOfDate { .. }) {
+    if let Some(items) = pipeline.live_health().unknown_items() {
+        tracing::warn!(
+            "{}; saving the current capture session's last complete, validated inventory from before that arrived",
+            update_notice::cause(items)
+        );
+    } else if matches!(pipeline.live_health(), LiveHealth::OutOfDate { .. }) {
         tracing::warn!(
             "capture had a gap after the last validated snapshot; saving the current capture session's last complete, validated inventory"
         );
@@ -323,6 +328,15 @@ fn export_live_backup(
 }
 
 fn no_valid_backup_error(pipeline: &Pipeline, end: CaptureEnd) -> RunError {
+    // The inventory did arrive, so a later capture failure is not the reason
+    // nothing was saved.
+    if let Some(items) = pipeline.live_health().unknown_items() {
+        let message = update_notice::no_backup(items);
+        return RunError::NoValidBackup(match end {
+            CaptureEnd::Failed(error) => format!("Capture stopped early: {error}. {message}"),
+            _ => message,
+        });
+    }
     if let CaptureEnd::Failed(error) = end {
         return RunError::Interrupted(error);
     }
@@ -1075,6 +1089,159 @@ mod tests {
             Some(LiveHealth::OutOfDate { .. })
         )));
         assert_eq!(saved(&opts.out)["discs"].as_array().unwrap().len(), 1);
+    }
+
+    /// Items delivered on top of a valid inventory, each with its uid (an
+    /// Agent has none), game id and level.
+    #[derive(Clone, Copy, Default)]
+    struct Extra<'a> {
+        discs: &'a [(u32, u32, u32)],
+        wengines: &'a [(u32, u32, u32)],
+        agents: &'a [(u32, u32, u32, &'a [u32])],
+    }
+
+    /// Run a login with `login` items, then `play` items during play, then
+    /// `end`. Returns the result with everything written to the log.
+    fn run_login(
+        options: &Options,
+        login: Extra<'_>,
+        play: Option<Extra<'_>>,
+        end: Option<CaptureError>,
+    ) -> (Result<RunReport, RunError>, String) {
+        #[derive(Clone, Default)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut b = LiveSessionBuilder::new(
+            ConnectionId {
+                conversation: 9,
+                token: 1,
+            },
+            "Europe",
+            0x1111_2222_3333_4444,
+            1_750_000_000,
+        );
+        let mut packets = vec![
+            b.login(Some(4242), Some(0)),
+            b.dummy_probe(),
+            b.wengines_rsp(&[&[(55, 12001, 50)], login.wengines].concat()),
+            b.discs_rsp(&[&[(100, 31041, 0)], login.discs].concat()),
+            b.agents_rsp(&[&[(1021, 50, 55, &[100][..])], login.agents].concat()),
+        ];
+        packets.extend(play.map(|play| b.player_sync(play.discs, play.wengines, play.agents)));
+        let anchor = b.anchor;
+        let source = ScriptedSource::new(
+            packets
+                .into_iter()
+                .map(|packet| Ok(LiveSessionBuilder::incoming_poll(anchor, packet)))
+                .chain(end.map(Err)),
+        );
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let result = tracing::subscriber::with_default(subscriber, || run_source(options, source));
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        (result, log)
+    }
+
+    #[test]
+    fn unknown_items_ask_for_an_update_while_a_standard_export_skips_them() {
+        let scratch = Scratch::new("live-unknown-item");
+        let live = Options {
+            live_import: true,
+            live_port: 0,
+            ..options(&scratch)
+        };
+        let new_agent = Extra {
+            agents: &[(9999, 50, 0, &[])],
+            ..Extra::default()
+        };
+        let cases = [
+            ("Agent 9999", new_agent),
+            (
+                "W-Engine 14999",
+                Extra {
+                    wengines: &[(56, 14999, 50)],
+                    ..Extra::default()
+                },
+            ),
+            (
+                "Drive Disc set 39900",
+                Extra {
+                    discs: &[(101, 39941, 0)],
+                    ..Extra::default()
+                },
+            ),
+        ];
+        for (name, extra) in cases {
+            let cause = format!("This version of ZZZ-Fetcher doesn't know {name} yet");
+            let update = format!(
+                "Update ZZZ-Fetcher; logging in again won't help. Get the latest version ({}).",
+                update_notice::RELEASES_URL
+            );
+            let warning = format!(
+                "WARN {}: Live Import needs an app update: {cause}. {update}",
+                "zzz_fetcher::run::capture_loop"
+            );
+
+            // At login there is nothing to save.
+            std::fs::write(&live.out, "keep-me").unwrap();
+            let (result, log) = run_login(&live, extra, None, None);
+            let error = result.unwrap_err().to_string();
+            assert!(error.starts_with(&format!("{cause}, so no")), "{error}");
+            assert!(error.contains(&update), "{error}");
+            assert!(log.contains(&warning), "{log}");
+            assert!(!format!("{error}{log}").contains("Log into the game again"));
+            assert_eq!(std::fs::read_to_string(&live.out).unwrap(), "keep-me");
+
+            // During play the inventory from before the item is saved on Stop.
+            let (result, log) = run_login(&live, Extra::default(), Some(extra), None);
+            assert_eq!(result.unwrap().exported.total(), 3);
+            assert!(log.contains(&warning), "{log}");
+            assert!(log.contains("from before that arrived"), "{log}");
+            assert!(!log.contains("capture had a gap"), "{log}");
+
+            // The advice's fallback is real: a standard export of the same
+            // login works.
+            let file = Options {
+                live_import: false,
+                ..live.clone()
+            };
+            let (result, log) = run_login(&file, extra, None, None);
+            let report = result.unwrap();
+            assert!(report.complete);
+            assert_eq!((report.exported.total(), report.skipped), (3, 1));
+            assert!(!log.contains("Live Import"), "{log}");
+        }
+
+        // A capture that then fails still explains why nothing was saved.
+        std::fs::write(&live.out, "keep-me").unwrap();
+        let (result, _) = run_login(&live, new_agent, None, Some(disconnected()));
+        let error = result.unwrap_err().to_string();
+        assert!(error.starts_with("Capture stopped early: "), "{error}");
+        assert!(error.contains("doesn't know Agent 9999 yet"), "{error}");
+
+        // Damaged at login: a fresh login is still the way out.
+        let damaged = Extra {
+            agents: &[(1011, 61, 0, &[])],
+            ..Extra::default()
+        };
+        let (result, log) = run_login(&live, damaged, None, None);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Log into the game again"), "{error}");
+        assert!(!log.contains("Update ZZZ-Fetcher"), "{log}");
+        assert_eq!(std::fs::read_to_string(&live.out).unwrap(), "keep-me");
     }
 
     #[test]

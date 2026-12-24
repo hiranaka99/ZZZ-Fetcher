@@ -27,6 +27,7 @@ mod proto;
 mod run;
 #[cfg(test)]
 mod testutil;
+mod update_notice;
 mod wire;
 
 use clap::Parser;
@@ -185,6 +186,8 @@ impl ConsoleLiveReporter {
                     "Inventory ready (capture session {}, seq {}). Check Settings → Live Import in Zenless Optimizer. Link your database once for automatic updates. Ctrl+C saves a ZOD backup.",
                     live.capture_session, live.published_seq
                 ))),
+                // The capture loop logs the update advice for every kind of run.
+                health if health.unknown_items().is_some() => {}
                 LiveHealth::OutOfDate { reason, detail, .. } => notes.push(ConsoleNote::Warn(
                     format!(
                         "Live Import out of date ({}: {detail}) — log into the game again to collect a fresh snapshot and restore live sync",
@@ -411,6 +414,11 @@ mod tests {
                 && !n.text().contains("CaptureLoss")
                 && n.text().contains("log into the game again")
         }));
+
+        // Unknown items get the capture loop's update advice, not this one.
+        let live = snap.live.as_mut().unwrap();
+        live.health = testutil::unknown_agent_health(9999);
+        assert!(reporter.observe(&snap).is_empty());
 
         // UnverifiableAccount warns user to fall back to standard JSON export.
         let live = snap.live.as_mut().unwrap();

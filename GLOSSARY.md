@@ -42,6 +42,10 @@ _Avoid_: Connection, login
 A Drive Disc or W-Engine in the optimizer matched to a specific copy owned by the linked game account. Two copies with identical stats remain distinct.
 _Avoid_: Equipped gear
 
+**Unknown item**:
+An Agent, W-Engine or Drive Disc set that exists in the game but not in this version's item data. Only an app update adds it, so **Live Import** stays out of date until then, while a standard JSON export skips it.
+_Avoid_: Invalid item, damaged item
+
 ## Protocol
 
 **Protocol pair**:

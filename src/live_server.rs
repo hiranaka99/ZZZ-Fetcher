@@ -736,6 +736,8 @@ struct CoordinatorState {
     verified_account: Option<InternalVerified>,
     validated_inventory: Option<ValidatedInventory>,
     current_status: StatusMessage,
+    /// The latest out-of-date status came from items this version does not know.
+    needs_update: bool,
     cached_status: Arc<Mutex<LiveConnectionStatus>>,
 }
 
@@ -769,6 +771,7 @@ impl CoordinatorState {
             verified_account: None,
             validated_inventory: None,
             current_status,
+            needs_update: false,
             cached_status,
         }
     }
@@ -1086,6 +1089,11 @@ impl CoordinatorState {
                     let _ = self.send_to_client(client_id, &snapshot);
                 } else {
                     let message = match self.current_status.state {
+                        SessionState::OutOfDate if self.needs_update => format!(
+                            "Capture session {} is out_of_date. {}",
+                            self.capture_session,
+                            crate::update_notice::UPDATE
+                        ),
                         SessionState::OutOfDate => format!(
                             "Capture session {} is out_of_date; log in again for a fresh validated snapshot.",
                             self.capture_session
@@ -1276,10 +1284,14 @@ impl CoordinatorState {
                         .cloned();
                 }
                 self.validated_inventory = None;
+                self.needs_update = matches!(reason, InternalOutOfDateReason::UnknownItems(_));
                 let mapped_reason = match reason {
                     InternalOutOfDateReason::CaptureLoss => OutOfDateReason::PacketLoss,
                     InternalOutOfDateReason::DecodeError => OutOfDateReason::DecodeError,
-                    InternalOutOfDateReason::ValidationError => {
+                    // The contract has no reason for unknown items; the
+                    // message names them.
+                    InternalOutOfDateReason::ValidationError
+                    | InternalOutOfDateReason::UnknownItems(_) => {
                         if self.had_snapshot_in_session {
                             OutOfDateReason::DecodeError
                         } else {
@@ -2477,6 +2489,21 @@ mod tests {
         );
         assert_eq!(ood_init.requires_new_login, Some(true));
         assert_eq!(ood_init.latest_seq, None);
+        assert_eq!(
+            ood_init.message.as_deref(),
+            Some("This version of ZZZ-Fetcher doesn't know Agent 9999 yet")
+        );
+        let resync = json!({ "protocolVersion": 1, "type": "resync_request", "reason": "manual" });
+        send_json(&mut ws, resync);
+        let ServerMessage::Error(err) = recv_server_msg(&mut ws) else {
+            panic!("expected resync_unavailable for unknown items");
+        };
+        assert_eq!(err.code, ErrorCode::ResyncUnavailable);
+        assert!(
+            err.message.contains("Update ZZZ-Fetcher"),
+            "{}",
+            err.message
+        );
 
         // Session 3: reaches Ready at seq 1, then CaptureLoss -> PacketLoss with latestSeq 1.
         tracker.on_login(3, verified_account("America", 10_000_001));
@@ -2538,6 +2565,11 @@ mod tests {
             panic!("expected resync_unavailable while out_of_date");
         };
         assert_eq!(err.code, ErrorCode::ResyncUnavailable);
+        assert!(
+            err.message.contains("; log in again for"),
+            "{}",
+            err.message
+        );
 
         close_cleanly(ws);
         let mut ws = connect_client(addr, "/ws", Some("http://localhost:4200")).unwrap();

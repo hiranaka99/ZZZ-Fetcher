@@ -1,8 +1,10 @@
 //! The capture loop of a run: feed datagrams to the pipeline until the run ends.
 use super::CaptureEnd;
 use crate::capture::{DatagramSource, Poll};
+use crate::inventory::LiveEvent;
 use crate::live_server::LiveServer;
 use crate::pipeline::{CaptureSnapshot, LiveSnapshot, Pipeline};
+use crate::update_notice;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -54,6 +56,11 @@ fn forward_live_events(pipeline: &mut Pipeline, live_server: Option<&LiveServer>
     let had_events = !events.is_empty();
     if let Some(server) = live_server {
         for event in events {
+            if let LiveEvent::StatusChanged { health, .. } = &event
+                && let Some(items) = health.unknown_items()
+            {
+                tracing::warn!("{}", update_notice::warning(items));
+            }
             server.publish(event);
         }
     }
