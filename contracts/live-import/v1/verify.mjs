@@ -287,7 +287,10 @@ function validateWengineSemantics(wengine) {
   return null;
 }
 
-function validateMessageSemantics(direction, msg, contract) {
+function validateMessageSemantics(direction, msg, contract, rootSchema) {
+  if (direction !== 'client_to_server' && direction !== 'server_to_client') {
+    throw new Error(`Unexpected message direction ${direction}`);
+  }
   if (msg == null || typeof msg !== 'object' || Array.isArray(msg)) {
     return { kind: 'close_4001', reason: 'message is not an object' };
   }
@@ -298,7 +301,6 @@ function validateMessageSemantics(direction, msg, contract) {
     return { kind: 'close_4000', reason: `unsupported protocolVersion ${msg.protocolVersion}` };
   }
 
-  const rootSchema = readJson('contracts/live-import/v1/schema.json');
   const defName = direction === 'server_to_client' ? 'ServerMessage' : 'ClientMessage';
   const schemaErrs = validateSchema(rootSchema, rootSchema.$defs[defName], msg);
   if (schemaErrs.length > 0) {
@@ -433,6 +435,9 @@ function checkSchemaMatchesOptimizerContract(schema, contract) {
     assertEq(`mainStatsBySlot[${slot}]`, [...schemaStats].sort(), [...expectedStats].sort());
   }
   for (const [rarity, maxLevel] of Object.entries(contract.discMaxLevel)) {
+    const { low, high, numUpgrades } = contract.discRolls[rarity];
+    assertEq(`discRolls[${rarity}].high`, high, low + 1);
+    assertEq(`discRolls[${rarity}].numUpgrades`, numUpgrades, Math.floor(maxLevel / 3));
     const rule = schema.$defs.LiveDisc.allOf.find(
       (entry) => entry.if?.properties?.rarity?.const === rarity
     );
@@ -446,27 +451,11 @@ function main() {
   const schema = readJson('contracts/live-import/v1/schema.json');
   const allowedOrigins = schema.$defs.AllowedOrigin.enum;
   const contract = readJson('assets/optimizer-contract.json');
-  const doc = readFileSync(resolve(REPO_ROOT, 'docs/live-import-contract.md'), 'utf8');
 
   if (schema.$schema !== 'https://json-schema.org/draft/2020-12/schema') {
     throw new Error(`Unexpected schema dialect: ${schema.$schema}`);
   }
   checkSchemaMatchesOptimizerContract(schema, contract);
-
-  for (const requiredText of [
-    'ws://127.0.0.1:23314/ws',
-    ...allowedOrigins,
-    'protocolVersion',
-    '4000',
-    '4001',
-    '1001',
-    '1003',
-    'requiresNewLogin',
-  ]) {
-    if (!doc.includes(requiredText)) {
-      throw new Error(`docs/live-import-contract.md missing required token: ${requiredText}`);
-    }
-  }
 
   let totalSteps = 0;
   for (const filename of EXPECTED_EXAMPLES) {
@@ -476,15 +465,20 @@ function main() {
         throw new Error(`${filename}: expected non-empty cases array`);
       }
       for (const c of data.cases) {
+        if (typeof c.name !== 'string') throw new Error(`${filename}: invalid case name`);
         if (c.direction === 'handshake') {
+          if (typeof c.origin !== 'string' || typeof c.path !== 'string') {
+            throw new Error(`${filename} case ${c.name}: invalid handshake metadata`);
+          }
           const originOk = allowedOrigins.includes(c.origin);
           const pathOk = c.path === ENDPOINT_PATH;
           const actual = !originOk ? 'http_403' : !pathOk ? 'http_404' : 'accepted';
-          if (actual !== c.expectedRejection) {
+          if (actual === 'accepted' || actual !== c.expectedRejection) {
             throw new Error(`${filename} case ${c.name}: expected ${c.expectedRejection}, got ${actual}`);
           }
         } else {
-          const err = validateMessageSemantics(c.direction, c.message, contract);
+          if (!('message' in c)) throw new Error(`${filename} case ${c.name}: missing message`);
+          const err = validateMessageSemantics(c.direction, c.message, contract, schema);
           if (!err || err.kind !== c.expectedRejection) {
             throw new Error(
               `${filename} case ${c.name}: expected ${c.expectedRejection}, got ${err ? `${err.kind} (${err.reason})` : 'ACCEPTED'}`
@@ -499,46 +493,50 @@ function main() {
     if (!Array.isArray(data.steps) || data.steps.length === 0) {
       throw new Error(`${filename}: expected non-empty steps array`);
     }
-    const tabLease = new Map();
-    const tabHasSnapshot = new Map();
+    const pending = new Map();
     for (const step of data.steps) {
+      if (typeof step.tab !== 'string' || !Number.isSafeInteger(step.step) || step.step < 0) {
+        throw new Error(`${filename}: invalid step number or tab`);
+      }
       if (!allowedOrigins.includes(step.origin)) {
         throw new Error(`${filename} step ${step.step}: disallowed origin ${step.origin}`);
       }
-      const err = validateMessageSemantics(step.direction, step.message, contract);
+      const err = validateMessageSemantics(step.direction, step.message, contract, schema);
       if (err) {
         throw new Error(`${filename} step ${step.step} (${step.message?.type}): ${err.reason}`);
       }
-      if (step.direction === 'server_to_client' && step.message.type === 'lease') {
-        tabLease.set(step.tab, step.message.role);
-        if (step.message.role === 'active') {
-          tabHasSnapshot.set(step.tab, false);
-        }
-      }
-      if (step.direction === 'server_to_client' && step.message.type === 'snapshot') {
-        tabHasSnapshot.set(step.tab, true);
-      }
-      if (
-        step.direction === 'server_to_client' &&
-        (step.message.type === 'snapshot' || step.message.type === 'delta') &&
-        tabLease.has(step.tab) &&
-        tabLease.get(step.tab) !== 'active'
-      ) {
-        throw new Error(`${filename} step ${step.step}: sent ${step.message.type} to non-active tab ${step.tab}`);
-      }
-      if (
-        step.direction === 'server_to_client' &&
-        step.message.type === 'delta' &&
-        tabHasSnapshot.get(step.tab) === false
-      ) {
-        throw new Error(`${filename} step ${step.step}: sent delta to active tab ${step.tab} before snapshot`);
-      }
       totalSteps += 1;
+      if (step.direction !== 'server_to_client') continue;
+
+      // Some examples start mid-run. Require a specific next message only when
+      // the example includes an active lease or ready status for this tab.
+      const { tab, message: msg } = step;
+      const previous = pending.get(tab);
+      if (previous?.role === 'active' && msg.type !== 'status') {
+        throw new Error(`${filename} step ${step.step}: expected status after active lease`);
+      }
+      if (previous?.state === 'ready') {
+        if (msg.type !== 'snapshot' || msg.seq !== previous.latestSeq ||
+            msg.runId !== previous.runId || msg.captureSession !== previous.captureSession ||
+            !deepEqual(msg.account, previous.account)) {
+          throw new Error(`${filename} step ${step.step}: expected snapshot matching ready status`);
+        }
+        pending.delete(tab);
+      } else if (msg.type === 'lease' || (msg.type === 'status' && previous?.role !== 'standby')) {
+        pending.set(tab, msg);
+      } else if (previous && (msg.type === 'snapshot' || msg.type === 'delta')) {
+        throw new Error(`${filename} step ${step.step}: unexpected inventory on tab ${tab}`);
+      }
+    }
+    for (const [tab, msg] of pending) {
+      if (msg.role === 'active' || msg.state === 'ready') {
+        throw new Error(`${filename}: incomplete status or snapshot delivery to ${tab}`);
+      }
     }
   }
 
   console.log(
-    `Verified Live Import v1 schema, optimizer contract alignment, docs, and ${EXPECTED_EXAMPLES.length} scenario files (${totalSteps} steps/cases).`
+    `Verified Live Import v1 schema, optimizer contract alignment, and ${EXPECTED_EXAMPLES.length} scenario files (${totalSteps} steps/cases).`
   );
 }
 

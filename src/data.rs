@@ -24,7 +24,7 @@ pub struct DiscInfo {
 }
 
 impl DiscInfo {
-    /// Rarity tier derived from the item id (tens digit): 3=B, 4=A, 5=S.
+    /// The item ID's tens digit plus one gives the rarity tier (3=B, 4=A, 5=S).
     #[must_use]
     pub fn rarity(&self) -> u32 {
         self.id / 10 % 10 + 1
@@ -498,7 +498,7 @@ mod tests {
         assert_eq!(a.weapon_uid, 77);
         assert_eq!(a.mindscape, 3);
         assert_eq!(a.skills.len(), 6);
-        assert_eq!(a.skills[4].level, 1); // core
+        assert_eq!(a.skills[4].level, 1);
         assert_eq!(a.dressed_equips.len(), 1);
         assert_eq!(a.dressed_equips[0].uid, 100);
     }

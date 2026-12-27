@@ -52,33 +52,33 @@ impl StopPolicy {
 }
 
 fn forward_live_events(pipeline: &mut Pipeline, live_server: Option<&LiveServer>) -> bool {
+    let Some(server) = live_server else {
+        return false;
+    };
     let events = pipeline.drain_live_events();
     let had_events = !events.is_empty();
-    if let Some(server) = live_server {
-        for event in events {
-            if let LiveEvent::StatusChanged { health, .. } = &event
-                && let Some(items) = health.unknown_items()
-            {
-                tracing::warn!("{}", update_notice::warning(items));
-            }
-            server.publish(event);
+    for event in events {
+        if let LiveEvent::StatusChanged { health, .. } = &event
+            && let Some(items) = health.unknown_items()
+        {
+            tracing::warn!("{}", update_notice::warning(items));
         }
+        server.publish(event);
     }
     had_events
 }
 
 fn snapshot(pipeline: &Pipeline, live_server: Option<&LiveServer>) -> CaptureSnapshot {
     let mut snap = pipeline.snapshot();
-    if let Some(server) = live_server {
+    if let (Some(server), Some(tracker)) = (live_server, pipeline.live_tracker()) {
         let status = server.status();
         snap.live = Some(LiveSnapshot {
             endpoint: status.endpoint,
-            health: pipeline.live_health().clone(),
+            health: tracker.health().clone(),
             active_origin: status.active_origin,
             standby_clients: status.standby_clients,
-            capture_session: pipeline.capture_session_number(),
             published_seq: status.published_seq,
-            has_backup_candidate: pipeline.last_good_inventory().is_some(),
+            has_backup_candidate: tracker.backup_candidate().is_some(),
         });
     }
     snap
@@ -99,12 +99,10 @@ pub(super) fn capture(
     let mut policy = StopPolicy::default();
     let mut progress_at = Duration::ZERO;
     let mut snapshot_at = Duration::ZERO;
-    forward_live_events(pipeline, live_server);
     progress(snapshot(pipeline, live_server));
     let mut end = loop {
         let elapsed = started.elapsed();
         if elapsed.saturating_sub(snapshot_at) >= Duration::from_millis(250) {
-            forward_live_events(pipeline, live_server);
             progress(snapshot(pipeline, live_server));
             snapshot_at = elapsed;
         }
@@ -123,39 +121,26 @@ pub(super) fn capture(
             pipeline.log_diagnostics();
             progress_at = elapsed;
         }
-        match source.poll() {
+        let finished = match source.poll() {
             Ok(Poll::Datagram(record)) => {
                 pipeline.feed_datagram(record.direction, &record.payload, record.timestamp);
-                if let Some(loss) = source.take_capture_loss() {
-                    pipeline.note_capture_loss(loss);
-                }
-                if forward_live_events(pipeline, live_server) && live_server.is_some() {
-                    progress(snapshot(pipeline, live_server));
-                }
+                None
             }
             Ok(Poll::Idle) => {
                 pipeline.poll_pending(Instant::now());
-                if let Some(loss) = source.take_capture_loss() {
-                    pipeline.note_capture_loss(loss);
-                }
-                if forward_live_events(pipeline, live_server) && live_server.is_some() {
-                    progress(snapshot(pipeline, live_server));
-                }
+                None
             }
-            Ok(Poll::Ended) => {
-                if let Some(loss) = source.take_capture_loss() {
-                    pipeline.note_capture_loss(loss);
-                }
-                forward_live_events(pipeline, live_server);
-                break CaptureEnd::SourceEnded;
-            }
-            Err(error) => {
-                if let Some(loss) = source.take_capture_loss() {
-                    pipeline.note_capture_loss(loss);
-                }
-                forward_live_events(pipeline, live_server);
-                break CaptureEnd::Failed(error);
-            }
+            Ok(Poll::Ended) => Some(CaptureEnd::SourceEnded),
+            Err(error) => Some(CaptureEnd::Failed(error)),
+        };
+        if let Some(loss) = source.take_capture_loss() {
+            pipeline.note_capture_loss(loss);
+        }
+        if let Some(end) = finished {
+            break end;
+        }
+        if forward_live_events(pipeline, live_server) {
+            progress(snapshot(pipeline, live_server));
         }
     };
     forward_live_events(pipeline, live_server);

@@ -72,6 +72,17 @@
       }
     },
     {
+      "name": "client_null_ping_id",
+      "direction": "client_to_server",
+      "expectedRejection": "close_4001",
+      "note": "An omitted heartbeat id is valid. An explicit null is invalid.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "ping",
+        "id": null
+      }
+    },
+    {
       "name": "client_unknown_field",
       "direction": "client_to_server",
       "expectedRejection": "close_4001",

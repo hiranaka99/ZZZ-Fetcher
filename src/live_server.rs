@@ -1,22 +1,20 @@
 //! Loopback WebSocket server for Live Import v1.
 
-use crate::assets::{self, Specialty};
+use crate::assets;
 use crate::crypto::session::{
     AccountIdentity as InternalAccount, UnverifiableReason as InternalUnverifiableReason,
     VerifiedAccount as InternalVerified,
 };
 use crate::export::{
-    InventoryDelta, Rarity as ExportRarity, Slot as ExportSlot, Stat as ExportStat, ValidatedAgent,
-    ValidatedDisc, ValidatedInventory, ValidatedWengine,
+    InventoryDelta, ValidatedAgent, ValidatedDisc, ValidatedInventory, ValidatedWengine,
 };
 use crate::inventory::{LiveEvent, LiveHealth, OutOfDateReason as InternalOutOfDateReason};
 use live_import_contract::{
     AccountIdentity, CLOSE_GOING_AWAY, CLOSE_INCOMPATIBLE_VERSION, CLOSE_UNSUPPORTED_DATA,
     ClientMessage, ContractError, DeltaMessage, ENDPOINT_PATH, ErrorCode, ErrorMessage,
-    HelloMessage, LeaseMessage, LeaseRole, LiveAgent, LiveDisc, LiveSubstat, LiveWengine,
-    OutOfDateReason, PROTOCOL_VERSION, PongMessage, Rarity, SectionDelta, ServerMessage,
-    SessionState, Slot, SnapshotMessage, Specialty as ContractSpecialty, Stat, StatusMessage,
-    UnverifiableAccount, UnverifiableReason, VerifiedAccount, is_allowed_origin,
+    HelloMessage, LeaseMessage, LeaseRole, LiveAgent, LiveDisc, LiveWengine, OutOfDateReason,
+    PROTOCOL_VERSION, PongMessage, SectionDelta, ServerMessage, SessionState, SnapshotMessage,
+    StatusMessage, UnverifiableAccount, UnverifiableReason, VerifiedAccount, is_allowed_origin,
     parse_and_validate_client_message, validate_server_message,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -126,12 +124,18 @@ struct ServerRuntime {
 
 pub struct LiveServer {
     local_addr: SocketAddr,
-    #[cfg(test)]
-    endpoint: String,
     cmd_tx: mpsc::Sender<CoordinatorCmd>,
     cached_status: Arc<Mutex<LiveConnectionStatus>>,
     stop: Arc<AtomicBool>,
     runtime: Option<ServerRuntime>,
+}
+
+// Scoped subscribers (including the desktop run log) are local to the spawning thread.
+fn spawn_worker(name: String, job: impl FnOnce() + Send + 'static) -> io::Result<JoinHandle<()>> {
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    thread::Builder::new().name(name).spawn(move || {
+        tracing::dispatcher::with_default(&dispatch, job);
+    })
 }
 
 impl LiveServer {
@@ -162,7 +166,7 @@ impl LiveServer {
             )
         })?;
         let local_addr = listener.local_addr()?;
-        let endpoint = format!("ws://{local_addr}/ws");
+        let endpoint = format!("ws://{local_addr}{ENDPOINT_PATH}");
 
         let initial_status = LiveConnectionStatus {
             endpoint: endpoint.clone(),
@@ -182,31 +186,26 @@ impl LiveServer {
         let (cmd_tx, cmd_rx) = mpsc::channel();
 
         let coordinator_status = Arc::clone(&cached_status);
-        let coordinator_endpoint = endpoint.clone();
-        let coordinator_thread = thread::Builder::new()
-            .name("live-import-coordinator".into())
-            .spawn(move || {
-                run_coordinator(run_id, coordinator_endpoint, cmd_rx, coordinator_status);
-            })
-            .map_err(|err| {
-                io::Error::other(format!("failed to spawn live-import coordinator: {err}"))
-            })?;
+        let coordinator_thread = spawn_worker("live-import-coordinator".into(), move || {
+            run_coordinator(run_id, endpoint, cmd_rx, coordinator_status);
+        })
+        .map_err(|err| {
+            io::Error::other(format!("failed to spawn live-import coordinator: {err}"))
+        })?;
 
         let accept_stop = Arc::clone(&stop);
         let accept_cmd_tx = cmd_tx.clone();
         let accept_registry = Arc::clone(&registry);
         let extra_origins: Arc<[String]> = extra_origins.into();
-        let accept_thread = match thread::Builder::new()
-            .name("live-import-accept".into())
-            .spawn(move || {
-                run_accept(
-                    listener,
-                    accept_stop,
-                    accept_cmd_tx,
-                    accept_registry,
-                    extra_origins,
-                );
-            }) {
+        let accept_thread = match spawn_worker("live-import-accept".into(), move || {
+            run_accept(
+                listener,
+                accept_stop,
+                accept_cmd_tx,
+                accept_registry,
+                extra_origins,
+            );
+        }) {
             Ok(handle) => handle,
             Err(err) => {
                 stop.store(true, Ordering::Release);
@@ -220,8 +219,6 @@ impl LiveServer {
 
         Ok(Self {
             local_addr,
-            #[cfg(test)]
-            endpoint,
             cmd_tx,
             cached_status,
             stop,
@@ -231,18 +228,6 @@ impl LiveServer {
                 registry,
             }),
         })
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub fn local_addr(&self) -> SocketAddr {
-        self.local_addr
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub fn endpoint(&self) -> String {
-        self.endpoint.clone()
     }
 
     #[must_use]
@@ -328,18 +313,17 @@ fn run_accept(
                 let client_cmd_tx = cmd_tx.clone();
                 let client_registry = Arc::clone(&registry);
                 let client_origins = Arc::clone(&extra_origins);
-                match thread::Builder::new()
-                    .name(format!("live-import-client-{conn_id}"))
-                    .spawn(move || {
-                        handle_connection(
-                            stream,
-                            conn_id,
-                            client_stop,
-                            client_cmd_tx,
-                            client_registry,
-                            &client_origins,
-                        );
-                    }) {
+                tracing::debug!(conn_id, "accepted Live Import connection");
+                match spawn_worker(format!("live-import-client-{conn_id}"), move || {
+                    handle_connection(
+                        stream,
+                        conn_id,
+                        client_stop,
+                        client_cmd_tx,
+                        client_registry,
+                        &client_origins,
+                    );
+                }) {
                     Ok(handle) => {
                         registry
                             .lock()
@@ -489,6 +473,7 @@ fn handle_connection(
         return;
     };
 
+    tracing::debug!(client_id, "Live Import WebSocket ready");
     run_client_session(ws, &client_id, &stop, &evicted, &cmd_tx, &out_rx);
     let _ = cmd_tx.send(CoordinatorCmd::ClientDisconnected { client_id });
 }
@@ -723,6 +708,32 @@ fn encode_server_message(msg: &ServerMessage) -> Result<String, ContractError> {
     serde_json::to_string(msg).map_err(|err| ContractError::InvalidMessage(err.to_string()))
 }
 
+// Validate even when no browser is listening: a later connection gets this state.
+fn prepare_publication(
+    msg: &ServerMessage,
+    has_recipient: bool,
+) -> Result<Option<String>, ContractError> {
+    if has_recipient {
+        encode_server_message(msg).map(Some)
+    } else {
+        validate_server_message(msg).map(|()| None)
+    }
+}
+
+fn waiting_for_login(run_id: &str) -> StatusMessage {
+    StatusMessage {
+        protocol_version: PROTOCOL_VERSION,
+        run_id: run_id.to_owned(),
+        capture_session: 0,
+        state: SessionState::WaitingForLogin,
+        account: None,
+        latest_seq: None,
+        reason: None,
+        message: None,
+        requires_new_login: None,
+    }
+}
+
 struct CoordinatorState {
     run_id: String,
     endpoint: String,
@@ -732,7 +743,6 @@ struct CoordinatorState {
     standby_queue: VecDeque<String>,
     capture_session: u64,
     seq: u64,
-    had_snapshot_in_session: bool,
     verified_account: Option<InternalVerified>,
     validated_inventory: Option<ValidatedInventory>,
     current_status: StatusMessage,
@@ -747,17 +757,7 @@ impl CoordinatorState {
         endpoint: String,
         cached_status: Arc<Mutex<LiveConnectionStatus>>,
     ) -> Self {
-        let current_status = StatusMessage {
-            protocol_version: PROTOCOL_VERSION,
-            run_id: run_id.clone(),
-            capture_session: 0,
-            state: SessionState::WaitingForLogin,
-            account: None,
-            latest_seq: None,
-            reason: None,
-            message: None,
-            requires_new_login: None,
-        };
+        let current_status = waiting_for_login(&run_id);
         Self {
             run_id,
             endpoint,
@@ -767,7 +767,6 @@ impl CoordinatorState {
             standby_queue: VecDeque::new(),
             capture_session: 0,
             seq: 0,
-            had_snapshot_in_session: false,
             verified_account: None,
             validated_inventory: None,
             current_status,
@@ -817,6 +816,10 @@ impl CoordinatorState {
             tracing::error!("refusing to send non-conformant Live Import message");
             return false;
         };
+        self.send_payload(client_id, payload)
+    }
+
+    fn send_payload(&mut self, client_id: &str, payload: String) -> bool {
         let was_active = self.active_client_id.as_deref() == Some(client_id);
         let ok = self.send_encoded_only(client_id, payload);
         if !ok && was_active {
@@ -825,11 +828,7 @@ impl CoordinatorState {
         ok
     }
 
-    fn broadcast(&mut self, msg: &ServerMessage) {
-        let Ok(payload) = encode_server_message(msg) else {
-            tracing::error!("refusing to broadcast non-conformant Live Import message");
-            return;
-        };
+    fn broadcast(&mut self, payload: String) {
         let ids: Vec<String> = self.clients.keys().cloned().collect();
         let mut active_lost = false;
         for id in ids {
@@ -843,15 +842,22 @@ impl CoordinatorState {
         }
     }
 
-    fn active_lease_tuple(&self) -> (Option<String>, Option<String>) {
-        match self
+    fn lease(&self, role: LeaseRole) -> ServerMessage {
+        let (active_origin, active_client_id) = match self
             .active_client_id
             .as_ref()
             .and_then(|id| self.clients.get(id))
         {
             Some(active) => (Some(active.origin.clone()), Some(active.id.clone())),
             None => (None, None),
-        }
+        };
+        ServerMessage::Lease(LeaseMessage {
+            protocol_version: PROTOCOL_VERSION,
+            run_id: self.run_id.clone(),
+            role,
+            active_origin,
+            active_client_id,
+        })
     }
 
     fn build_snapshot_message(&self) -> Option<ServerMessage> {
@@ -863,21 +869,26 @@ impl CoordinatorState {
         }
         let account = self.verified_account.as_ref()?;
         let inventory = self.validated_inventory.as_ref()?;
-        let msg = ServerMessage::Snapshot(SnapshotMessage {
+        Some(self.snapshot_message(self.capture_session, self.seq, account, inventory))
+    }
+
+    fn snapshot_message(
+        &self,
+        capture_session: u64,
+        seq: u64,
+        account: &InternalVerified,
+        inventory: &ValidatedInventory,
+    ) -> ServerMessage {
+        ServerMessage::Snapshot(SnapshotMessage {
             protocol_version: PROTOCOL_VERSION,
             run_id: self.run_id.clone(),
-            capture_session: self.capture_session,
-            seq: self.seq,
+            capture_session,
+            seq,
             account: AccountIdentity::Verified(to_contract_verified(account)),
             discs: inventory.discs.values().map(to_live_disc).collect(),
             wengines: inventory.wengines.values().map(to_live_wengine).collect(),
             agents: inventory.agents.values().map(to_live_agent).collect(),
-        });
-        if let Err(err) = validate_server_message(&msg) {
-            tracing::error!("snapshot failed contract validation: {err}");
-            return None;
-        }
-        Some(msg)
+        })
     }
 
     fn on_client_connected(
@@ -909,6 +920,7 @@ impl CoordinatorState {
             LeaseRole::Standby
         };
 
+        tracing::debug!(client_id, ?role, "assigned Live Import lease");
         let hello = ServerMessage::Hello(HelloMessage {
             protocol_version: PROTOCOL_VERSION,
             run_id: self.run_id.clone(),
@@ -918,35 +930,8 @@ impl CoordinatorState {
             game_version: assets::game_version().to_owned(),
             optimizer_version: assets::optimizer_version().to_owned(),
         });
-        let (active_origin, active_client_id) = self.active_lease_tuple();
-        let lease = ServerMessage::Lease(LeaseMessage {
-            protocol_version: PROTOCOL_VERSION,
-            run_id: self.run_id.clone(),
-            role,
-            active_origin,
-            active_client_id,
-        });
-        let status = ServerMessage::Status(self.current_status.clone());
-        let snapshot = (role == LeaseRole::Active)
-            .then(|| self.build_snapshot_message())
-            .flatten();
-
         let _ = reply.send(client_id.clone());
-        let encoded = [Some(&hello), Some(&lease), Some(&status), snapshot.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(encode_server_message)
-            .collect::<Result<Vec<_>, _>>();
-        let ok = match encoded {
-            Ok(payloads) => payloads
-                .into_iter()
-                .all(|payload| self.send_encoded_only(&client_id, payload)),
-            Err(_) => {
-                tracing::error!("refusing to send non-conformant Live Import message");
-                self.remove_client_raw(&client_id);
-                false
-            }
-        };
+        let ok = self.send_initial_state(&client_id, role, Some(hello));
         if role == LeaseRole::Active {
             if ok {
                 self.broadcast_standby_leases();
@@ -954,7 +939,39 @@ impl CoordinatorState {
                 self.promote_next_after_loss();
             }
         }
-        self.sync_cached_status();
+    }
+
+    // Every new lease sends the current status before any snapshot or delta.
+    fn send_initial_state(
+        &mut self,
+        client_id: &str,
+        role: LeaseRole,
+        hello: Option<ServerMessage>,
+    ) -> bool {
+        let snapshot = if role == LeaseRole::Active {
+            self.build_snapshot_message()
+        } else {
+            None
+        };
+        let messages = [
+            hello,
+            Some(self.lease(role)),
+            Some(ServerMessage::Status(self.current_status.clone())),
+            snapshot,
+        ];
+        let payloads = messages
+            .iter()
+            .flatten()
+            .map(encode_server_message)
+            .collect::<Result<Vec<_>, _>>();
+        let Ok(payloads) = payloads else {
+            tracing::error!("refusing to send non-conformant Live Import state");
+            self.remove_client_raw(client_id);
+            return false;
+        };
+        payloads
+            .into_iter()
+            .all(|payload| self.send_encoded_only(client_id, payload))
     }
 
     fn on_client_disconnected(&mut self, client_id: &str) {
@@ -962,7 +979,6 @@ impl CoordinatorState {
         if self.remove_client_raw(client_id) && was_active {
             self.promote_next_after_loss();
         }
-        self.sync_cached_status();
     }
 
     fn remove_client_raw(&mut self, client_id: &str) -> bool {
@@ -984,33 +1000,7 @@ impl CoordinatorState {
                 continue;
             }
             self.active_client_id = Some(next_id.clone());
-            let (active_origin, active_client_id) = self.active_lease_tuple();
-            let lease = ServerMessage::Lease(LeaseMessage {
-                protocol_version: PROTOCOL_VERSION,
-                run_id: self.run_id.clone(),
-                role: LeaseRole::Active,
-                active_origin,
-                active_client_id,
-            });
-            let status = ServerMessage::Status(self.current_status.clone());
-            let snapshot = self.build_snapshot_message();
-
-            let Ok(lease_raw) = encode_server_message(&lease) else {
-                return;
-            };
-            let Ok(status_raw) = encode_server_message(&status) else {
-                return;
-            };
-            let snap_raw = snapshot
-                .as_ref()
-                .and_then(|s| encode_server_message(s).ok());
-
-            let ok = self.send_encoded_only(&next_id, lease_raw)
-                && self.send_encoded_only(&next_id, status_raw)
-                && snap_raw
-                    .map(|raw| self.send_encoded_only(&next_id, raw))
-                    .unwrap_or(true);
-            if ok {
+            if self.send_initial_state(&next_id, LeaseRole::Active, None) {
                 self.broadcast_standby_leases();
                 return;
             }
@@ -1022,14 +1012,7 @@ impl CoordinatorState {
         if self.standby_queue.is_empty() {
             return;
         }
-        let (active_origin, active_client_id) = self.active_lease_tuple();
-        let lease = ServerMessage::Lease(LeaseMessage {
-            protocol_version: PROTOCOL_VERSION,
-            run_id: self.run_id.clone(),
-            role: LeaseRole::Standby,
-            active_origin,
-            active_client_id,
-        });
+        let lease = self.lease(LeaseRole::Standby);
         let Ok(payload) = encode_server_message(&lease) else {
             return;
         };
@@ -1124,20 +1107,12 @@ impl CoordinatorState {
                 }
                 self.active_client_id = None;
                 self.promote_next_after_loss();
-                let (active_origin, active_client_id) = self.active_lease_tuple();
-                let demote = ServerMessage::Lease(LeaseMessage {
-                    protocol_version: PROTOCOL_VERSION,
-                    run_id: self.run_id.clone(),
-                    role: LeaseRole::Standby,
-                    active_origin,
-                    active_client_id,
-                });
+                let demote = self.lease(LeaseRole::Standby);
                 if self.send_to_client(client_id, &demote) {
                     self.standby_queue.push_back(client_id.to_owned());
                 }
             }
         }
-        self.sync_cached_status();
     }
 
     fn on_publish(&mut self, event: LiveEvent) {
@@ -1157,7 +1132,6 @@ impl CoordinatorState {
                 delta,
             } => self.handle_delta(capture_session, delta),
         }
-        self.sync_cached_status();
     }
 
     fn handle_status_changed(
@@ -1170,21 +1144,9 @@ impl CoordinatorState {
             LiveHealth::WaitingForLogin => {
                 self.capture_session = 0;
                 self.seq = 0;
-                self.had_snapshot_in_session = false;
                 self.verified_account = None;
                 self.validated_inventory = None;
-                let next_status = StatusMessage {
-                    protocol_version: PROTOCOL_VERSION,
-                    run_id: self.run_id.clone(),
-                    capture_session: 0,
-                    state: SessionState::WaitingForLogin,
-                    account: None,
-                    latest_seq: None,
-                    reason: None,
-                    message: None,
-                    requires_new_login: None,
-                };
-                self.publish_status_if_changed(next_status);
+                self.publish_status_if_changed(waiting_for_login(&self.run_id));
             }
             LiveHealth::RecoveringKey | LiveHealth::CollectingInventory => {
                 if capture_session == 0 || capture_session < self.capture_session {
@@ -1193,7 +1155,6 @@ impl CoordinatorState {
                 if capture_session > self.capture_session {
                     self.capture_session = capture_session;
                     self.seq = 0;
-                    self.had_snapshot_in_session = false;
                     self.validated_inventory = None;
                     self.verified_account = account
                         .as_ref()
@@ -1232,7 +1193,6 @@ impl CoordinatorState {
                 }
                 self.capture_session = capture_session;
                 self.seq = 0;
-                self.had_snapshot_in_session = false;
                 self.verified_account = None;
                 self.validated_inventory = None;
                 let contract_account = match account {
@@ -1266,18 +1226,13 @@ impl CoordinatorState {
                 };
                 self.publish_status_if_changed(next_status);
             }
-            LiveHealth::OutOfDate {
-                reason,
-                detail,
-                requires_new_login: _,
-            } => {
+            LiveHealth::OutOfDate { reason, detail } => {
                 if capture_session == 0 || capture_session < self.capture_session {
                     return;
                 }
                 if capture_session > self.capture_session {
                     self.capture_session = capture_session;
                     self.seq = 0;
-                    self.had_snapshot_in_session = false;
                     self.verified_account = account
                         .as_ref()
                         .and_then(InternalAccount::verified)
@@ -1292,7 +1247,7 @@ impl CoordinatorState {
                     // message names them.
                     InternalOutOfDateReason::ValidationError
                     | InternalOutOfDateReason::UnknownItems(_) => {
-                        if self.had_snapshot_in_session {
+                        if self.seq > 0 {
                             OutOfDateReason::DecodeError
                         } else {
                             OutOfDateReason::IncompleteInitialInventory
@@ -1330,12 +1285,14 @@ impl CoordinatorState {
             return;
         }
         let msg = ServerMessage::Status(next_status.clone());
-        if let Err(err) = validate_server_message(&msg) {
-            tracing::error!("invalid status transition suppressed: {err}");
+        let Ok(payload) = prepare_publication(&msg, !self.clients.is_empty()) else {
+            tracing::error!("invalid status transition suppressed");
             return;
-        }
+        };
         self.current_status = next_status;
-        self.broadcast(&msg);
+        if let Some(payload) = payload {
+            self.broadcast(payload);
+        }
     }
 
     fn handle_snapshot(
@@ -1347,54 +1304,46 @@ impl CoordinatorState {
         if capture_session == 0 || capture_session < self.capture_session {
             return;
         }
-        if capture_session > self.capture_session {
-            self.capture_session = capture_session;
-            self.seq = 0;
-            self.had_snapshot_in_session = false;
-        }
-        let next_seq = self.seq + 1;
-        let contract_account = AccountIdentity::Verified(to_contract_verified(&account));
+        let next_seq = if capture_session > self.capture_session {
+            1
+        } else {
+            self.seq + 1
+        };
         let next_status = StatusMessage {
             protocol_version: PROTOCOL_VERSION,
             run_id: self.run_id.clone(),
             capture_session,
             state: SessionState::Ready,
-            account: Some(contract_account.clone()),
+            account: Some(AccountIdentity::Verified(to_contract_verified(&account))),
             latest_seq: Some(next_seq),
             reason: None,
             message: None,
             requires_new_login: None,
         };
-        let snapshot_msg = ServerMessage::Snapshot(SnapshotMessage {
-            protocol_version: PROTOCOL_VERSION,
-            run_id: self.run_id.clone(),
-            capture_session,
-            seq: next_seq,
-            account: contract_account,
-            discs: inventory.discs.values().map(to_live_disc).collect(),
-            wengines: inventory.wengines.values().map(to_live_wengine).collect(),
-            agents: inventory.agents.values().map(to_live_agent).collect(),
-        });
+        let snapshot_msg = self.snapshot_message(capture_session, next_seq, &account, &inventory);
         let status_msg = ServerMessage::Status(next_status.clone());
-
-        if let Err(err) = validate_server_message(&status_msg) {
-            tracing::error!("invalid ready status suppressed: {err}");
+        let Ok(status) = prepare_publication(&status_msg, !self.clients.is_empty()) else {
+            tracing::error!("invalid ready status suppressed");
             return;
-        }
-        if let Err(err) = validate_server_message(&snapshot_msg) {
-            tracing::error!("invalid snapshot suppressed: {err}");
+        };
+        let active = self.active_client_id.clone();
+        let Ok(snapshot) = prepare_publication(&snapshot_msg, active.is_some()) else {
+            tracing::error!("invalid snapshot suppressed");
             return;
-        }
+        };
 
+        self.capture_session = capture_session;
         self.seq = next_seq;
-        self.had_snapshot_in_session = true;
         self.verified_account = Some(account);
         self.validated_inventory = Some(inventory);
         self.current_status = next_status;
 
-        self.broadcast(&status_msg);
-        if let Some(active_id) = self.active_client_id.clone() {
-            let _ = self.send_to_client(&active_id, &snapshot_msg);
+        if let Some(status) = status {
+            self.broadcast(status);
+        }
+        // If that broadcast evicted the active tab, its successor already got a snapshot.
+        if let (Some(id), Some(snapshot)) = (active, snapshot) {
+            self.send_payload(&id, snapshot);
         }
     }
 
@@ -1408,7 +1357,7 @@ impl CoordinatorState {
         let Some(account) = self.verified_account.as_ref() else {
             return;
         };
-        let Some(current_inventory) = self.validated_inventory.as_ref() else {
+        let Some(current_inventory) = self.validated_inventory.as_mut() else {
             return;
         };
 
@@ -1417,9 +1366,6 @@ impl CoordinatorState {
             return;
         }
         let next_seq = base_seq + 1;
-
-        let mut next_inventory = current_inventory.clone();
-        apply_delta(&mut next_inventory, &delta);
 
         let contract_account = AccountIdentity::Verified(to_contract_verified(account));
         let delta_msg = ServerMessage::Delta(DeltaMessage {
@@ -1454,17 +1400,20 @@ impl CoordinatorState {
                 remove: delta.removed_agents.clone(),
             },
         });
-        if let Err(err) = validate_server_message(&delta_msg) {
-            tracing::error!("invalid delta suppressed: {err}");
+        let active = self.active_client_id.clone();
+        let Ok(payload) = prepare_publication(&delta_msg, active.is_some()) else {
+            tracing::error!("invalid delta suppressed");
             return;
-        }
+        };
 
+        // A failed send can promote another client immediately. Its snapshot must
+        // include this validated delta and match the new sequence.
+        apply_delta(current_inventory, delta);
         self.seq = next_seq;
-        self.validated_inventory = Some(next_inventory);
         self.current_status.latest_seq = Some(next_seq);
 
-        if let Some(active_id) = self.active_client_id.clone() {
-            let _ = self.send_to_client(&active_id, &delta_msg);
+        if let (Some(id), Some(payload)) = (active, payload) {
+            self.send_payload(&id, payload);
         }
     }
 
@@ -1478,31 +1427,30 @@ impl CoordinatorState {
                 let _ = client.stream.shutdown(Shutdown::Both);
             }
         }
-        self.sync_cached_status();
     }
 }
 
-fn apply_delta(inventory: &mut ValidatedInventory, delta: &InventoryDelta) {
-    for disc in &delta.upserted_discs {
-        inventory.discs.insert(disc.uid, disc.clone());
+fn apply_delta(inventory: &mut ValidatedInventory, delta: InventoryDelta) {
+    for disc in delta.upserted_discs {
+        inventory.discs.insert(disc.uid, disc);
     }
     for uid in &delta.removed_discs {
         inventory.discs.remove(uid);
     }
-    for wengine in &delta.upserted_wengines {
-        inventory.wengines.insert(wengine.uid, wengine.clone());
+    for wengine in delta.upserted_wengines {
+        inventory.wengines.insert(wengine.uid, wengine);
     }
     for uid in &delta.removed_wengines {
         inventory.wengines.remove(uid);
     }
-    for agent in &delta.upserted_agents {
-        inventory.agents.insert(agent.game_id, agent.clone());
+    for agent in delta.upserted_agents {
+        inventory.agents.insert(agent.game_id, agent);
     }
     if !delta.removed_agents.is_empty() {
         let removed: HashSet<&str> = delta.removed_agents.iter().map(String::as_str).collect();
         inventory
             .agents
-            .retain(|_, agent| !removed.contains(agent.id.as_str()));
+            .retain(|_, agent| !removed.contains(agent.key.as_str()));
     }
 }
 
@@ -1542,79 +1490,16 @@ fn to_contract_account(account: &InternalAccount) -> AccountIdentity {
     }
 }
 
-fn map_stat(stat: ExportStat) -> Stat {
-    match stat {
-        ExportStat::Hp => Stat::Hp,
-        ExportStat::HpPercent => Stat::HpPercent,
-        ExportStat::Atk => Stat::Atk,
-        ExportStat::AtkPercent => Stat::AtkPercent,
-        ExportStat::Def => Stat::Def,
-        ExportStat::DefPercent => Stat::DefPercent,
-        ExportStat::Crit => Stat::Crit,
-        ExportStat::CritDamage => Stat::CritDamage,
-        ExportStat::Pen => Stat::Pen,
-        ExportStat::PenPercent => Stat::PenPercent,
-        ExportStat::AnomalyProficiency => Stat::AnomalyProficiency,
-        ExportStat::AnomalyMastery => Stat::AnomalyMastery,
-        ExportStat::Impact => Stat::Impact,
-        ExportStat::EnergyRegen => Stat::EnergyRegen,
-        ExportStat::Physical => Stat::Physical,
-        ExportStat::Fire => Stat::Fire,
-        ExportStat::Ice => Stat::Ice,
-        ExportStat::Electric => Stat::Electric,
-        ExportStat::Ether => Stat::Ether,
-        ExportStat::Wind => Stat::Wind,
-    }
-}
-
-fn map_rarity(rarity: ExportRarity) -> Rarity {
-    match rarity {
-        ExportRarity::B => Rarity::B,
-        ExportRarity::A => Rarity::A,
-        ExportRarity::S => Rarity::S,
-    }
-}
-
-fn map_slot(slot: ExportSlot) -> Slot {
-    match slot {
-        ExportSlot::One => Slot::One,
-        ExportSlot::Two => Slot::Two,
-        ExportSlot::Three => Slot::Three,
-        ExportSlot::Four => Slot::Four,
-        ExportSlot::Five => Slot::Five,
-        ExportSlot::Six => Slot::Six,
-    }
-}
-
-fn map_specialty(specialty: Specialty) -> ContractSpecialty {
-    match specialty {
-        Specialty::Attack => ContractSpecialty::Attack,
-        Specialty::Stun => ContractSpecialty::Stun,
-        Specialty::Anomaly => ContractSpecialty::Anomaly,
-        Specialty::Support => ContractSpecialty::Support,
-        Specialty::Defense => ContractSpecialty::Defense,
-        Specialty::Rupture => ContractSpecialty::Rupture,
-        Specialty::Armorer => ContractSpecialty::Armorer,
-    }
-}
-
 fn to_live_disc(disc: &ValidatedDisc) -> LiveDisc {
     LiveDisc {
         id: disc.live_id(),
         set_key: disc.set_key.clone(),
-        slot_key: map_slot(disc.slot_key),
+        slot_key: disc.slot_key,
         level: disc.level,
-        rarity: map_rarity(disc.rarity),
-        main_stat_key: map_stat(disc.main_stat_key),
+        rarity: disc.rarity,
+        main_stat_key: disc.main_stat_key,
         location: disc.location.clone(),
-        substats: disc
-            .substats
-            .iter()
-            .map(|sub| LiveSubstat {
-                key: map_stat(sub.key),
-                upgrades: sub.upgrades,
-            })
-            .collect(),
+        substats: disc.substats.clone(),
         lock: disc.lock,
         trash: disc.trash,
     }
@@ -1634,9 +1519,9 @@ fn to_live_wengine(wengine: &ValidatedWengine) -> LiveWengine {
 
 fn to_live_agent(agent: &ValidatedAgent) -> LiveAgent {
     LiveAgent {
-        id: agent.id.clone(),
+        id: agent.key.clone(),
         key: agent.key.clone(),
-        specialty: map_specialty(agent.specialty),
+        specialty: agent.specialty,
         level: agent.level,
         promotion: agent.promotion,
         mindscape: agent.mindscape,
@@ -1674,19 +1559,22 @@ fn run_coordinator(
             }
             CoordinatorCmd::Publish(event) => state.on_publish(event),
             CoordinatorCmd::GetStatus(reply) => {
-                state.sync_cached_status();
                 let status = state
                     .cached_status
                     .lock()
                     .expect("live status mutex poisoned")
                     .clone();
                 let _ = reply.send(status);
+                continue;
             }
             CoordinatorCmd::Shutdown => {
                 state.shutdown_all_clients();
+                state.sync_cached_status();
                 break;
             }
         }
+        // Keep the GetStatus ordering barrier, including after early client errors.
+        state.sync_cached_status();
     }
 }
 
@@ -1697,58 +1585,17 @@ mod tests {
     use crate::crypto::session::{
         AccountIdentity as InternalAccount, VerifiedAccount as InternalVerified,
     };
-    use crate::data::{
-        AgentInfo, AgentSkill, DiscInfo, DiscStat, DressedEquip, SyncUpdate, WeaponInfo,
-    };
+    use crate::data::{SyncUpdate, WeaponInfo};
     use crate::inventory::{InventoryEvent, LiveTracker};
+    use crate::testutil::{connect_client, recv_server_msg, test_agent, test_disc, test_wengine};
     use live_import_contract::{
         AccountIdentity as ContractAccount, ErrorCode, LeaseRole, ResyncReason,
-        ResyncRequestMessage, ServerMessage, parse_and_validate_server_message,
+        ResyncRequestMessage, ServerMessage,
     };
     use serde_json::json;
     use std::io::{Read, Write};
     use std::net::{IpAddr, Ipv4Addr, TcpListener};
-    use tungstenite::http::{HeaderValue, Request, StatusCode};
     use tungstenite::{Message, WebSocket};
-
-    fn connect_client(
-        addr: SocketAddr,
-        path: &str,
-        origin: Option<&str>,
-    ) -> Result<WebSocket<TcpStream>, tungstenite::Error> {
-        let stream = TcpStream::connect(addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        stream
-            .set_write_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-
-        let uri = format!("ws://{addr}{path}");
-        let mut builder = Request::builder()
-            .method("GET")
-            .uri(uri)
-            .header("Host", addr.to_string())
-            .header("Connection", "Upgrade")
-            .header("Upgrade", "websocket")
-            .header("Sec-WebSocket-Version", "13")
-            .header(
-                "Sec-WebSocket-Key",
-                tungstenite::handshake::client::generate_key(),
-            );
-        if let Some(origin) = origin {
-            builder = builder.header("Origin", HeaderValue::from_str(origin).unwrap());
-        }
-        let req = builder.body(()).unwrap();
-
-        match tungstenite::client(req, stream) {
-            Ok((ws, _)) => Ok(ws),
-            Err(tungstenite::HandshakeError::Failure(err)) => Err(err),
-            Err(tungstenite::HandshakeError::Interrupted(_)) => {
-                panic!("blocking client handshake unexpectedly interrupted")
-            }
-        }
-    }
 
     fn send_raw_upgrade(addr: SocketAddr, path: &str, origin_headers: &[&str]) -> String {
         let mut stream = TcpStream::connect(addr).unwrap();
@@ -1775,20 +1622,6 @@ mod tests {
         response
     }
 
-    fn recv_server_msg(ws: &mut WebSocket<TcpStream>) -> ServerMessage {
-        loop {
-            match ws.read().unwrap() {
-                Message::Text(text) => {
-                    return parse_and_validate_server_message(text.as_str()).unwrap_or_else(|e| {
-                        panic!("server emitted invalid contract message: {e}: {text}")
-                    });
-                }
-                Message::Ping(_) | Message::Pong(_) => continue,
-                other => panic!("expected text message, got {other:?}"),
-            }
-        }
-    }
-
     fn send_json(ws: &mut WebSocket<TcpStream>, val: serde_json::Value) {
         ws.send(Message::text(val.to_string())).unwrap();
     }
@@ -1806,69 +1639,6 @@ mod tests {
         })
     }
 
-    fn test_disc_with_subs(uid: u32, level: u32, subs: &[(u32, u32)]) -> DiscInfo {
-        DiscInfo {
-            lock: None,
-            trash: None,
-            uid,
-            id: 31041,
-            level,
-            main_stat: DiscStat {
-                key: 11103,
-                add_value: 0,
-            },
-            sub_stats: subs
-                .iter()
-                .map(|&(key, add_value)| DiscStat { key, add_value })
-                .collect(),
-        }
-    }
-
-    fn test_disc(uid: u32, level: u32) -> DiscInfo {
-        if level == 0 {
-            test_disc_with_subs(uid, level, &[(20103, 1), (21103, 1), (12102, 1)])
-        } else {
-            test_disc_with_subs(
-                uid,
-                level,
-                &[(20103, 1 + level / 3), (21103, 1), (12102, 1), (13102, 1)],
-            )
-        }
-    }
-
-    fn test_wengine(uid: u32, level: u32, modification: u32) -> WeaponInfo {
-        WeaponInfo {
-            lock: None,
-            id: 12001,
-            uid,
-            level,
-            phase: 1,
-            modification,
-        }
-    }
-
-    fn test_agent(id: u32, weapon_uid: u32, disc_uids: &[u32]) -> AgentInfo {
-        AgentInfo {
-            id,
-            level: 60,
-            promotion: 6,
-            weapon_uid,
-            mindscape: 3,
-            potential: None,
-            skills: [0, 1, 2, 3, 5, 6]
-                .into_iter()
-                .map(|skill_type| AgentSkill {
-                    skill_type,
-                    level: 1,
-                })
-                .collect(),
-            dressed_equips: disc_uids
-                .iter()
-                .map(|uid| DressedEquip { uid: *uid })
-                .collect(),
-        }
-    }
-
     #[test]
     fn bind_reports_addr_in_use_and_shutdown_releases_listener() {
         let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -1882,9 +1652,8 @@ mod tests {
         drop(occupied);
 
         let server = LiveServer::bind(port, "run-1".into()).unwrap();
-        assert_eq!(server.local_addr().ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
-        assert_eq!(server.local_addr().port(), port);
-        assert_eq!(server.endpoint(), format!("ws://127.0.0.1:{port}/ws"));
+        assert_eq!(server.local_addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(server.local_addr.port(), port);
         assert_eq!(
             server.status(),
             LiveConnectionStatus {
@@ -1915,7 +1684,7 @@ mod tests {
             vec!["https://optimizer.example".into()],
         )
         .unwrap();
-        let addr = server.local_addr();
+        let addr = server.local_addr;
         for origin in [
             "http://optimizer.example",
             "https://optimizer.example/",
@@ -1952,7 +1721,7 @@ mod tests {
     #[test]
     fn handshake_enforces_exact_origins_and_ws_path_without_disclosure() {
         let server = LiveServer::bind(0, "run-handshake".into()).unwrap();
-        let addr = server.local_addr();
+        let addr = server.local_addr;
 
         // Check every handshake case from 09-invalid-messages.json plus extra edge cases.
         let invalid_json =
@@ -2088,7 +1857,7 @@ mod tests {
     #[test]
     fn initial_connection_lifecycle_deduplicates_capturing_and_streams_snapshot_then_delta() {
         let server = LiveServer::bind(0, "run-initial".into()).unwrap();
-        let addr = server.local_addr();
+        let addr = server.local_addr;
         let maps = IdMaps::get();
         let mut tracker = LiveTracker::default();
 
@@ -2253,7 +2022,7 @@ mod tests {
     #[test]
     fn late_connection_resync_and_reconnect_serve_fresh_snapshot_at_latest_seq() {
         let server = LiveServer::bind(0, "run-late".into()).unwrap();
-        let addr = server.local_addr();
+        let addr = server.local_addr;
         let maps = IdMaps::get();
         let mut tracker = LiveTracker::default();
 
@@ -2320,6 +2089,16 @@ mod tests {
         assert_eq!(delta.seq, 4);
         assert_eq!(delta.wengines.remove, vec!["wengine:55"]);
 
+        // An invalid change must advance neither the sequence nor the cached inventory.
+        server.publish(LiveEvent::Delta {
+            capture_session: 1,
+            delta: InventoryDelta {
+                removed_discs: vec![100, 100],
+                ..Default::default()
+            },
+        });
+        assert_eq!(server.status().published_seq, 4);
+
         // Explicit resync_request receives fresh snapshot at seq 4.
         send_json(
             &mut ws,
@@ -2336,6 +2115,7 @@ mod tests {
             panic!("expected snapshot on resync");
         };
         assert_eq!(resync_snap.seq, 4);
+        assert_eq!(resync_snap.discs, snap.discs);
         assert!(resync_snap.wengines.is_empty());
 
         // Disconnect and reconnect receives snapshot at seq 4.
@@ -2392,7 +2172,7 @@ mod tests {
     #[test]
     fn unverifiable_and_out_of_date_never_serve_stale_data_until_fresh_snapshot() {
         let server = LiveServer::bind(0, "run-stale".into()).unwrap();
-        let addr = server.local_addr();
+        let addr = server.local_addr;
         let maps = IdMaps::get();
         let mut tracker = LiveTracker::default();
 
@@ -2589,7 +2369,6 @@ mod tests {
             health: LiveHealth::OutOfDate {
                 reason: crate::inventory::OutOfDateReason::ValidationError,
                 detail: "post-snapshot validation error".into(),
-                requires_new_login: true,
             },
         });
         let ServerMessage::Status(ood_post_val) = recv_server_msg(&mut ws) else {
@@ -2661,7 +2440,6 @@ mod tests {
             health: LiveHealth::OutOfDate {
                 reason: crate::inventory::OutOfDateReason::DecodeError,
                 detail: "decode glitch".into(),
-                requires_new_login: true,
             },
         });
         let ServerMessage::Status(ood4) = recv_server_msg(&mut ws) else {
@@ -2697,7 +2475,7 @@ mod tests {
     #[test]
     fn competing_tabs_enforce_single_lease_and_handover_snapshot_before_delta() {
         let server = LiveServer::bind(0, "run-lease".into()).unwrap();
-        let addr = server.local_addr();
+        let addr = server.local_addr;
         let maps = IdMaps::get();
         let mut tracker = LiveTracker::default();
 
@@ -2937,7 +2715,7 @@ mod tests {
     #[test]
     fn released_solo_tab_receives_standby_lease_update_when_new_tab_connects() {
         let server = LiveServer::bind(0, "run-release-reconnect".into()).unwrap();
-        let addr = server.local_addr();
+        let addr = server.local_addr;
 
         // Client A connects -> Active.
         let mut client_a = connect_client(addr, "/ws", Some("http://localhost:4200")).unwrap();
@@ -3096,115 +2874,97 @@ mod tests {
     }
 
     #[test]
-    fn slow_client_queue_overflow_evicts_client_without_stalling_publish_or_healthy_tab() {
+    fn full_client_queue_promotes_standby_with_the_just_committed_delta() {
         let server = LiveServer::bind(0, "run-slow".into()).unwrap();
-        let addr = server.local_addr();
         let maps = IdMaps::get();
         let mut tracker = LiveTracker::default();
-
-        // Connect slow client (4200) and never read from it.
-        let _slow = connect_client(addr, "/ws", Some("http://localhost:4200")).unwrap();
-        // Connect healthy client (4300) as standby.
-        let mut healthy = connect_client(addr, "/ws", Some("http://localhost:4300")).unwrap();
-        assert!(matches!(
-            recv_server_msg(&mut healthy),
-            ServerMessage::Hello(_)
-        ));
-        assert!(matches!(
-            recv_server_msg(&mut healthy),
-            ServerMessage::Lease(ref l) if l.role == LeaseRole::Standby
-        ));
-        assert!(matches!(
-            recv_server_msg(&mut healthy),
-            ServerMessage::Status(_)
-        ));
-
-        // Build a sizable inventory so kernel socket buffers fill quickly if slow client doesn't read.
-        let discs: Vec<DiscInfo> = (1..=80).map(|uid| test_disc(uid, 0)).collect();
         tracker.on_login(1, verified_account("America", 10_000_001));
         tracker.on_key_ready();
-        tracker.on_inventory_event(InventoryEvent::Discs(discs), maps);
+        tracker.on_inventory_event(InventoryEvent::Discs(vec![test_disc(100, 0)]), maps);
         tracker.on_inventory_event(
             InventoryEvent::Wengines(vec![test_wengine(55, 60, 5)]),
             maps,
         );
         tracker.on_inventory_event(
-            InventoryEvent::Agents(vec![test_agent(1021, 55, &[1])]),
+            InventoryEvent::Agents(vec![test_agent(1021, 55, &[100])]),
             maps,
         );
         drain_tracker(&mut tracker, &server);
 
-        // Flood many deltas without reading from `_slow`; publish() must remain non-blocking.
-        let start = Instant::now();
-        for step in 0..160u32 {
-            let level = if step % 2 == 0 { 3 } else { 0 };
+        // A held receiver fits exactly hello, lease, status and snapshot. The
+        // next send must hit Full, regardless of kernel socket buffer sizes.
+        let (slow, _peer) = connected_ws_pair(None);
+        let (tx, blocked) = mpsc::sync_channel(4);
+        let (reply, registered) = mpsc::channel();
+        let evicted = Arc::new(AtomicBool::new(false));
+        server
+            .cmd_tx
+            .send(CoordinatorCmd::ClientConnected {
+                origin: "http://localhost:4200".into(),
+                tx,
+                stream: slow.into_inner(),
+                evicted: Arc::clone(&evicted),
+                reply,
+            })
+            .unwrap();
+        registered.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let mut healthy =
+            connect_client(server.local_addr, "/ws", Some("http://localhost:4300")).unwrap();
+        assert!(matches!(
+            recv_server_msg(&mut healthy),
+            ServerMessage::Hello(_)
+        ));
+        assert!(
+            matches!(recv_server_msg(&mut healthy), ServerMessage::Lease(l) if l.role == LeaseRole::Standby)
+        );
+        assert!(
+            matches!(recv_server_msg(&mut healthy), ServerMessage::Status(st) if st.latest_seq == Some(1))
+        );
+        assert!(!evicted.load(Ordering::Acquire));
+
+        let mut update_level = |level| {
             tracker.on_inventory_event(
                 InventoryEvent::Sync(SyncUpdate {
-                    discs: (2..=50).map(|uid| test_disc(uid, level)).collect(),
+                    discs: vec![test_disc(100, level)],
                     ..Default::default()
                 }),
                 maps,
             );
             drain_tracker(&mut tracker, &server);
-        }
-        let publish_elapsed = start.elapsed();
+        };
+
+        update_level(3);
         assert!(
-            publish_elapsed < Duration::from_secs(2),
-            "publish() stalled on slow client: {publish_elapsed:?}"
+            matches!(recv_server_msg(&mut healthy), ServerMessage::Lease(l) if l.role == LeaseRole::Active)
         );
-
-        // Wait briefly for slow client eviction and automatic promotion of healthy standby tab.
-        let promoted = loop {
-            match recv_server_msg(&mut healthy) {
-                ServerMessage::Lease(l) if l.role == LeaseRole::Active => break l,
-                ServerMessage::Status(_) => continue,
-                other => panic!("unexpected message on healthy tab before promotion: {other:?}"),
-            }
-        };
-        assert_eq!(
-            promoted.active_origin.as_deref(),
-            Some("http://localhost:4300")
+        assert!(evicted.load(Ordering::Acquire));
+        assert_eq!(blocked.try_iter().count(), 4);
+        assert!(
+            matches!(recv_server_msg(&mut healthy), ServerMessage::Status(st) if st.latest_seq == Some(2))
         );
-
-        // Healthy tab must receive status(ready) + fresh snapshot at current seq and then live deltas.
-        let current_seq = loop {
-            match recv_server_msg(&mut healthy) {
-                ServerMessage::Status(st) if st.state == SessionState::Ready => {
-                    assert!(st.latest_seq.unwrap() >= 1);
-                }
-                ServerMessage::Snapshot(snap) => break snap.seq,
-                other => panic!("expected status/snapshot on promoted healthy tab, got {other:?}"),
-            }
+        let ServerMessage::Snapshot(snap) = recv_server_msg(&mut healthy) else {
+            panic!("expected fresh snapshot after promotion");
         };
+        assert_eq!(snap.seq, 2);
+        assert_eq!(snap.discs[0].level, 3);
         assert_eq!(server.status().standby_clients, 0);
 
-        tracker.on_inventory_event(
-            InventoryEvent::Sync(SyncUpdate {
-                discs: vec![test_disc(60, 3)],
-                ..Default::default()
-            }),
-            maps,
-        );
-        drain_tracker(&mut tracker, &server);
+        update_level(0);
         let ServerMessage::Delta(delta) = recv_server_msg(&mut healthy) else {
             panic!("expected live delta on newly promoted healthy tab");
         };
-        assert_eq!(delta.base_seq, current_seq);
-        assert_eq!(delta.seq, current_seq + 1);
-
-        let shutdown_start = Instant::now();
-        close_cleanly(healthy);
+        assert_eq!((delta.base_seq, delta.seq), (2, 3));
         server.shutdown();
         assert!(
-            shutdown_start.elapsed() < Duration::from_secs(1),
-            "shutdown stalled with evicted slow client"
+            matches!(healthy.read().unwrap(), Message::Close(Some(frame)) if u16::from(frame.code) == CLOSE_GOING_AWAY)
         );
     }
 
     #[test]
     fn invalid_client_messages_binary_frames_and_shutdown_emit_exact_close_codes() {
         let server = LiveServer::bind(0, "run-errors".into()).unwrap();
-        let addr = server.local_addr();
+        let addr = server.local_addr;
 
         // Check every client_to_server case from 09-invalid-messages.json plus malformed & binary.
         let invalid_json =
@@ -3218,10 +2978,10 @@ mod tests {
             .map(|c| {
                 let name = c["name"].as_str().unwrap().to_owned();
                 let expected = c["expectedRejection"].as_str().unwrap();
-                let (code, close) = if expected == "close_4000" {
-                    (ErrorCode::IncompatibleVersion, 4000)
-                } else {
-                    (ErrorCode::InvalidMessage, 4001)
+                let (code, close) = match expected {
+                    "close_4000" => (ErrorCode::IncompatibleVersion, 4000),
+                    "close_4001" => (ErrorCode::InvalidMessage, 4001),
+                    other => panic!("case {name}: unknown rejection {other:?}"),
                 };
                 (name, Message::text(c["message"].to_string()), code, close)
             })
@@ -3294,32 +3054,21 @@ mod tests {
 
     #[test]
     fn logs_never_contain_raw_account_uids() {
-        #[derive(Clone, Default)]
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl io::Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let buf = SharedBuf::default();
-        let make_writer = {
-            let buf = buf.clone();
-            move || buf.clone()
-        };
+        // Other tests may hit the same callsites on threads without a subscriber.
+        // Keep tracing in multi-dispatch mode so their filters cannot hide our logs.
+        let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let buf = crate::testutil::LogSink::default();
+        let writer = buf.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
-            .with_writer(make_writer)
+            .with_thread_names(true)
+            .with_writer(move || writer.clone())
             .finish();
 
         let sentinel_uid = 987_654_321u32;
         tracing::subscriber::with_default(subscriber, || {
             let server = LiveServer::bind(0, "run-privacy".into()).unwrap();
-            let addr = server.local_addr();
+            let addr = server.local_addr;
             let maps = IdMaps::get();
             let mut tracker = LiveTracker::default();
 
@@ -3346,23 +3095,48 @@ mod tests {
                 }),
                 maps,
             );
+            drain_tracker(&mut tracker, &server);
+            // A rejected update can also contain sensitive values in the validation error.
+            server.publish(LiveEvent::Delta {
+                capture_session: 1,
+                delta: InventoryDelta {
+                    removed_discs: vec![sentinel_uid, sentinel_uid],
+                    ..Default::default()
+                },
+            });
             tracker.note_capture_loss("packet gap");
             drain_tracker(&mut tracker, &server);
 
             for _ in 0..4 {
                 let _ = recv_server_msg(&mut ws);
             }
+            assert!(
+                matches!(recv_server_msg(&mut ws), ServerMessage::Status(st) if st.state == SessionState::OutOfDate)
+            );
             send_json(
                 &mut ws,
                 json!({ "protocolVersion": 1, "type": "resync_request", "reason": "manual" }),
             );
-            let _ = recv_server_msg(&mut ws);
+            assert!(
+                matches!(recv_server_msg(&mut ws), ServerMessage::Error(e) if e.code == ErrorCode::ResyncUnavailable)
+            );
 
             close_cleanly(ws);
             server.shutdown();
         });
 
-        let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let logs = buf.text();
+        for marker in [
+            "live-import-coordinator",
+            "live-import-accept",
+            "live-import-client-",
+            "invalid delta suppressed",
+        ] {
+            assert!(
+                logs.contains(marker),
+                "missing server diagnostic {marker:?}: {logs}"
+            );
+        }
         assert!(
             !logs.contains(&sentinel_uid.to_string()),
             "raw account UID leaked to logs:\n{logs}"

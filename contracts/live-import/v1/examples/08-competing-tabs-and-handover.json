@@ -279,6 +279,27 @@
       "direction": "server_to_client",
       "tab": "tab-4300",
       "origin": "http://localhost:4300",
+      "note": "The promoted tab receives the current status before its snapshot.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000008",
+        "captureSession": 1,
+        "state": "ready",
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "latestSeq": 2
+      }
+    },
+    {
+      "step": 15,
+      "direction": "server_to_client",
+      "tab": "tab-4300",
+      "origin": "http://localhost:4300",
       "note": "Promoted tab-4300 receives a fresh snapshot at seq 2 before any subsequent delta.",
       "message": {
         "protocolVersion": 1,
@@ -338,7 +359,7 @@
       }
     },
     {
-      "step": 15,
+      "step": 16,
       "direction": "server_to_client",
       "tab": "tab-4300",
       "origin": "http://localhost:4300",

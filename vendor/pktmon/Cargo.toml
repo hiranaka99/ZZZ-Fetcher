@@ -42,6 +42,7 @@ resolver = "2"
 
 [features]
 tokio = [
+    "dep:async-stream",
     "dep:futures",
     "dep:tokio",
 ]
@@ -52,6 +53,7 @@ path = "src/lib.rs"
 
 [dependencies.async-stream]
 version = "0.3.6"
+optional = true
 
 [dependencies.cidr]
 version = "0.2.3"

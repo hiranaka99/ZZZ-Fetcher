@@ -10,6 +10,8 @@ use crate::run::{CaptureEnd, RunError, RunReport};
 use crate::update_notice;
 use chrono::{DateTime, Local, TimeZone as _};
 use eframe::egui;
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -26,20 +28,32 @@ pub fn window_size() -> Option<[f32; 2]> {
 }
 
 pub fn capture_when_settled(ctx: &egui::Context) {
-    let Ok(path) = std::env::var("ZZZ_FETCHER_REVIEW_IMAGE") else {
+    let Some(path) = std::env::var_os("ZZZ_FETCHER_REVIEW_IMAGE") else {
         return;
     };
     ctx.request_repaint();
     if ctx.cumulative_frame_nr() == 12 {
         ctx.request_screenshot(move |image| {
-            let mut bytes = format!("P6\n{} {}\n255\n", image.width(), image.height()).into_bytes();
-            for pixel in image.pixels() {
-                bytes.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b()]);
-            }
-            std::fs::write(path, bytes).expect("write renderer preview");
+            let file = File::create_new(path).expect("create renderer preview");
+            write_png(BufWriter::new(file), &image).expect("write renderer preview");
             std::process::exit(0);
         });
     }
+}
+
+fn write_png(output: impl Write, image: &egui::ColorImage) -> Result<(), png::EncodingError> {
+    let width = u32::try_from(image.width()).expect("preview width fits PNG");
+    let height = u32::try_from(image.height()).expect("preview height fits PNG");
+    let mut encoder = png::Encoder::new(output, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    let mut rgb = Vec::with_capacity(image.pixels().len() * 3);
+    for pixel in image.pixels() {
+        rgb.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b()]);
+    }
+    writer.write_image_data(&rgb)?;
+    writer.finish()
 }
 
 /// A plausible mid-sized account. Every figure here is invented.
@@ -161,6 +175,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
             reached(
                 &mut desktop,
                 CaptureSnapshot {
+                    capture_session: 1,
                     stage: if partial {
                         CaptureStage::CollectingInventory
                     } else {
@@ -216,6 +231,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
         "capturing" | "arriving" => {
             ran(&mut desktop, 7);
             let progress = CaptureSnapshot {
+                capture_session: 1,
                 stage: CaptureStage::CollectingInventory,
                 sections: PerSection {
                     agents: None,
@@ -229,7 +245,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     &mut desktop.arrivals[Stop::Section(Section::Wengines).index()]
             {
                 // The row that has just come in, still settling.
-                arrival.lit = Some(ctx.input(|input| input.time));
+                arrival.lit = Some(0.0);
             }
             active(&mut desktop, progress);
         }
@@ -241,6 +257,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                 .expect("seven items");
             let stop_message = update_notice::no_backup(&items);
             let progress = CaptureSnapshot {
+                capture_session: 1,
                 stage: CaptureStage::Complete,
                 sections: INVENTORY.map(Some),
                 live: Some(LiveSnapshot {
@@ -248,18 +265,14 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     health: LiveHealth::OutOfDate {
                         detail: update_notice::cause(&items),
                         reason: OutOfDateReason::UnknownItems(items),
-                        requires_new_login: true,
                     },
                     active_origin: Some("https://hiranaka99.github.io".into()),
                     standby_clients: 0,
-                    capture_session: 1,
                     published_seq: 0,
                     has_backup_candidate: state == "unknown-items-playing",
                 }),
             };
             desktop.settings.options.live_import = true;
-            // Previews never save Live Import as on in the real settings.
-            let _ = desktop.settings.preferences_to_save();
             desktop.run_live_import = true;
             reached(&mut desktop, progress.clone());
             if state == "unknown-items-stopped" {
@@ -283,4 +296,27 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
         _ => {}
     }
     desktop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_png_preserves_rgb_bytes_and_dimensions() {
+        let image =
+            egui::ColorImage::from_rgba_premultiplied([2, 1], &[10, 32, 35, 64, 255, 0, 128, 255]);
+        let mut png = Vec::new();
+        write_png(&mut png, &image).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut rgb = [0; 6];
+        let frame = reader.next_frame(&mut rgb).unwrap();
+        assert_eq!((frame.width, frame.height), (2, 1));
+        assert_eq!(frame.color_type, png::ColorType::Rgb);
+        assert_eq!(frame.bit_depth, png::BitDepth::Eight);
+        assert_eq!(rgb, [10, 32, 35, 255, 0, 128]);
+        reader.finish().unwrap();
+    }
 }

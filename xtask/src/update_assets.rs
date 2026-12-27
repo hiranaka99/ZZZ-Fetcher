@@ -1,16 +1,16 @@
 use crate::Result;
 use clap::Args as ClapArgs;
+use indexmap::IndexMap;
 use regex::Regex;
 use serde::de::{MapAccess, Visitor};
-use serde::ser::SerializeMap;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::time::Duration;
 
 /// Per-character source: its URL holds `{key}` and is fetched once for every
 /// character in `characterIds`. Its pinned hash covers the whole set.
@@ -34,60 +34,30 @@ pub struct Args {
     accept_new_hashes: bool,
 }
 
-/// Key-order-preserving map backed by a `Vec` so JSON output matches the pinned
-/// files byte-for-byte without enabling global `serde_json/preserve_order`.
-#[derive(Debug, Clone)]
-struct OrderedMap<V>(Vec<(String, V)>);
-
-impl<V> OrderedMap<V> {
-    fn iter(&self) -> impl Iterator<Item = (&str, &V)> {
-        self.0.iter().map(|(k, v)| (k.as_str(), v))
-    }
-
-    fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut V)> {
-        self.0.iter_mut().map(|(k, v)| (k.as_str(), v))
-    }
-
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
-impl<V: Serialize> Serialize for OrderedMap<V> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (k, v) in &self.0 {
-            map.serialize_entry(k, v)?;
+// Keep the pinned order on disk. A duplicate must never silently replace a checksum.
+fn unique_map<'de, D: Deserializer<'de>, V: Deserialize<'de>>(
+    deserializer: D,
+) -> std::result::Result<IndexMap<String, V>, D::Error> {
+    struct MapVisitor<V>(std::marker::PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> Visitor<'de> for MapVisitor<V> {
+        type Value = IndexMap<String, V>;
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON object with unique keys")
         }
-        map.end()
-    }
-}
-
-impl<'de, V: Deserialize<'de>> Deserialize<'de> for OrderedMap<V> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct MapVisitor<V>(std::marker::PhantomData<V>);
-
-        impl<'de, V: Deserialize<'de>> Visitor<'de> for MapVisitor<V> {
-            type Value = OrderedMap<V>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut access: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                let mut entries = Vec::with_capacity(access.size_hint().unwrap_or(0));
-                while let Some((k, v)) = access.next_entry()? {
-                    entries.push((k, v));
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut access: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut entries = IndexMap::new();
+            while let Some((key, value)) = access.next_entry::<String, V>()? {
+                if entries.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate asset key"));
                 }
-                Ok(OrderedMap(entries))
             }
+            Ok(entries)
         }
-
-        deserializer.deserialize_map(MapVisitor(std::marker::PhantomData))
     }
+    deserializer.deserialize_map(MapVisitor(std::marker::PhantomData))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -97,8 +67,10 @@ struct LockFile {
     optimizer_version: String,
     protocol_revision: String,
     optimizer_revision: String,
-    sources: OrderedMap<SourcePin>,
-    files: OrderedMap<String>,
+    #[serde(deserialize_with = "unique_map")]
+    sources: IndexMap<String, SourcePin>,
+    #[serde(deserialize_with = "unique_map")]
+    files: IndexMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -132,39 +104,17 @@ struct DiscRollRule {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OptimizerContract {
-    disc_max_level: OrderedMap<u32>,
-    disc_rolls: OrderedMap<DiscRollRule>,
-    main_stats_by_slot: OrderedMap<Vec<String>>,
+    #[serde(deserialize_with = "unique_map")]
+    disc_max_level: IndexMap<String, u32>,
+    #[serde(deserialize_with = "unique_map")]
+    disc_rolls: IndexMap<String, DiscRollRule>,
+    #[serde(deserialize_with = "unique_map")]
+    main_stats_by_slot: IndexMap<String, Vec<String>>,
     substats: Vec<String>,
     specialties: Vec<String>,
     milestone_max_level: Vec<u32>,
     skill_caps_by_level: Vec<u32>,
     core_caps_by_level: Vec<u32>,
-}
-
-struct StageDir(PathBuf);
-
-impl StageDir {
-    fn create_in(parent: &Path) -> Result<Self> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let path = parent.join(format!(".stage-{}-{stamp:x}", std::process::id()));
-        fs::create_dir(&path)
-            .map_err(|err| format!("failed to create staging dir {}: {err}", path.display()))?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for StageDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 pub fn run(root: &Path, args: Args) -> Result {
@@ -180,7 +130,7 @@ pub fn run(root: &Path, args: Args) -> Result {
         .map_err(|err| format!("invalid {}: {err}", lock_path.display()))?;
 
     for (name, pin) in lock.sources.iter() {
-        let revision = if matches!(name, "datamine" | "protocol") {
+        let revision = if matches!(name.as_str(), "datamine" | "protocol") {
             &lock.protocol_revision
         } else {
             &lock.optimizer_revision
@@ -200,7 +150,7 @@ pub fn run(root: &Path, args: Args) -> Result {
     if args.refresh {
         refresh(&assets_dir, &lock_path, &mut lock, args.accept_new_hashes)?;
     } else {
-        let mut files = HashMap::new();
+        let mut files = IndexMap::new();
         for (name, expected) in lock.files.iter() {
             let data = fs::read(assets_dir.join(name))
                 .map_err(|err| format!("failed to read assets/{name}: {err}"))?;
@@ -277,7 +227,7 @@ fn extract_contract(
     let slot_re = Regex::new(r"'([1-6])':\s*\[([^\]]+)\]").map_err(|err| err.to_string())?;
     let quote_re = Regex::new(r"'([^']+)'").map_err(|err| err.to_string())?;
 
-    let mut slots = Vec::new();
+    let mut slots = IndexMap::new();
     for cap in slot_re.captures_iter(disc_source) {
         let key = cap[1].to_owned();
         let body = &cap[2];
@@ -288,11 +238,7 @@ fn extract_contract(
         if body.contains("...allElementalDmgMainStatKeys") {
             stats.extend(elements.iter().cloned());
         }
-        if let Some((_, existing)) = slots.iter_mut().find(|(k, _)| *k == key) {
-            *existing = stats;
-        } else {
-            slots.push((key, stats));
-        }
+        slots.insert(key, stats);
     }
 
     let level_table_re = Regex::new(r"export const discMaxLevel[\s\S]*?=\s*\{([^}]+)\}")
@@ -303,21 +249,17 @@ fn extract_contract(
         .map(|m| m.as_str())
         .ok_or_else(|| "upstream disc level table changed".to_owned())?;
     let level_re = Regex::new(r"([SAB]):\s*(\d+),").map_err(|err| err.to_string())?;
-    let mut levels = Vec::new();
+    let mut levels = IndexMap::new();
     for cap in level_re.captures_iter(level_table) {
         let rank = cap[1].to_owned();
         let level: u32 = cap[2].parse().map_err(|err| format!("bad level: {err}"))?;
-        if let Some((_, existing)) = levels.iter_mut().find(|(k, _)| *k == rank) {
-            *existing = level;
-        } else {
-            levels.push((rank, level));
-        }
+        levels.insert(rank, level);
     }
 
     let rolls_re =
         Regex::new(r"([SAB]):\s*\{\s*low:\s*(\d+),\s*high:\s*(\d+),\s*numUpgrades:\s*(\d+)\s*\}")
             .map_err(|err| err.to_string())?;
-    let mut rolls = Vec::new();
+    let mut rolls = IndexMap::new();
     for cap in rolls_re.captures_iter(disc_source) {
         let rank = cap[1].to_owned();
         let rule = DiscRollRule {
@@ -327,11 +269,7 @@ fn extract_contract(
                 .parse()
                 .map_err(|err| format!("bad numUpgrades: {err}"))?,
         };
-        if let Some((_, existing)) = rolls.iter_mut().find(|(k, _)| *k == rank) {
-            *existing = rule;
-        } else {
-            rolls.push((rank, rule));
-        }
+        rolls.insert(rank, rule);
     }
 
     if slots.len() != 6 || levels.len() != 3 || rolls.len() != 3 {
@@ -397,9 +335,9 @@ fn extract_contract(
     };
 
     Ok(OptimizerContract {
-        disc_max_level: OrderedMap(levels),
-        disc_rolls: OrderedMap(rolls),
-        main_stats_by_slot: OrderedMap(slots),
+        disc_max_level: levels,
+        disc_rolls: rolls,
+        main_stats_by_slot: slots,
         substats: extract_ts_array(disc_source, "allDiscSubStatKeys")?,
         specialties: extract_ts_array(char_source, "allSpecialtyKeys")?,
         milestone_max_level: milestones,
@@ -408,7 +346,22 @@ fn extract_contract(
     })
 }
 
-fn validate(files: &HashMap<String, Vec<u8>>) -> Result {
+fn validate_rolls(rules: &OptimizerContract) -> Result {
+    for rank in ["S", "A", "B"] {
+        let (Some(rule), Some(max)) = (rules.disc_rolls.get(rank), rules.disc_max_level.get(rank))
+        else {
+            return Err(format!("missing disc rules for {rank}"));
+        };
+        if rule.low.checked_add(1) != Some(rule.high) || rule.num_upgrades != max / 3 {
+            return Err(format!(
+                "disc roll limits for {rank} changed, review optimizer validation"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate(files: &IndexMap<String, Vec<u8>>) -> Result {
     let bundled = |name: &str| -> Result<&[u8]> {
         files
             .get(name)
@@ -456,6 +409,7 @@ fn validate(files: &HashMap<String, Vec<u8>>) -> Result {
     {
         return Err("invalid optimizer-contract.json dimensions".to_owned());
     }
+    validate_rolls(&rules)?;
     if characters
         .values()
         .any(|meta| !rules.specialties.contains(&meta.specialty))
@@ -521,11 +475,10 @@ fn refresh(
 
     let stats_pin = lock
         .sources
-        .iter_mut()
-        .find_map(|(name, pin)| (name == CHARACTER_STATS).then_some(pin))
+        .get_mut(CHARACTER_STATS)
         .ok_or_else(|| format!("missing source {CHARACTER_STATS}"))?;
     let mut manifest = String::new();
-    let mut metadata: Vec<(String, CharacterMeta)> = Vec::with_capacity(keys.len());
+    let mut metadata = IndexMap::with_capacity(keys.len());
     for (game_id, key) in &keys {
         let url = stats_pin.url.replace(KEY_PLACEHOLDER, key);
         let data = fetch_bytes(&agent, &url)
@@ -539,13 +492,13 @@ fn refresh(
             ));
         }
         manifest.push_str(&format!("{key} {}\n", digest(&data)));
-        metadata.push((
+        metadata.insert(
             game_id.to_owned(),
             CharacterMeta {
                 key: key.to_owned(),
                 specialty: stats.specialty,
             },
-        ));
+        );
     }
     accept_checksum(
         CHARACTER_STATS,
@@ -554,8 +507,8 @@ fn refresh(
         accept_hashes,
     )?;
 
-    metadata.sort_by_key(|(id, _)| id.parse::<u64>().unwrap_or(u64::MAX));
-    let character_map_bytes = encoded(&OrderedMap(metadata))?;
+    metadata.sort_by_key(|id, _| id.parse::<u64>().unwrap_or(u64::MAX));
+    let character_map_bytes = encoded(&metadata)?;
 
     let disc_rules = std::str::from_utf8(
         sources
@@ -577,7 +530,7 @@ fn refresh(
     .map_err(|err| format!("commonRules is not valid UTF-8: {err}"))?;
     let contract_bytes = encoded(&extract_contract(disc_rules, char_rules, common_rules)?)?;
 
-    let ordered_files = vec![
+    let ordered_files = IndexMap::from([
         (
             "datamine.json".to_owned(),
             normalize_lf(
@@ -618,25 +571,18 @@ fn refresh(
             "optimizer-contract.json".to_owned(),
             normalize_lf(&contract_bytes),
         ),
-    ];
-
-    let files_map: HashMap<String, Vec<u8>> = ordered_files
+    ]);
+    validate(&ordered_files)?;
+    lock.files = ordered_files
         .iter()
-        .map(|(name, data)| (name.clone(), data.clone()))
+        .map(|(name, data)| (name.clone(), digest(data)))
         .collect();
-    validate(&files_map)?;
-
-    lock.files = OrderedMap(
-        ordered_files
-            .iter()
-            .map(|(name, data)| (name.clone(), digest(data)))
-            .collect(),
-    );
     let lock_bytes = encoded(lock)?;
 
     // Download and validate the whole snapshot before touching any bundled file.
     // The lock is committed last; --check detects interrupted replacements.
-    let stage = StageDir::create_in(assets_dir)?;
+    let stage = tempfile::tempdir_in(assets_dir)
+        .map_err(|err| format!("failed to create asset staging directory: {err}"))?;
     for (name, data) in &ordered_files {
         fs::write(stage.path().join(name), data)
             .map_err(|err| format!("failed writing staged {name}: {err}"))?;
@@ -670,6 +616,39 @@ mod tests {
             },
         )
         .expect("bundled assets should validate cleanly");
+    }
+
+    #[test]
+    fn asset_maps_preserve_pinned_bytes_and_reject_duplicate_keys() {
+        fn round_trip<T: serde::de::DeserializeOwned + Serialize>(name: &str) {
+            let bytes = fs::read(crate::repo_root().join("assets").join(name)).unwrap();
+            let parsed: T = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(encoded(&parsed).unwrap(), normalize_lf(&bytes), "{name}");
+        }
+        round_trip::<LockFile>("lock.json");
+        round_trip::<OptimizerContract>("optimizer-contract.json");
+        round_trip::<IndexMap<String, CharacterMeta>>("characterMap.json");
+        let lock = fs::read_to_string(crate::repo_root().join("assets/lock.json")).unwrap();
+        let duplicate = lock.replace(r#""files": {"#, r#""files": {"nap.json":"changed","#);
+        assert!(
+            serde_json::from_str::<LockFile>(&duplicate)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate asset key")
+        );
+    }
+
+    #[test]
+    fn rejects_drift_in_derived_roll_limits_for_every_rarity() {
+        let data = fs::read(crate::repo_root().join("assets/optimizer-contract.json")).unwrap();
+        for rank in ["S", "A", "B"] {
+            let mut rules: OptimizerContract = serde_json::from_slice(&data).unwrap();
+            rules.disc_rolls[rank].high += 1;
+            assert!(validate_rolls(&rules).is_err());
+            rules.disc_rolls[rank].high -= 1;
+            rules.disc_rolls[rank].num_upgrades += 1;
+            assert!(validate_rolls(&rules).is_err());
+        }
     }
 
     #[test]
@@ -720,7 +699,7 @@ export function coreByLevel(level: number) {
         assert_eq!(parsed.disc_max_level.len(), 3);
         assert_eq!(parsed.main_stats_by_slot.len(), 6);
         assert_eq!(
-            parsed.main_stats_by_slot.0[4].1,
+            parsed.main_stats_by_slot["5"],
             vec!["pen_", "electric_dmg_", "fire_dmg_"]
         );
         assert_eq!(parsed.milestone_max_level, vec![10, 20, 30, 40, 50, 60]);

@@ -6,8 +6,6 @@ Equipped items stay linked to their Agents.
 
 **[Download ZZZ-Fetcher for Windows](https://github.com/hiranaka99/ZZZ-Fetcher/releases/latest)** · [Quick start](#export-your-inventory) · [Live Import](#live-import-optional) · [Troubleshooting](#troubleshooting) · [Changelog](CHANGELOG.md)
 
-![ZZZ-Fetcher showing a saved export with sample data for 912 Drive Discs, 34 Agents, and 118 W-Engines](docs/zzz-fetcher.png)
-
 ## Export your inventory
 
 You’ll need **Windows 10 or 11** and **administrator access**. Download
@@ -54,26 +52,26 @@ without extra settings. For another site, save its address under
    without opening inventory screens.
 4. **Link your database on the first import.** In Zenless Optimizer, open
    **Settings → Live Import**. If you see **Review required**, check the account
-   and database slot. Choose **Back up, link and mirror** when available to
-   match gear automatically and remove website-only gear after a local backup.
-   The optimizer remembers the link for future logins. On older versions,
-   use **Review inventory** for manual matching.
+   and database slot. To keep unmatched local gear, turn off **Mirror game gear**
+   before choosing **Link and sync**. Use **Review inventory** for manual matching.
+   **Back up, link and mirror** saves a local backup before removing gear missing
+   from the game. With [mirroring](https://github.com/hiranaka99/zzz-optimizer/blob/master/docs/live-import.md#link-once-and-mirror-game-gear)
+   enabled, later updates can also remove local gear. The optimizer remembers
+   the account link for future logins.
    Check that the status says **Live**. Fetcher can tell
    when a browser connects, but only the optimizer can confirm the database link.
 5. **Single-tab coordination.** Only one browser tab across all allowed sites
    holds the active lease at a time; extra tabs wait on standby
    and take over if the active tab disconnects or releases its lease.
 6. **Browser disconnects vs. capture gaps.** Closing or refreshing the browser
-   leaves capture running so a returning tab resyncs from the latest validated
-   snapshot. If game packet loss or a validation error marks Live Import **Out of date**,
-   log in to the game again so a new capture session collects a fresh snapshot.
-   If it says it **needs an app update** instead, logging in again won't help: see
-   [Troubleshooting](#troubleshooting).
-7. **Stopping safely saves one backup.** Live Import ignores auto-stop and runs
-   until you click **Stop capture**, close the window, or press Ctrl+C. On Stop,
-   ZZZ-Fetcher closes the WebSocket listener cleanly and saves **one** ZOD JSON
-   backup from the current capture session's last complete, validated snapshot; if no
-   valid snapshot arrived in that capture session, any existing export file is left untouched.
+   leaves capture running. The active tab can resync while Fetcher has a current
+   inventory. Reconnecting cannot recover missing game data. If Live Import stays
+   **Out of date**, log in to the game again to send all three sections.
+   If Fetcher **needs an app update**, see [Troubleshooting](#troubleshooting).
+7. **Stop capture to save a backup.** Live Import keeps running until you click
+   **Stop capture**, close the window, or press Ctrl+C. Fetcher saves one ZOD JSON
+   backup from the current capture session's last complete, validated snapshot.
+   If that snapshot is missing or empty, Fetcher leaves any existing export untouched.
 8. **Manual JSON fallback.** If an account identity cannot be verified
    (**Unverifiable account**), turn off **Live Import**, run a standard file
    export, and upload the JSON via **Settings → Upload**.
@@ -102,9 +100,9 @@ without extra settings. For another site, save its address under
 If no inventory arrives, the app leaves any previous export untouched. Use
 **Log folder** to find `zzz-fetcher.log` and check what happened during the latest run.
 
-**Game compatibility** — The bundled data targets game version 3.4. The last
-confirmed live login was on 3.3. The version in the app header refers to the
-bundled data and doesn’t identify your installed game version.
+**Game compatibility** — The Game version in the app header identifies the
+bundled data. Your installed game version may differ. See the
+[game versions checked with real logins](docs/reference.md#game-updates).
 
 ## Privacy and account risk
 
@@ -120,7 +118,7 @@ Keep diagnostic recordings private because they can contain sensitive session da
 
 ## More information
 
-[Command-line options](docs/reference.md#command-line) · [How capture works](docs/reference.md#how-capture-works) · [Build and test](docs/reference.md#build-and-test) · [Live Import contract](docs/live-import-contract.md) · [Asset maintenance](assets/README.md)
+[Command-line options](docs/reference.md#command-line) · [How capture works](docs/reference.md#how-capture-works) · [Build and test](docs/reference.md#build-and-test) · [Desktop previews](docs/reference.md#desktop-previews) · [Live Import contract](docs/live-import-contract.md) · [Asset maintenance](assets/README.md)
 
 Inspired by [reliquary-archiver](https://github.com/IceDynamix/reliquary-archiver)
 and [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture).

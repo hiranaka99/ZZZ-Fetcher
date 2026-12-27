@@ -1,10 +1,13 @@
 //! The capture form: what the user typed, and whether a run can start from it.
 use super::theme::{TEXT, action, helper_text, label_row};
+use crate::destinations;
 use crate::preferences::Preferences;
 use crate::run::Options;
 use eframe::egui;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub fn absolute_from(base: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() {
@@ -35,20 +38,39 @@ impl Picker {
 // The display string is not the source of truth until the user edits it. Native
 // dialogs can return valid Windows paths that are not representable as UTF-8.
 pub struct PathField {
-    path: PathBuf,
-    text: String,
+    folder: PathBuf,
+    filename: String,
+    native: Option<OsString>,
 }
 
 impl PathField {
     pub fn new(path: PathBuf) -> Self {
-        let text = path.to_string_lossy().into_owned();
-        Self { path, text }
+        let name = path.file_name().unwrap_or_default();
+        Self {
+            folder: path.parent().unwrap_or(&path).to_owned(),
+            filename: name.to_string_lossy().into_owned(),
+            native: name.to_str().is_none().then(|| name.to_owned()),
+        }
     }
     pub fn set(&mut self, path: PathBuf) {
         *self = Self::new(path);
     }
+    fn valid_filename(&self) -> bool {
+        !self.filename.is_empty()
+            && !self.filename.contains(['/', '\\', ':'])
+            && !self.filename.ends_with(['.', ' '])
+    }
+
     pub fn resolved(&self, cwd: &Path) -> PathBuf {
-        absolute_from(cwd, &self.path)
+        if !self.valid_filename() {
+            return PathBuf::new();
+        }
+        let mut path = absolute_from(cwd, &self.folder);
+        match &self.native {
+            Some(native) => path.push(native),
+            None => path.push(&self.filename),
+        }
+        path
     }
 
     /// Edit the filename, with its folder shown underneath. The folder is
@@ -86,24 +108,16 @@ impl PathField {
         title: &str,
         kind: Picker,
     ) {
-        let mut name = self
-            .path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
         let browse = with_browse_button(ui, width, |ui, width| {
             let response = ui
                 .add_sized(
                     [width, 30.0],
-                    egui::TextEdit::singleline(&mut name).desired_width(width),
+                    egui::TextEdit::singleline(&mut self.filename).desired_width(width),
                 )
                 .labelled_by(label_id)
-                .on_hover_text(&self.text);
+                .on_hover_text(&self.filename);
             if response.changed() {
-                let mut path = std::mem::take(&mut self.path);
-                path.set_file_name(&name);
-                self.set(path);
+                self.native = None;
             }
         });
         if browse {
@@ -114,10 +128,7 @@ impl PathField {
     /// The folder the file goes to, cut to `width`. A long path loses its
     /// beginning, not its end: the last folders say where it is.
     fn folder_hint(&self, ui: &mut egui::Ui, cwd: &Path, width: f32) {
-        let resolved = self.resolved(cwd);
-        let Some(folder) = resolved.parent() else {
-            return;
-        };
+        let folder = absolute_from(cwd, &self.folder);
         let full = folder.display().to_string();
         let fits = |text: &str| {
             let galley = egui::WidgetText::from(helper_text(text)).into_galley(
@@ -144,7 +155,13 @@ impl PathField {
             shown = format!("…{}", &full[starts[low.min(starts.len() - 1)]..]);
         }
         ui.add(egui::Label::new(helper_text(shown)).truncate())
-            .on_hover_text(resolved.display().to_string());
+            .on_hover_ui(|ui| {
+                ui.label(if self.valid_filename() {
+                    self.resolved(cwd).display().to_string()
+                } else {
+                    full
+                });
+            });
     }
 
     fn browse(&mut self, title: &str, kind: Picker) {
@@ -152,15 +169,11 @@ impl PathField {
         let mut dialog = rfd::FileDialog::new()
             .set_title(title)
             .add_filter(description, extensions);
-        if let Some(parent) = self
-            .path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-        {
-            dialog = dialog.set_directory(parent);
+        if !self.folder.as_os_str().is_empty() {
+            dialog = dialog.set_directory(&self.folder);
         }
-        if let Some(name) = self.path.file_name() {
-            dialog = dialog.set_file_name(name.to_string_lossy());
+        if self.valid_filename() {
+            dialog = dialog.set_file_name(&self.filename);
         }
         if let Some(path) = dialog.save_file() {
             self.set(path);
@@ -194,7 +207,7 @@ fn with_browse_button(
 }
 
 /// Whether a capture can start from the form as it stands.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Validation {
     /// The first reason a capture cannot start.
     pub blocking: Option<String>,
@@ -202,6 +215,13 @@ pub struct Validation {
     pub in_settings: bool,
     /// Why the diagnostic recording cannot be created; shown beside its field.
     pub recording: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Files {
+    out: PathBuf,
+    log: PathBuf,
+    recording: Option<PathBuf>,
 }
 
 pub struct Settings {
@@ -224,9 +244,11 @@ pub struct Settings {
     pub close_with_game: bool,
     /// The preferences last loaded from or written to the saved settings.
     saved: Preferences,
-    /// The Live Import switch as last seen, so only a change made in the
-    /// window is saved, never one from `--live-import`.
-    seen_live_import: bool,
+    /// Until the player switches it off, a launch-only override stays off disk.
+    live_from_cli: bool,
+    failed_save: Option<Preferences>,
+    parsed_sites: (String, Result<Vec<String>, String>),
+    file_check: Option<(Instant, Files, Validation)>,
 }
 
 /// `options` with everything under "More settings" back at its default.
@@ -266,7 +288,10 @@ impl Settings {
             start_on_launch: false,
             close_with_game: false,
             saved: Preferences::default(),
-            seen_live_import: options.live_import,
+            live_from_cli: options.live_import,
+            failed_save: None,
+            parsed_sites: (String::new(), Ok(Vec::new())),
+            file_check: None,
             out: PathField::new(options.out.clone()),
             log: PathField::new(options.log.clone()),
             record: recording.is_some(),
@@ -289,32 +314,57 @@ impl Settings {
     pub fn with_preferences(mut self, preferences: Preferences) -> Self {
         self.allowed_sites = preferences.extra_optimizer_sites.join(", ");
         self.options.live_import |= preferences.live_import;
-        self.seen_live_import = self.options.live_import;
+        self.live_from_cli &= !preferences.live_import;
         self.start_on_launch = preferences.start_capture_on_launch;
         self.close_with_game = preferences.close_with_game;
         self.saved = preferences;
         self
     }
 
-    /// The preferences to save, when the form differs from the saved ones.
-    /// A sites field that is not a valid list keeps the saved sites. Returning
-    /// them marks them saved.
-    pub fn preferences_to_save(&mut self) -> Option<Preferences> {
-        let mut wanted = self.saved.clone();
-        if let Ok(sites) = parse_sites(&self.allowed_sites) {
-            wanted.extra_optimizer_sites = sites;
+    fn refresh_sites(&mut self) {
+        if self.parsed_sites.0 != self.allowed_sites {
+            self.parsed_sites = (self.allowed_sites.clone(), parse_sites(&self.allowed_sites));
         }
-        if self.options.live_import != self.seen_live_import {
-            self.seen_live_import = self.options.live_import;
-            wanted.live_import = self.options.live_import;
+    }
+
+    pub fn save_preferences(&mut self) -> io::Result<()> {
+        self.save_with(Preferences::save)
+    }
+
+    fn save_with(&mut self, write: impl FnOnce(&Preferences) -> io::Result<()>) -> io::Result<()> {
+        self.refresh_sites();
+        self.live_from_cli &= self.options.live_import;
+        let sites = self
+            .parsed_sites
+            .1
+            .as_ref()
+            .unwrap_or(&self.saved.extra_optimizer_sites);
+        let live_import = self.options.live_import && !self.live_from_cli;
+        if *sites == self.saved.extra_optimizer_sites
+            && live_import == self.saved.live_import
+            && self.start_on_launch == self.saved.start_capture_on_launch
+            && self.close_with_game == self.saved.close_with_game
+        {
+            self.failed_save = None;
+            return Ok(());
         }
-        wanted.start_capture_on_launch = self.start_on_launch;
-        wanted.close_with_game = self.close_with_game;
-        if wanted == self.saved {
-            return None;
+        let wanted = Preferences {
+            extra_optimizer_sites: sites.clone(),
+            live_import,
+            start_capture_on_launch: self.start_on_launch,
+            close_with_game: self.close_with_game,
+        };
+        // Retry on a preference change or the next Start, not every frame.
+        if self.failed_save.as_ref() == Some(&wanted) {
+            return Ok(());
         }
-        self.saved.clone_from(&wanted);
-        Some(wanted)
+        if let Err(error) = write(&wanted) {
+            self.failed_save = Some(wanted);
+            return Err(error);
+        }
+        self.saved = wanted;
+        self.failed_save = None;
+        Ok(())
     }
 
     pub fn reset_advanced(&mut self) {
@@ -323,43 +373,15 @@ impl Settings {
         self.record = false;
     }
 
-    /// The options for a run started now, or the first reason it cannot start.
-    pub fn run_options(&self, cwd: &Path) -> Result<Options, String> {
-        self.evaluate(cwd).0
-    }
-
-    pub fn validate(&self, cwd: &Path) -> Validation {
-        let (options, recording) = self.evaluate(cwd);
-        Validation {
-            // The export file is checked first and is the one destination
-            // edited in the main form; every later check lives in settings.
-            in_settings: options.is_err()
-                && check_destination(&self.out.path, cwd, "Export").is_ok(),
-            blocking: options.err(),
-            recording,
+    fn files(&self, cwd: &Path) -> Files {
+        Files {
+            out: self.out.resolved(cwd),
+            log: self.log.resolved(cwd),
+            recording: self.record.then(|| self.recording.resolved(cwd)),
         }
     }
 
-    /// One pass over the form: the run options or the first problem, and the
-    /// recording's own problem if it has one.
-    fn evaluate(&self, cwd: &Path) -> (Result<Options, String>, Option<String>) {
-        let recording = self
-            .record
-            .then(|| self.recording_destination(cwd))
-            .transpose();
-        let options = self.run_options_with(cwd, recording.clone());
-        (options, recording.err())
-    }
-
-    fn run_options_with(
-        &self,
-        cwd: &Path,
-        recording: Result<Option<PathBuf>, String>,
-    ) -> Result<Options, String> {
-        let out = self.out.resolved(cwd);
-        let log = self.log.resolved(cwd);
-        check_destination(&self.out.path, cwd, "Export")?;
-        check_destination(&self.log.path, cwd, "Log")?;
+    fn check_options(&self) -> Result<&[String], String> {
         let anchor = self.anchor.trim();
         if !anchor.is_empty() {
             crate::run::parse_anchor(anchor).map_err(|e| format!("Anchor time: {e}"))?;
@@ -367,51 +389,84 @@ impl Settings {
         if self.options.live_import && self.options.live_port == 0 {
             return Err("Choose a Live Import port between 1 and 65535.".into());
         }
-        let allow_origins = crate::preferences::merge_origins(
-            &self.options.allow_origins,
-            &parse_sites(&self.allowed_sites)?,
-        );
-        if paths_match(&out, &log) {
-            return Err("Export and log must use different files.".into());
+        self.parsed_sites.1.as_deref().map_err(Clone::clone)
+    }
+
+    /// The preview is advisory. Recheck all paths and choose a free recording
+    /// filename again at Start, even if the form has not changed.
+    pub fn run_options(&mut self, cwd: &Path) -> Result<Options, String> {
+        self.failed_save = None;
+        self.file_check = None;
+        let files = self.files(cwd);
+        let (validation, record) = files.check();
+        if let Some(problem) = validation.blocking {
+            return Err(problem);
         }
-        let record = recording?;
-        if let Some(recording) = &record {
-            check_destination(recording, cwd, "Recording")?;
-        }
+        self.refresh_sites();
+        let sites = self.check_options()?;
+        let anchor = self.anchor.trim();
         Ok(Options {
             record,
             anchor: (!anchor.is_empty()).then(|| anchor.to_owned()),
-            out,
-            log,
-            allow_origins,
+            out: files.out,
+            log: files.log,
+            allow_origins: crate::preferences::merge_origins(&self.options.allow_origins, sites),
             ..self.options.clone()
         })
     }
 
-    /// Where this run's recording goes: the chosen name, or the next free
-    /// numbered variant of it, so earlier recordings are never overwritten.
-    fn recording_destination(&self, cwd: &Path) -> Result<PathBuf, String> {
-        if self.recording.path.as_os_str().is_empty() {
-            return Err("Choose a recording filename.".into());
+    pub fn validate(&mut self, cwd: &Path) -> Validation {
+        let files = self.files(cwd);
+        let mut validation = if let Some((checked, previous, result)) = &self.file_check
+            && files == *previous
+            && checked.elapsed() < Duration::from_secs(1)
+        {
+            result.clone()
+        } else {
+            let result = files.check().0;
+            self.file_check = Some((Instant::now(), files, result.clone()));
+            result
+        };
+        self.refresh_sites();
+        if validation.blocking.is_none()
+            && let Err(problem) = self.check_options()
+        {
+            validation.in_settings = true;
+            validation.blocking = Some(problem);
         }
-        let configured = self.recording.resolved(cwd);
-        if configured.is_dir() || configured.file_name().is_none() {
-            return Err("Choose a recording filename, not a folder.".into());
-        }
-        let out = self.out.resolved(cwd);
-        let log = self.log.resolved(cwd);
-        if paths_match(&configured, &out) || paths_match(&configured, &log) {
-            return Err("Choose a recording name different from the export and log.".into());
-        }
-        fresh_recording_path(&configured, &[&out, &log])
+        validation
     }
 }
 
-fn fresh_recording_path(base: &Path, reserved: &[&Path]) -> Result<PathBuf, String> {
-    let free = |candidate: &Path| {
-        !candidate.exists() && !reserved.iter().any(|path| paths_match(candidate, path))
-    };
-    if free(base) {
+impl Files {
+    fn check(&self) -> (Validation, Option<PathBuf>) {
+        let out = check_destination(&self.out, "Export");
+        let recording = self
+            .recording
+            .as_ref()
+            .map(|path| {
+                destinations::validate_recording(path, &self.out, &self.log)?;
+                fresh_recording_path(path, &self.out, &self.log)
+            })
+            .transpose();
+        let in_settings = out.is_ok();
+        let blocking = out
+            .and_then(|_| check_destination(&self.log, "Log"))
+            .and_then(|_| destinations::validate(&self.out, &self.log, None))
+            .err()
+            .or_else(|| recording.as_ref().err().cloned());
+        let validation = Validation {
+            in_settings: in_settings && blocking.is_some(),
+            blocking,
+            recording: recording.as_ref().err().cloned(),
+        };
+        (validation, recording.ok().flatten())
+    }
+}
+
+fn fresh_recording_path(base: &Path, out: &Path, log: &Path) -> Result<PathBuf, String> {
+    if !base.exists() || base.is_dir() {
+        check_destination(base, "Recording")?;
         return Ok(base.to_owned());
     }
     let stem = base.file_stem().ok_or("Choose a recording filename.")?;
@@ -425,18 +480,18 @@ fn fresh_recording_path(base: &Path, reserved: &[&Path]) -> Result<PathBuf, Stri
             }
             base.with_file_name(name)
         })
-        .find(|candidate| free(candidate))
+        .find(|candidate| {
+            !candidate.exists() && destinations::validate_recording(candidate, out, log).is_ok()
+        })
         .ok_or_else(|| {
             "Choose another recording name; this name has too many saved recordings.".into()
         })
 }
 
-/// A file can be written at `path` (as typed; resolved against `cwd`).
-fn check_destination(path: &Path, cwd: &Path, name: &str) -> Result<(), String> {
+fn check_destination(path: &Path, name: &str) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err(format!("{name} needs a filename."));
     }
-    let path = absolute_from(cwd, path);
     if path.is_dir() || path.file_name().is_none() {
         return Err(format!("{name} needs a filename, not a folder."));
     }
@@ -456,27 +511,59 @@ fn check_destination(path: &Path, cwd: &Path, name: &str) -> Result<(), String> 
     Ok(())
 }
 
-fn paths_match(left: &Path, right: &Path) -> bool {
-    if left == right {
-        return true;
-    }
-    let normalize = |path: &Path| {
-        std::fs::canonicalize(path)
-            .or_else(|_| {
-                let parent = std::fs::canonicalize(path.parent().unwrap_or(Path::new(".")))?;
-                Ok::<_, io::Error>(parent.join(path.file_name().unwrap_or_default()))
-            })
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    normalize(left)
-        .as_os_str()
-        .as_encoded_bytes()
-        .eq_ignore_ascii_case(normalize(right).as_os_str().as_encoded_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn save(settings: &mut Settings) -> Option<Preferences> {
+        let mut saved = None;
+        settings
+            .save_with(|prefs| {
+                saved = Some(prefs.clone());
+                Ok(())
+            })
+            .unwrap();
+        saved
+    }
+
+    #[test]
+    fn only_browse_can_change_the_folder() {
+        let directory = std::env::temp_dir();
+        let mut settings = Settings::new(Options::default());
+        settings.out.set(directory.join("a.json"));
+        for invalid in [
+            "",
+            ".",
+            "..",
+            r"..\x.json",
+            "sub/file.json",
+            r"C:\other.json",
+            "C:x.json",
+        ] {
+            settings.out.filename = invalid.into();
+            let validation = settings.validate(&directory);
+            assert!(validation.blocking.is_some());
+            assert!(!validation.in_settings);
+            assert!(settings.run_options(&directory).is_err());
+        }
+        settings.out.filename = "b.json".into();
+        assert_eq!(
+            settings.run_options(&directory).unwrap().out,
+            directory.join("b.json")
+        );
+        let chosen = directory.join("elsewhere").join("chosen.json");
+        settings.out.set(chosen.clone());
+        assert_eq!(settings.out.resolved(&directory), chosen);
+    }
+
+    #[test]
+    fn native_filename_survives_until_edited() {
+        use std::os::windows::ffi::OsStringExt;
+        let directory = std::env::temp_dir();
+        let chosen = directory.join(OsString::from_wide(&[0xD800, 65]));
+        let field = PathField::new(chosen.clone());
+        assert_eq!(field.resolved(&directory), chosen);
+    }
 
     #[test]
     fn only_changed_advanced_settings_count_as_customized() {
@@ -536,7 +623,7 @@ mod tests {
             ..Preferences::default()
         });
         assert_eq!(settings.allowed_sites, "https://optimizer.example");
-        assert_eq!(settings.preferences_to_save(), None);
+        assert_eq!(save(&mut settings), None);
         assert!(!settings.customized());
         assert_eq!(
             settings.run_options(&directory).unwrap().allow_origins,
@@ -555,17 +642,14 @@ mod tests {
             ]
         );
         assert_eq!(
-            settings
-                .preferences_to_save()
-                .unwrap()
-                .extra_optimizer_sites,
+            save(&mut settings).unwrap().extra_optimizer_sites,
             ["https://optimizer.example", "http://192.168.1.20:4300"]
         );
-        assert_eq!(settings.preferences_to_save(), None);
+        assert_eq!(save(&mut settings), None);
 
         // An invalid list blocks the run and is not saved.
         settings.allowed_sites = "https://optimizer.example/zzz".into();
-        assert_eq!(settings.preferences_to_save(), None);
+        assert_eq!(save(&mut settings), None);
         let validation = settings.validate(&directory);
         assert!(
             validation
@@ -584,10 +668,7 @@ mod tests {
 
         settings.allowed_sites.clear();
         assert_eq!(
-            settings
-                .preferences_to_save()
-                .unwrap()
-                .extra_optimizer_sites,
+            save(&mut settings).unwrap().extra_optimizer_sites,
             Vec::<String>::new()
         );
     }
@@ -600,17 +681,17 @@ mod tests {
             close_with_game: true,
             ..Preferences::default()
         };
-        let mut settings = Settings::new(Options::default()).with_preferences(saved.clone());
+        let mut settings = Settings::new(Options::default()).with_preferences(saved);
         assert!(settings.options.live_import);
         assert!(settings.start_on_launch);
         assert!(settings.close_with_game);
-        assert_eq!(settings.preferences_to_save(), None);
+        assert_eq!(save(&mut settings), None);
 
         settings.options.live_import = false;
         settings.start_on_launch = false;
         settings.close_with_game = false;
-        assert_eq!(settings.preferences_to_save(), Some(Preferences::default()));
-        assert_eq!(settings.preferences_to_save(), None);
+        assert_eq!(save(&mut settings), Some(Preferences::default()));
+        assert_eq!(save(&mut settings), None);
         // A saved preference is not an advanced tweak.
         assert!(!settings.customized());
     }
@@ -623,16 +704,42 @@ mod tests {
         })
         .with_preferences(Preferences::default());
         assert!(settings.options.live_import);
-        assert_eq!(settings.preferences_to_save(), None);
+        assert_eq!(save(&mut settings), None);
 
         // Saving another preference keeps Live Import saved off.
         settings.allowed_sites = "https://optimizer.example".into();
-        assert!(!settings.preferences_to_save().unwrap().live_import);
+        assert!(!save(&mut settings).unwrap().live_import);
 
         settings.options.live_import = false;
-        assert_eq!(settings.preferences_to_save(), None);
+        assert_eq!(save(&mut settings), None);
         settings.options.live_import = true;
-        assert!(settings.preferences_to_save().unwrap().live_import);
+        assert!(save(&mut settings).unwrap().live_import);
+    }
+
+    #[test]
+    fn failed_write_retries_on_start_or_edit_and_keeps_launch_overrides_off_disk() {
+        let mut settings = Settings::new(Options {
+            live_import: true,
+            ..Options::default()
+        });
+        settings.start_on_launch = true;
+        let fail = |_: &Preferences| Err(io::Error::other("disk full"));
+        assert!(settings.save_with(fail).is_err());
+        assert_eq!(settings.saved, Preferences::default());
+        assert_eq!(save(&mut settings), None);
+        settings.run_options(&std::env::temp_dir()).unwrap();
+        let saved = save(&mut settings).unwrap();
+        assert!(saved.start_capture_on_launch);
+        assert!(!saved.live_import);
+
+        settings.options.live_import = false;
+        assert_eq!(save(&mut settings), None);
+        settings.options.live_import = true;
+        assert!(settings.save_with(fail).is_err());
+        assert_eq!(settings.saved, saved);
+        settings.close_with_game = true;
+        let retried = save(&mut settings).unwrap();
+        assert!(retried.close_with_game && retried.live_import);
     }
 
     #[test]
@@ -641,13 +748,30 @@ mod tests {
         let mut settings = Settings::new(Options::default());
         settings.record = true;
         settings.recording.set(PathBuf::new());
-        assert!(settings.recording_destination(&directory).is_err());
+        assert!(settings.run_options(&directory).is_err());
         settings.recording.set(directory.clone());
-        assert!(settings.recording_destination(&directory).is_err());
         assert!(settings.run_options(&directory).is_err());
         let validation = settings.validate(&directory);
         assert_eq!(validation.blocking, validation.recording);
         assert!(validation.recording.is_some());
+    }
+
+    #[test]
+    fn recording_problems_are_shown_beside_the_field() {
+        let directory = std::env::temp_dir();
+        let mut settings = Settings::new(Options::default());
+        settings.record = true;
+        for path in [
+            settings.out.resolved(&directory),
+            settings.log.resolved(&directory),
+            directory.join("zzz-missing-folder/capture.jsonl"),
+        ] {
+            settings.recording.set(path);
+            let validation = settings.validate(&directory);
+            assert!(validation.recording.is_some());
+            assert_eq!(validation.blocking, validation.recording);
+            assert!(validation.in_settings);
+        }
     }
 
     #[test]
@@ -672,15 +796,24 @@ mod tests {
         assert!(settings.validate(&directory).blocking.is_none());
         let next = settings.run_options(&directory).unwrap().record.unwrap();
         assert_eq!(next, directory.join("diagnostic.capture-4.jsonl"));
-        // The same create_new policy used by the capture still rejects races.
+        // Another process takes the suggested path before the next Start.
         std::fs::File::create_new(&next).unwrap();
-        assert!(std::fs::File::create_new(&next).is_err());
         assert_eq!(
             settings.run_options(&directory).unwrap().record.unwrap(),
             directory.join("diagnostic.capture-5.jsonl")
         );
         assert_eq!(std::fs::read(&base).unwrap(), b"previous recording");
         assert!(!reserved.exists());
+        assert!(settings.validate(&directory).blocking.is_none());
+        std::fs::write(&reserved, "previous export").unwrap();
+        let original = reserved.metadata().unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&reserved, readonly).unwrap();
+        let error = settings.run_options(&directory).unwrap_err();
+        std::fs::set_permissions(&reserved, original).unwrap();
+        assert!(error.contains("read-only"));
+        std::fs::remove_file(reserved).unwrap();
         for path in [base, second, next] {
             std::fs::remove_file(path).unwrap();
         }

@@ -61,7 +61,7 @@
       "direction": "server_to_client",
       "tab": "tab-4300",
       "origin": "http://localhost:4300",
-      "note": "Server sends complete validated snapshot representing state at seq 3.",
+      "note": "Server sends complete validated snapshot at seq 3 with known false gear flags and zero Agent Potential.",
       "message": {
         "protocolVersion": 1,
         "type": "snapshot",
@@ -77,6 +77,8 @@
         "discs": [
           {
             "id": "disc:100",
+            "lock": false,
+            "trash": false,
             "setKey": "WoodpeckerElectro",
             "slotKey": "1",
             "level": 15,
@@ -108,6 +110,7 @@
         "wengines": [
           {
             "id": "wengine:55",
+            "lock": false,
             "key": "LunarPleniluna",
             "level": 60,
             "modification": 5,
@@ -118,6 +121,7 @@
         "agents": [
           {
             "id": "Nekomata",
+            "potential": 0,
             "key": "Nekomata",
             "specialty": "attack",
             "level": 60,

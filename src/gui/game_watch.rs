@@ -65,7 +65,8 @@ impl GameWatch {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use std::time::Instant;
+    use crate::gui::tests::{TIMEOUT, wait_until};
+    use std::sync::mpsc;
 
     /// A watch fed `answers` in order, then "not running" forever.
     pub fn scripted(answers: Vec<io::Result<bool>>) -> GameWatch {
@@ -79,14 +80,7 @@ pub(super) mod tests {
     }
 
     pub fn wait_for_exit(watch: &GameWatch) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !watch.exited() {
-            assert!(
-                Instant::now() < deadline,
-                "the watch never saw the game exit"
-            );
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_until("game exit", || watch.exited());
     }
 
     #[test]
@@ -97,24 +91,35 @@ pub(super) mod tests {
 
     #[test]
     fn a_game_that_never_ran_or_a_failed_check_is_not_an_exit() {
-        let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = Arc::clone(&checks);
-        let mut answers = vec![Ok(true), Err(io::Error::other("snapshot failed"))].into_iter();
-        let flaky = GameWatch::spawn_with(
-            &egui::Context::default(),
-            Duration::from_millis(1),
-            move || {
-                counted.fetch_add(1, Ordering::Relaxed);
-                answers.next().unwrap_or(Ok(true))
-            },
-        )
-        .unwrap();
-        let never = scripted(Vec::new());
-        // Never "seen", so it keeps waiting; the flaky one keeps seeing the game.
-        while checks.load(Ordering::Relaxed) < 20 {
-            thread::sleep(Duration::from_millis(1));
+        for (answers, running) in [
+            (vec![Ok(false), Ok(false)], false),
+            (
+                vec![Ok(true), Err(io::Error::other("snapshot failed"))],
+                true,
+            ),
+        ] {
+            let (checked, processed) = mpsc::channel();
+            let mut checked = Some(checked);
+            let mut answers = answers.into_iter();
+            let watch = GameWatch::spawn_with(
+                &egui::Context::default(),
+                Duration::from_millis(1),
+                move || {
+                    if let Some(answer) = answers.next() {
+                        return answer;
+                    }
+                    // Reaching the next check proves the watch handled the entire script.
+                    if let Some(checked) = checked.take() {
+                        checked.send(()).unwrap();
+                    }
+                    Ok(running)
+                },
+            )
+            .unwrap();
+            processed
+                .recv_timeout(TIMEOUT)
+                .expect("watch stopped before processing the script");
+            assert!(!watch.exited());
         }
-        assert!(!never.exited());
-        assert!(!flaky.exited());
     }
 }

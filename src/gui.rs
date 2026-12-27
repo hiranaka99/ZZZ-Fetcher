@@ -78,10 +78,13 @@ pub fn launch(mut options: Options) -> Result<(), String> {
         native_options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            let desktop = review::prepare(
-                Desktop::new(options, cwd, Preferences::load()),
-                &cc.egui_ctx,
-            );
+            let (saved, warning) = Preferences::load();
+            let mut desktop = Desktop::new(options, cwd, saved);
+            if let Some(warning) = warning {
+                desktop.log_error(&warning);
+                desktop.notice = Some(warning);
+            }
+            let desktop = review::prepare(desktop, &cc.egui_ctx);
             Ok(Box::new(desktop))
         }),
     )
@@ -205,7 +208,7 @@ impl Desktop {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
-        if self.busy() || self.close_pending {
+        if self.busy() || self.close_pending || self.frozen_clock.is_some() {
             return;
         }
         let options = match self.settings.run_options(&self.cwd) {
@@ -300,23 +303,22 @@ impl Desktop {
         let time = ctx.input(|input| input.time);
         match std::mem::replace(&mut self.run, Run::Idle) {
             Run::Active(mut worker) => {
-                let prev_session = self.progress.live.as_ref().map(|live| live.capture_session);
-                self.progress = worker.progress();
-                let next_session = self.progress.live.as_ref().map(|live| live.capture_session);
-                if let (Some(prev), Some(next)) = (prev_session, next_session)
-                    && next > prev
-                    && prev > 0
+                let (ended, progress) = worker.poll(|event| self.log.push_event(event));
+                self.log.note_dropped(worker.take_dropped());
+                if self.progress.capture_session > 0
+                    && progress.capture_session > self.progress.capture_session
                 {
                     self.arrivals = Default::default();
                 }
-                self.elapsed = worker.elapsed();
+                self.progress = progress;
+                if self.frozen_clock.is_none() {
+                    self.elapsed = worker.elapsed();
+                }
                 for stop in Stop::ALL {
                     if view::reached(&self.progress, stop) {
                         self.arrive(stop, time);
                     }
                 }
-                let ended = worker.drain(|event| self.log.push_event(event));
-                self.log.note_dropped(worker.take_dropped());
                 if ended {
                     // The transcript is complete, so the result follows its
                     // final line, and joining cannot block the frame.
@@ -353,8 +355,8 @@ impl Desktop {
         } else {
             self.settings.validate(&self.cwd)
         };
-        if let Some(preferences) = self.settings.preferences_to_save()
-            && let Err(error) = preferences.save()
+        if self.frozen_clock.is_none()
+            && let Err(error) = self.settings.save_preferences()
         {
             self.notice = Some(format!("Cannot save settings for the next launch: {error}"));
         }
@@ -362,12 +364,26 @@ impl Desktop {
 }
 
 impl eframe::App for Desktop {
+    #[cfg(feature = "ui-review")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.frozen_clock.is_some() {
+            // Capture frame 12 at the same point in the arrival animation on slow renderers.
+            input.time = Some(ctx.cumulative_frame_nr() as f64 / 60.0);
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         review::capture_when_settled(ui.ctx());
+        self.show(ui);
+    }
+}
+
+impl Desktop {
+    fn show(&mut self, ui: &mut egui::Ui) {
         let compact = ui.available_width() < COMPACT_BELOW;
         egui::Panel::top("product_header")
             .resizable(false)
@@ -420,83 +436,158 @@ mod tests {
     use super::*;
     use crate::inventory::{LiveHealth, PerSection, Section};
     use crate::pipeline::{CaptureStage, LiveSnapshot};
-    use std::sync::{Arc, Mutex};
+    use crate::testutil::Flag;
+    use std::sync::{Arc, Mutex, atomic::Ordering, mpsc};
+    use std::time::Instant;
 
-    #[test]
-    fn poll_resets_arrivals_when_live_capture_session_advances() {
-        let ctx = egui::Context::default();
-        let opts = Options {
-            live_import: true,
+    pub(super) const TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// For conditions the desktop can only observe by polling.
+    #[track_caller]
+    pub(super) fn wait_until(description: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !ready() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    pub(super) fn desktop(live_import: bool) -> Desktop {
+        let options = Options {
+            live_import,
             ..Options::default()
         };
-        let mut desktop = Desktop::new(opts, std::env::temp_dir(), Preferences::default());
-        let shared = Arc::new(Mutex::new(None::<Arc<Mutex<CaptureSnapshot>>>));
-        let shared_clone = Arc::clone(&shared);
+        Desktop::new(options, std::env::temp_dir(), Preferences::default())
+    }
 
-        let worker = Worker::spawn(&ctx, move |job| {
-            *shared_clone.lock().unwrap() = Some(Arc::clone(&job.progress));
-            *job.progress.lock().unwrap() = CaptureSnapshot {
+    impl Desktop {
+        pub(super) fn start_test_run(
+            &mut self,
+            ctx: &egui::Context,
+            initial: CaptureSnapshot,
+        ) -> (Arc<Mutex<CaptureSnapshot>>, Flag) {
+            self.dismiss_walkthrough();
+            let (ready, initialized) = mpsc::channel();
+            let cleaned = Flag::default();
+            let done = cleaned.clone();
+            let worker = Worker::spawn(ctx, move |job| {
+                *job.progress.lock().unwrap() = initial;
+                ready.send(job.progress).unwrap();
+                wait_until("Stop", || job.stop.load(Ordering::Relaxed));
+                done.set(true);
+                Completion {
+                    result: Err("stopped".into()),
+                    log_error: None,
+                }
+            })
+            .unwrap();
+            self.run = Run::Active(worker);
+            let progress = initialized
+                .recv_timeout(TIMEOUT)
+                .expect("initialize progress");
+            self.poll(ctx);
+            (progress, cleaned)
+        }
+
+        pub(super) fn poll_to_end(&mut self, ctx: &egui::Context) {
+            wait_until("capture completion", || {
+                self.poll(ctx);
+                !self.busy()
+            });
+        }
+    }
+
+    #[test]
+    fn both_layouts_offer_help_before_and_after_capture_only() {
+        for size in [MIN_WINDOW_SIZE, DEFAULT_WINDOW_SIZE] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            ctx.enable_accesskit();
+            let check = |desktop: &mut Desktop, disabled, expected| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| desktop.show(ui));
+                let tree = output.platform_output.accesskit_update.take().unwrap();
+                output.drop_without_applying_deltas();
+                let (_, help) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == egui::Role::Link && node.label() == Some("How it works")
+                    })
+                    .expect("walkthrough link");
+                assert_eq!(help.is_disabled(), disabled);
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, node)| node.value() == Some(expected)),
+                    "missing {expected} at {size:?}"
+                );
+            };
+            let mut desktop = desktop(false);
+            check(&mut desktop, false, "How a capture works");
+            desktop.start_test_run(&ctx, CaptureSnapshot::default());
+            check(
+                &mut desktop,
+                true,
+                "Login: Starting. Stay on the login screen",
+            );
+            desktop.request_stop();
+            check(&mut desktop, true, "Stopping safely");
+            desktop.poll_to_end(&ctx);
+            check(&mut desktop, false, "Capture could not finish");
+        }
+    }
+
+    #[test]
+    fn a_new_login_resets_arrivals_in_file_and_live_import_runs() {
+        for live_import in [false, true] {
+            let ctx = egui::Context::default();
+            let mut desktop = desktop(live_import);
+            let live = live_import.then(|| LiveSnapshot {
+                endpoint: "ws://127.0.0.1:23314/ws".into(),
+                health: LiveHealth::Live,
+                active_origin: None,
+                standby_clients: 0,
+                published_seq: 1,
+                has_backup_candidate: true,
+            });
+            let first = CaptureSnapshot {
+                capture_session: 1,
                 stage: CaptureStage::Complete,
                 sections: PerSection {
                     discs: Some(1),
                     agents: Some(1),
                     wengines: Some(1),
                 },
-                live: Some(LiveSnapshot {
-                    endpoint: "ws://127.0.0.1:23314/ws".into(),
-                    health: LiveHealth::Live,
-                    active_origin: None,
-                    standby_clients: 0,
-                    capture_session: 1,
-                    published_seq: 1,
-                    has_backup_candidate: true,
+                live: live.clone(),
+            };
+            let (progress, _) = desktop.start_test_run(&ctx, first);
+            let discs = Stop::Section(Section::Discs).index();
+            let login = Stop::Login.index();
+            assert!(desktop.arrivals[discs].is_some());
+            let first_login = desktop.arrivals[login].unwrap().at;
+            let second_login = first_login + Duration::from_secs(60);
+            desktop.frozen_clock = Some(second_login);
+            *progress.lock().unwrap() = CaptureSnapshot {
+                capture_session: 2,
+                stage: CaptureStage::RecoveringKey,
+                sections: PerSection::default(),
+                live: live.map(|live| LiveSnapshot {
+                    health: LiveHealth::RecoveringKey,
+                    published_seq: 0,
+                    has_backup_candidate: false,
+                    ..live
                 }),
             };
-            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Completion {
-                result: Err("stopped".into()),
-                log_error: None,
-            }
-        })
-        .unwrap();
-        desktop.run_live_import = true;
-        desktop.run = Run::Active(worker);
-
-        let progress_handle = loop {
-            if let Some(handle) = shared.lock().unwrap().clone() {
-                break handle;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
-
-        desktop.poll(&ctx);
-        assert!(desktop.arrivals[Stop::Section(Section::Discs).index()].is_some());
-        assert!(desktop.arrivals[Stop::Login.index()].is_some());
-
-        // Advance capture_session from 1 -> 2 on a new login.
-        *progress_handle.lock().unwrap() = CaptureSnapshot {
-            stage: CaptureStage::RecoveringKey,
-            sections: PerSection::default(),
-            live: Some(LiveSnapshot {
-                endpoint: "ws://127.0.0.1:23314/ws".into(),
-                health: LiveHealth::RecoveringKey,
-                active_origin: None,
-                standby_clients: 0,
-                capture_session: 2,
-                published_seq: 0,
-                has_backup_candidate: false,
-            }),
-        };
-        desktop.poll(&ctx);
-        assert!(desktop.arrivals[Stop::Login.index()].is_some());
-        assert!(desktop.arrivals[Stop::Section(Section::Discs).index()].is_none());
-
-        desktop.request_stop();
-        while desktop.busy() {
             desktop.poll(&ctx);
-            std::thread::sleep(Duration::from_millis(5));
+            assert_eq!(desktop.arrivals[login].unwrap().at, second_login);
+            assert!(desktop.arrivals[discs].is_none());
         }
     }
 
@@ -529,26 +620,8 @@ mod tests {
     #[test]
     fn the_game_exiting_stops_the_capture_and_then_closes_the_window() {
         let ctx = egui::Context::default();
-        let mut desktop = Desktop::new(
-            Options::default(),
-            std::env::temp_dir(),
-            Preferences::default(),
-        );
-        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stopped_clone = Arc::clone(&stopped);
-        let worker = Worker::spawn(&ctx, move |job| {
-            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            stopped_clone.store(true, std::sync::atomic::Ordering::Release);
-            Completion {
-                result: Err("stopped".into()),
-                log_error: None,
-            }
-        })
-        .unwrap();
-        desktop.run = Run::Active(worker);
-        desktop.poll(&ctx);
+        let mut desktop = desktop(false);
+        let (_, cleaned) = desktop.start_test_run(&ctx, CaptureSnapshot::default());
         assert!(!desktop.close_pending);
 
         let watch = game_watch::tests::scripted(vec![Ok(true)]);
@@ -557,11 +630,8 @@ mod tests {
         desktop.game_watch = Some(watch);
         desktop.poll(&ctx);
         assert!(desktop.close_pending);
-        while desktop.busy() {
-            desktop.poll(&ctx);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+        desktop.poll_to_end(&ctx);
+        assert!(cleaned.get());
         // No new capture can start while the window is closing.
         desktop.start(&ctx);
         assert!(!desktop.busy());
@@ -586,27 +656,9 @@ mod tests {
     #[test]
     fn dropping_desktop_during_active_run_requests_stop_and_waits_for_cleanup() {
         let ctx = egui::Context::default();
-        let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let cleaned_clone = Arc::clone(&cleaned);
-        let opts = Options {
-            live_import: true,
-            ..Options::default()
-        };
-        let mut desktop = Desktop::new(opts, std::env::temp_dir(), Preferences::default());
-        let worker = Worker::spawn(&ctx, move |job| {
-            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-            cleaned_clone.store(true, std::sync::atomic::Ordering::Release);
-            Completion {
-                result: Err("stopped".into()),
-                log_error: None,
-            }
-        })
-        .unwrap();
-        desktop.run = Run::Active(worker);
+        let mut desktop = desktop(true);
+        let (_, cleaned) = desktop.start_test_run(&ctx, CaptureSnapshot::default());
         drop(desktop);
-        assert!(cleaned.load(std::sync::atomic::Ordering::Acquire));
+        assert!(cleaned.get());
     }
 }

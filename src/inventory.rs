@@ -250,6 +250,62 @@ impl Inventory {
         }
     }
 
+    /// Before applying a live notification, check all touched sections. A map
+    /// insertion would otherwise hide conflicting values for the same item.
+    fn sync_changes(&self, update: &SyncUpdate) -> Result<bool, Section> {
+        fn changed<T: Eq>(
+            section: Section,
+            current: Option<&BTreeMap<u32, T>>,
+            items: &[T],
+            removed: &[u32],
+            id_of: impl Fn(&T) -> u32,
+        ) -> Result<bool, Section> {
+            // As in apply(), a partial update cannot supply a missing section.
+            let Some(current) = current else {
+                return Ok(false);
+            };
+            let mut upserts = BTreeMap::new();
+            let mut changed = false;
+            for item in items {
+                let id = id_of(item);
+                if upserts.insert(id, item).is_some_and(|prev| prev != item) {
+                    return Err(section);
+                }
+                changed |= current.get(&id) != Some(item);
+            }
+            for id in removed {
+                if upserts.contains_key(id) {
+                    return Err(section);
+                }
+                changed |= current.contains_key(id);
+            }
+            Ok(changed)
+        }
+
+        let discs = changed(
+            Section::Discs,
+            self.discs.as_ref(),
+            &update.discs,
+            &update.removed_discs,
+            |d| d.uid,
+        )?;
+        let wengines = changed(
+            Section::Wengines,
+            self.wengines.as_ref(),
+            &update.wengines,
+            &update.removed_wengines,
+            |w| w.uid,
+        )?;
+        let agents = changed(
+            Section::Agents,
+            self.agents.as_ref(),
+            &update.agents,
+            &[],
+            |a| a.id,
+        )?;
+        Ok(discs || wengines || agents)
+    }
+
     /// Item count per section; `None` until that section's response arrives.
     pub fn coverage(&self) -> PerSection<Option<usize>> {
         PerSection {

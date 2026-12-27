@@ -64,17 +64,7 @@ pub struct CharacterMetadata {
     pub key: String,
     pub specialty: Specialty,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Specialty {
-    Attack,
-    Stun,
-    Anomaly,
-    Support,
-    Defense,
-    Rupture,
-    Armorer,
-}
+pub use live_import_contract::Specialty;
 
 impl IdMaps {
     /// The embedded ID maps, parsed once.

@@ -53,27 +53,14 @@ pub enum ProtoError {
 }
 
 struct Cursor<'a> {
-    data: &'a [u8],
-    pos: usize,
+    remaining: &'a [u8],
 }
 
 impl<'a> Cursor<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
-    }
-
-    fn remaining(&self) -> usize {
-        self.data.len() - self.pos
-    }
-
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.pos.checked_add(n)?;
-        if end > self.data.len() {
-            return None;
-        }
-        let out = &self.data[self.pos..end];
-        self.pos = end;
-        Some(out)
+        let (prefix, rest) = self.remaining.split_at_checked(n)?;
+        self.remaining = rest;
+        Some(prefix)
     }
 
     fn read_varint(&mut self) -> Result<u64, ProtoError> {
@@ -106,20 +93,14 @@ impl<'a> Cursor<'a> {
 /// groups and invalid wire types — mirroring how the reference scanner uses
 /// `UnknownFieldSet::ParseFromArray` as a validity check.
 pub fn parse_strict(data: &[u8]) -> Result<Vec<UfsField>, ProtoError> {
-    let mut cur = Cursor::new(data);
-    let mut out = Vec::new();
-    parse_level(&mut cur, &mut out, None, 0)?;
-    if cur.remaining() != 0 {
-        return Err(ProtoError::TruncatedField);
-    }
-    Ok(out)
+    parse_level(&mut Cursor { remaining: data }, None, 0)
 }
 
 /// Parse a proto3 packed repeated varint byte slice into raw `u64` values.
 pub fn parse_packed_varints(data: &[u8]) -> Result<Vec<u64>, ProtoError> {
-    let mut cur = Cursor::new(data);
+    let mut cur = Cursor { remaining: data };
     let mut values = Vec::new();
-    while cur.remaining() > 0 {
+    while !cur.remaining.is_empty() {
         values.push(cur.read_varint()?);
     }
     Ok(values)
@@ -127,68 +108,47 @@ pub fn parse_packed_varints(data: &[u8]) -> Result<Vec<u64>, ProtoError> {
 
 fn parse_level(
     cur: &mut Cursor,
-    out: &mut Vec<UfsField>,
     group: Option<u32>,
     depth: usize,
-) -> Result<(), ProtoError> {
+) -> Result<Vec<UfsField>, ProtoError> {
     if depth > 100 {
         return Err(ProtoError::NestingLimit);
     }
-    loop {
-        if cur.remaining() == 0 {
-            return if group.is_some() {
-                Err(ProtoError::UnterminatedGroup)
-            } else {
-                Ok(())
-            };
-        }
-
+    let mut out = Vec::new();
+    while !cur.remaining.is_empty() {
         let (number, wire_type) = cur.read_tag()?;
-        match wire_type {
-            0 => out.push(UfsField {
-                number,
-                value: FieldValue::Varint(cur.read_varint()?),
-            }),
+        let value = match wire_type {
+            0 => FieldValue::Varint(cur.read_varint()?),
             1 => {
                 let b = cur.take(8).ok_or(ProtoError::TruncatedField)?;
-                out.push(UfsField {
-                    number,
-                    value: FieldValue::Fixed64(u64::from_le_bytes(b.try_into().unwrap())),
-                });
+                FieldValue::Fixed64(u64::from_le_bytes(b.try_into().unwrap()))
             }
             2 => {
                 let len =
                     usize::try_from(cur.read_varint()?).map_err(|_| ProtoError::TruncatedField)?;
                 let b = cur.take(len).ok_or(ProtoError::TruncatedField)?;
-                out.push(UfsField {
-                    number,
-                    value: FieldValue::Bytes(b.to_vec()),
-                });
+                FieldValue::Bytes(b.to_vec())
             }
-            3 => {
-                let mut nested = Vec::new();
-                parse_level(cur, &mut nested, Some(number), depth + 1)?;
-                out.push(UfsField {
-                    number,
-                    value: FieldValue::Group(nested),
-                });
-            }
+            3 => FieldValue::Group(parse_level(cur, Some(number), depth + 1)?),
             4 => {
                 return match group {
-                    Some(expected) if expected == number => Ok(()),
+                    Some(expected) if expected == number => Ok(out),
                     Some(_) => Err(ProtoError::MismatchedGroup),
                     None => Err(ProtoError::UnexpectedEndGroup),
                 };
             }
             5 => {
                 let b = cur.take(4).ok_or(ProtoError::TruncatedField)?;
-                out.push(UfsField {
-                    number,
-                    value: FieldValue::Fixed32(u32::from_le_bytes(b.try_into().unwrap())),
-                });
+                FieldValue::Fixed32(u32::from_le_bytes(b.try_into().unwrap()))
             }
             wt => return Err(ProtoError::BadWireType(wt)),
-        }
+        };
+        out.push(UfsField { number, value });
+    }
+    if group.is_some() {
+        Err(ProtoError::UnterminatedGroup)
+    } else {
+        Ok(out)
     }
 }
 
@@ -286,7 +246,7 @@ impl UfsField {
         }
     }
 
-    /// The varint value of a field truncated to `u32`, if this is one.
+    /// The varint value if it fits in a `u32`.
     #[must_use]
     pub fn as_u32(&self) -> Option<u32> {
         self.as_varint().and_then(|v| u32::try_from(v).ok())
@@ -385,6 +345,7 @@ mod tests {
         write_varint(&mut v, u64::MAX);
         let fields = parse_strict(&v).unwrap();
         assert_eq!(get_varint(&fields, 3), Some(u64::MAX));
+        assert_eq!(fields[0].as_u32(), None);
     }
 
     #[test]
@@ -434,10 +395,12 @@ mod tests {
 
     #[test]
     fn rejects_length_overrun() {
-        let mut v = Vec::new();
-        write_tag(&mut v, 1, 2);
-        write_varint(&mut v, 100); // claims 100 bytes, provides none
-        assert!(parse_strict(&v).is_err());
+        for len in [100, u64::MAX] {
+            let mut v = Vec::new();
+            write_tag(&mut v, 1, 2);
+            write_varint(&mut v, len);
+            assert!(matches!(parse_strict(&v), Err(ProtoError::TruncatedField)));
+        }
     }
 
     #[test]
@@ -451,9 +414,14 @@ mod tests {
 
     #[test]
     fn rejects_unbalanced_group() {
-        let mut v = Vec::new();
-        write_tag(&mut v, 1, 3); // start group
-        assert!(parse_strict(&v).is_err());
+        assert!(matches!(
+            parse_strict(&[0x0b]),
+            Err(ProtoError::UnterminatedGroup)
+        ));
+        assert!(matches!(
+            parse_strict(&[0x0c]),
+            Err(ProtoError::UnexpectedEndGroup)
+        ));
     }
 
     #[test]
@@ -463,8 +431,11 @@ mod tests {
         write_tag(&mut v, 2, 0);
         write_varint(&mut v, 9);
         write_tag(&mut v, 1, 4); // end group 1
+        write_tag(&mut v, 3, 0);
+        write_varint(&mut v, 7);
         let fields = parse_strict(&v).unwrap();
-        assert_eq!(fields.len(), 1);
+        assert_eq!(fields.len(), 2);
+        assert_eq!(get_varint(&fields, 3), Some(7));
         match &fields[0].value {
             FieldValue::Group(nested) => assert_eq!(get_varint(nested, 2), Some(9)),
             other => panic!("expected group, got {other:?}"),

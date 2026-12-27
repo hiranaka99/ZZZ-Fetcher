@@ -74,11 +74,18 @@ const STEPS: [(&str, &str); 3] = [
     ),
     (
         "Export JSON or stream with Live Import",
-        "File mode saves a ZOD JSON once all three sections arrive. Turn on Live Import to keep Zenless Optimizer updated until Stop, then save a backup.",
+        "File mode saves a ZOD JSON once all three sections arrive. Live Import keeps Zenless Optimizer updated until Stop and saves a backup if the validated inventory has items.",
     ),
 ];
 
 impl Desktop {
+    fn has_backup_candidate(&self) -> bool {
+        self.progress
+            .live
+            .as_ref()
+            .is_some_and(|live| live.has_backup_candidate)
+    }
+
     fn guidance(&self) -> Guidance {
         if let Run::Active(worker) = &self.run
             && !worker.stopping()
@@ -94,15 +101,10 @@ impl Desktop {
         let (status, color, next_step) = match &self.run {
             Run::Active(worker) if worker.stopping() => {
                 if self.run_live_import {
-                    let has_backup = self
-                        .progress
-                        .live
-                        .as_ref()
-                        .is_some_and(|live| live.has_backup_candidate);
                     (
                         "Stopping Live Import",
                         TEXT,
-                        if has_backup {
+                        if self.has_backup_candidate() {
                             "Closing WebSocket server and saving this capture session's validated ZOD backup."
                         } else {
                             "Closing WebSocket server and finishing cleanup. Any existing export file stays untouched."
@@ -138,10 +140,15 @@ impl Desktop {
                         SUCCESS,
                         "Check Settings → Live Import in Zenless Optimizer. Link your database once for automatic updates. Look for the Live status.",
                     ),
-                    LiveHealth::Live => (
+                    LiveHealth::Live if live.has_backup_candidate => (
                         "Live Import ready",
                         SUCCESS,
                         "Validated inventory ready. Open Zenless Optimizer to sync, or choose Stop capture to save a ZOD backup.",
+                    ),
+                    LiveHealth::Live => (
+                        "Live Import ready",
+                        SUCCESS,
+                        "Open Zenless Optimizer to sync. The inventory is empty, so Stop leaves any existing export file untouched.",
                     ),
                     LiveHealth::OutOfDate { .. } => (
                         "Live Import out of date",
@@ -259,8 +266,8 @@ impl Desktop {
     }
 
     /// The board, one row per stage, as the current run stands.
-    fn rows(&self) -> Vec<Row> {
-        Stop::ALL.into_iter().map(|stop| self.row(stop)).collect()
+    fn rows(&self) -> [Row; Stop::ALL.len()] {
+        Stop::ALL.map(|stop| self.row(stop))
     }
 
     fn row(&self, stop: Stop) -> Row {
@@ -283,14 +290,7 @@ impl Desktop {
             },
             Run::Active(_) if reached => arrived,
             Run::Active(worker) if worker.stopping() => match stop {
-                Stop::Export
-                    if self.run_live_import
-                        && self
-                            .progress
-                            .live
-                            .as_ref()
-                            .is_some_and(|live| live.has_backup_candidate) =>
-                {
+                Stop::Export if self.run_live_import && self.has_backup_candidate() => {
                     (Mark::Now, "Saving", None, None)
                 }
                 _ => waiting("Waiting"),
@@ -321,24 +321,21 @@ impl Desktop {
                     Some("Arrives automatically during login".to_owned()),
                 ),
                 (Stop::Export, CaptureStage::Complete) if self.run_live_import => {
-                    if self
-                        .progress
-                        .live
-                        .as_ref()
-                        .is_some_and(|live| !live.has_backup_candidate)
-                    {
-                        (
-                            Mark::Missing,
-                            "Not available",
-                            None,
-                            Some("Requires a verified complete snapshot for ZOD backup".to_owned()),
-                        )
-                    } else {
+                    if self.has_backup_candidate() {
                         (
                             Mark::Waiting,
                             "On Stop",
                             None,
                             Some("Saves validated ZOD backup when stopped".to_owned()),
+                        )
+                    } else {
+                        (
+                            Mark::Missing,
+                            "Not available",
+                            None,
+                            Some(
+                                "Requires a validated inventory with at least one item".to_owned(),
+                            ),
                         )
                     }
                 }
@@ -380,7 +377,7 @@ impl Desktop {
             stop,
             mark,
             status,
-            arrived_at: self.arrivals[stop.index()].map(|arrival| arrival.at),
+            arrival: self.arrivals[stop.index()],
             count,
             detail,
         }
@@ -647,8 +644,12 @@ impl Desktop {
 
     fn walkthrough_link(&mut self, ui: &mut egui::Ui) {
         if ui
-            .link("How it works")
+            .add_enabled(
+                !self.busy() && !self.close_pending,
+                egui::Link::new("How it works"),
+            )
             .on_hover_text("Show the three steps of a capture.")
+            .on_disabled_hover_text("Available after capture ends.")
             .clicked()
         {
             self.walkthrough_open = true;
@@ -684,7 +685,7 @@ impl Desktop {
                         .out
                         .edit_filename(ui, "Export file", Picker::Export, &self.cwd);
                     ui.label(helper_text(if self.settings.options.live_import {
-                        "One ZOD backup saved on Stop if valid."
+                        "Stop saves a ZOD backup if the validated inventory has items."
                     } else {
                         "Saved only when inventory is available."
                     }));
@@ -860,30 +861,20 @@ impl Desktop {
             ui.add(egui::Label::new(helper_text(notice).color(WARNING)).wrap());
         }
         ui.add_space(if compact { 4.0 } else { 8.0 });
-        let lit: Vec<_> = self
-            .arrivals
-            .iter()
-            .map(|arrival| arrival.and_then(|arrival| arrival.lit))
-            .collect();
         let metrics = if compact {
             Metrics::COMPACT
         } else {
             Metrics::WIDE
         };
-        ui.scope(|ui| board::show(ui, &self.rows(), metrics, &lit));
+        ui.scope(|ui| board::show(ui, &self.rows(), metrics));
         if matches!(self.run, Run::Active(_))
             && let Some(live) = self.progress.live.as_ref()
         {
-            let lines = live_status_lines(live, &self.run_sites);
-            if !lines.is_empty() {
-                ui.add_space(6.0);
-            }
-            for (mark, color, text) in lines {
-                ui.horizontal_top(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 18.0), egui::Sense::hover());
-                    board::paint_mark(ui.painter(), rect.center(), 5.0, mark);
-                    ui.add(egui::Label::new(helper_text(text).color(color)).wrap());
-                });
+            ui.add_space(6.0);
+            for (mark, color, text) in
+                live_status_lines(live, self.progress.capture_session, &self.run_sites)
+            {
+                board_note(ui, mark, color, text);
             }
         }
         if let Run::Saved(report) = &self.run {
@@ -892,11 +883,7 @@ impl Desktop {
                 ui.add_space(6.0);
             }
             for note in notes {
-                ui.horizontal_top(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 18.0), egui::Sense::hover());
-                    board::paint_mark(ui.painter(), rect.center(), 5.0, Mark::Missing);
-                    ui.add(egui::Label::new(helper_text(note).color(WARNING)).wrap());
-                });
+                board_note(ui, Mark::Missing, WARNING, note);
             }
         }
     }
@@ -962,7 +949,7 @@ impl Desktop {
         ui.add_space(4.0);
         if ui
             .add_sized([96.0, 32.0], egui::Button::new(theme::action("Got it")))
-            .on_hover_text("Reopen this any time from How it works.")
+            .on_hover_text("Reopen this from How it works when capture is idle.")
             .clicked()
         {
             self.dismiss_walkthrough();
@@ -1053,8 +1040,20 @@ impl Desktop {
     }
 }
 
-/// Live Import connection, health, and recovery lines shown on the board while active.
-fn live_status_lines(live: &LiveSnapshot, sites: &str) -> Vec<(Mark, Color32, String)> {
+fn board_note(ui: &mut egui::Ui, mark: Mark, color: Color32, text: String) {
+    ui.horizontal_top(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 18.0), egui::Sense::hover());
+        board::paint_mark(ui.painter(), rect.center(), 5.0, mark);
+        ui.add(egui::Label::new(helper_text(text).color(color)).wrap());
+    });
+}
+
+/// Live Import connection and health shown on the board while active.
+fn live_status_lines(
+    live: &LiveSnapshot,
+    capture_session: u64,
+    sites: &str,
+) -> [(Mark, Color32, String); 2] {
     let connection = if let Some(origin) = &live.active_origin {
         let text = if live.standby_clients > 0 {
             format!(
@@ -1076,14 +1075,20 @@ fn live_status_lines(live: &LiveSnapshot, sites: &str) -> Vec<(Mark, Color32, St
         )
     };
     let health = match &live.health {
-        LiveHealth::Live => (
+        LiveHealth::Live => {
+            let backup = if live.has_backup_candidate {
+                "ZOD backup ready for Stop"
+            } else {
+                "Empty inventory · Stop will leave the export file untouched"
+            };
+            (
             Mark::Arrived,
             TEXT,
             format!(
-                "Capture session {} ready (seq {}) · Closing browser leaves capture running · ZOD backup ready for Stop",
-                live.capture_session, live.published_seq
+                "Capture session {capture_session} ready (seq {}) · Closing browser leaves capture running · {backup}",
+                live.published_seq
             ),
-        ),
+        )},
         LiveHealth::OutOfDate { reason, detail, .. } => {
             let backup = if live.has_backup_candidate {
                 " Earlier validated snapshot from this login will be saved on Stop."
@@ -1107,18 +1112,16 @@ fn live_status_lines(live: &LiveSnapshot, sites: &str) -> Vec<(Mark, Color32, St
             "Unverifiable account — live sync and backup disabled for this login. Turn off Live Import and run a standard JSON export.".to_owned(),
         ),
         LiveHealth::WaitingForLogin | LiveHealth::RecoveringKey | LiveHealth::CollectingInventory => {
-            let text = if live.capture_session > 0 {
-                format!(
-                    "Capture session {} · Closing browser leaves capture running; Stop saves one validated ZOD backup once ready.",
-                    live.capture_session
-                )
+            let message = "Closing browser leaves capture running · Stop saves a backup if the validated inventory has items.";
+            let text = if capture_session > 0 {
+                format!("Capture session {capture_session} · {message}")
             } else {
-                "Closing browser leaves capture running; Stop capture saves one validated ZOD backup once a complete login arrives.".to_owned()
+                message.to_owned()
             };
             (Mark::Waiting, MUTED, text)
         }
     };
-    vec![connection, health]
+    [connection, health]
 }
 
 /// Anything about a saved export that the user should read before importing it.
@@ -1193,15 +1196,14 @@ fn seconds<Num: egui::emath::Numeric>(ui: &mut egui::Ui, label: &str, value: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::tests::desktop;
     use crate::inventory::PerSection;
-    use crate::preferences::Preferences;
 
     #[test]
     fn a_stage_is_reached_only_once_the_snapshot_says_so() {
         let mut progress = CaptureSnapshot {
             stage: CaptureStage::WaitingForLogin,
-            sections: PerSection::default(),
-            live: None,
+            ..CaptureSnapshot::default()
         };
         assert!(Stop::ALL.into_iter().all(|stop| !reached(&progress, stop)));
         progress.stage = CaptureStage::RecoveringKey;
@@ -1238,13 +1240,7 @@ mod tests {
                 .any(|(_, body)| body.contains("without opening inventory screens"))
         );
 
-        let cwd = std::env::temp_dir();
-        let opts = crate::run::Options {
-            live_import: true,
-            ..crate::run::Options::default()
-        };
-        let mut desktop = Desktop::new(opts, cwd, Preferences::default());
-        desktop.run_live_import = true;
+        let mut desktop = desktop(true);
         assert!(
             desktop
                 .guidance()
@@ -1258,12 +1254,11 @@ mod tests {
             health: LiveHealth::WaitingForLogin,
             active_origin: None,
             standby_clients: 0,
-            capture_session: 0,
             published_seq: 0,
             has_backup_candidate: false,
         };
         let sites = live_import_contract::describe_origins(&["https://optimizer.example".into()]);
-        let lines = live_status_lines(&waiting, &sites);
+        let lines = live_status_lines(&waiting, 0, &sites);
         assert!(lines[0].2.contains("ws://127.0.0.1:23314/ws"));
         assert!(lines[0].2.contains("localhost:4200"));
         assert!(lines[0].2.contains("https://hiranaka99.github.io"));
@@ -1280,25 +1275,24 @@ mod tests {
             health: LiveHealth::Live,
             active_origin: Some("http://localhost:4300".into()),
             standby_clients: 2,
-            capture_session: 1,
             published_seq: 3,
             has_backup_candidate: true,
         };
-        let live_lines = live_status_lines(&live, &sites);
+        let live_lines = live_status_lines(&live, 1, &sites);
         assert!(live_lines[0].2.contains("http://localhost:4300"));
         assert!(live_lines[0].2.contains("2 standby"));
-        assert!(live_lines[1].2.contains("seq 3"));
+        assert!(live_lines[1].2.contains("Capture session 1 ready (seq 3)"));
+        assert!(live_lines[1].2.contains("ZOD backup ready for Stop"));
 
         // OutOfDate points to logging in again
         let stale = LiveSnapshot {
             health: LiveHealth::OutOfDate {
                 reason: OutOfDateReason::CaptureLoss,
                 detail: "missed reads".into(),
-                requires_new_login: true,
             },
             ..live.clone()
         };
-        let stale_lines = live_status_lines(&stale, &sites);
+        let stale_lines = live_status_lines(&stale, 1, &sites);
         assert_eq!(stale_lines[1].0, Mark::Missing);
         assert!(stale_lines[1].2.contains("Log into the game again"));
 
@@ -1307,7 +1301,7 @@ mod tests {
             health: crate::testutil::unknown_agent_health(9999),
             ..live.clone()
         };
-        let (mark, _, text) = &live_status_lines(&outdated, &sites)[1];
+        let (mark, _, text) = &live_status_lines(&outdated, 1, &sites)[1];
         assert_eq!(*mark, Mark::Missing);
         assert!(text.starts_with("Out of date (unknown game items): Agent 9999. "));
         assert!(text.contains("will be saved on Stop"));
@@ -1319,7 +1313,7 @@ mod tests {
             has_backup_candidate: false,
             ..live.clone()
         };
-        let unv_lines = live_status_lines(&unverifiable, &sites);
+        let unv_lines = live_status_lines(&unverifiable, 1, &sites);
         assert!(unv_lines[1].2.contains("standard JSON export"));
 
         // Clean Stop in Live Import mode is not flagged as a partial-capture caveat
@@ -1342,22 +1336,15 @@ mod tests {
         // CollectingInventory row explains automatic delivery during login without opening screens,
         // and Export row waits on Stop during Live Import runs.
         let ctx = egui::Context::default();
-        let worker = super::super::worker::Worker::spawn(&ctx, |job| {
-            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            super::super::worker::Completion {
-                result: Err("stopped".into()),
-                log_error: None,
-            }
-        })
-        .unwrap();
-        desktop.run = Run::Active(worker);
-        desktop.progress = CaptureSnapshot {
-            stage: CaptureStage::CollectingInventory,
-            sections: PerSection::default(),
-            live: Some(waiting),
-        };
+        desktop.start_test_run(
+            &ctx,
+            CaptureSnapshot {
+                capture_session: 1,
+                stage: CaptureStage::CollectingInventory,
+                sections: PerSection::default(),
+                live: Some(waiting),
+            },
+        );
         let disc_row = desktop.row(Stop::Section(Section::Discs));
         assert_eq!(disc_row.status, "Receiving");
         assert_eq!(
@@ -1366,22 +1353,16 @@ mod tests {
         );
 
         desktop.progress = CaptureSnapshot {
+            capture_session: 1,
             stage: CaptureStage::Complete,
-            sections: PerSection {
-                discs: Some(1),
-                agents: Some(1),
-                wengines: Some(1),
-            },
+            sections: report.exported.map(Some),
             live: Some(LiveSnapshot {
-                health: LiveHealth::Live,
-                has_backup_candidate: true,
-                endpoint: "ws://127.0.0.1:23314/ws".into(),
                 active_origin: None,
                 standby_clients: 0,
-                capture_session: 1,
-                published_seq: 1,
+                ..live.clone()
             }),
         };
+        assert!(desktop.guidance().next_step.contains("save a ZOD backup"));
         let export_row = desktop.row(Stop::Export);
         assert_eq!(export_row.status, "On Stop");
         desktop.progress.live = Some(stale);
@@ -1404,66 +1385,54 @@ mod tests {
 
         // After a failed run the link needs a message that explains it: a
         // backup that could not be written is not about unknown items.
-        desktop.progress.live = Some(outdated.clone());
-        desktop.run = Run::Failed("cannot save export".into());
+        desktop.poll_to_end(&ctx);
+        desktop.progress.live = Some(outdated);
         assert!(!desktop.offers_update());
-        desktop.progress.live = Some(LiveSnapshot {
-            has_backup_candidate: false,
-            ..outdated
-        });
-        assert!(desktop.offers_update());
     }
 
     #[test]
-    fn live_import_export_row_marks_not_available_when_backup_candidate_is_missing() {
-        use crate::inventory::LiveHealth;
-        use crate::pipeline::LiveSnapshot;
-
+    fn empty_inventory_can_sync_but_stop_has_no_backup_even_after_an_unknown_item() {
         let ctx = egui::Context::default();
-        let opts = crate::run::Options {
-            live_import: true,
-            ..crate::run::Options::default()
+        let mut desktop = desktop(true);
+        let empty = LiveSnapshot {
+            endpoint: "ws://127.0.0.1:23314/ws".into(),
+            health: LiveHealth::Live,
+            active_origin: None,
+            standby_clients: 0,
+            published_seq: 1,
+            has_backup_candidate: false,
         };
-        let mut desktop = Desktop::new(opts, std::env::temp_dir(), Preferences::default());
-        let worker = super::super::worker::Worker::spawn(&ctx, |job| {
-            while !job.stop.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            super::super::worker::Completion {
-                result: Err("stopped".into()),
-                log_error: None,
-            }
-        })
-        .unwrap();
-        desktop.run_live_import = true;
-        desktop.run = Run::Active(worker);
-        desktop.progress = CaptureSnapshot {
-            stage: CaptureStage::Complete,
-            sections: PerSection {
-                discs: Some(1),
-                agents: Some(1),
-                wengines: Some(1),
-            },
-            live: Some(LiveSnapshot {
-                endpoint: "ws://127.0.0.1:23314/ws".into(),
-                health: LiveHealth::UnverifiableAccount,
-                active_origin: None,
-                standby_clients: 0,
+        let (progress, _) = desktop.start_test_run(
+            &ctx,
+            CaptureSnapshot {
                 capture_session: 1,
-                published_seq: 0,
-                has_backup_candidate: false,
-            }),
-        };
-
-        let export_row = desktop.row(Stop::Export);
-        assert_eq!(export_row.mark, Mark::Missing);
-        assert_eq!(export_row.status, "Not available");
-        assert_eq!(
-            export_row.detail.as_deref(),
-            Some("Requires a verified complete snapshot for ZOD backup")
+                stage: CaptureStage::Complete,
+                sections: PerSection::<usize>::default().map(Some),
+                live: Some(empty.clone()),
+            },
         );
+        let guidance = desktop.guidance();
+        assert_eq!(guidance.status, "Live Import ready");
+        assert!(guidance.next_step.contains("sync"));
+        assert!(!guidance.next_step.contains("save a ZOD backup"));
+        let [_, (mark, color, status)] = live_status_lines(&empty, 1, "");
+        assert_eq!((mark, color), (Mark::Arrived, TEXT));
+        assert!(status.contains("Empty inventory"));
+        assert!(!status.contains("backup ready"));
+        let export = desktop.row(Stop::Export);
+        assert_eq!(export.mark, Mark::Missing);
+        assert_eq!(export.status, "Not available");
+        assert!(export.detail.unwrap().contains("at least one item"));
 
+        progress.lock().unwrap().live.as_mut().unwrap().health =
+            crate::testutil::unknown_agent_health(9999);
+        desktop.poll(&ctx);
+        assert!(desktop.offers_update());
         desktop.request_stop();
         assert_eq!(desktop.row(Stop::Export).status, "Waiting");
+        assert!(desktop.guidance().next_step.contains("untouched"));
+        desktop.poll_to_end(&ctx);
+        assert!(matches!(desktop.run, Run::Failed(_)));
+        assert!(desktop.offers_update());
     }
 }

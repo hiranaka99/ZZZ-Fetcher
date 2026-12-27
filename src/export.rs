@@ -9,11 +9,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Substat {
-    pub key: Stat,
-    pub upgrades: u8,
-}
+pub use live_import_contract::LiveSubstat as Substat;
 
 #[derive(Debug, Serialize)]
 pub struct ZodDisc {
@@ -243,7 +239,6 @@ impl ValidatedWengine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedAgent {
     pub game_id: u32,
-    pub id: String,
     pub key: String,
     pub specialty: Specialty,
     pub level: u8,
@@ -262,6 +257,7 @@ impl ValidatedAgent {
     fn into_zod(self) -> ZodCharacter {
         ZodCharacter {
             equipped_engine: String::new(),
+            id: self.key.clone(),
             key: self.key,
             specialty: self.specialty,
             level: self.level,
@@ -274,7 +270,6 @@ impl ValidatedAgent {
             special: self.special,
             assist: self.assist,
             potential: self.potential,
-            id: self.id,
         }
     }
 }
@@ -311,6 +306,12 @@ impl InventoryDelta {
 }
 
 impl ValidatedInventory {
+    /// An empty snapshot is valid for Live Import but has no items to back up.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.agents.is_empty() && self.discs.is_empty() && self.wengines.is_empty()
+    }
+
     /// Convert this validated snapshot into a ZOD export (`lock`/`trash`
     /// fall back to ZOD's required scalar defaults only at serialization time).
     #[must_use]
@@ -363,7 +364,7 @@ impl ValidatedInventory {
                 .agents
                 .iter()
                 .filter(|(id, _)| !next.agents.contains_key(id))
-                .map(|(_, agent)| agent.id.clone())
+                .map(|(_, agent)| agent.key.clone())
                 .collect(),
         }
     }
@@ -426,15 +427,16 @@ impl UnknownItems {
         let wengines = wengines
             .values()
             .filter(|engine| {
-                !maps.wengines.contains_key(&engine.id) && Rarity::of_wengine(engine.id).is_some()
+                !maps.wengines.contains_key(&engine.id)
+                    && contract::wengine_rarity(engine.id).is_some()
             })
             .map(|engine| UnknownItem::Wengine(engine.id));
         let disc_sets = discs
             .values()
             .filter(|disc| {
                 !maps.disc_sets.contains_key(&disc.set_id())
-                    && Rarity::from_game(disc.rarity()).is_ok()
-                    && Slot::from_game(disc.slot()).is_ok()
+                    && contract::rarity_from_game(disc.rarity()).is_ok()
+                    && contract::slot_from_game(disc.slot()).is_ok()
             })
             .map(|disc| UnknownItem::DiscSet(disc.set_id()));
         Self::new(agents.chain(wengines).chain(disc_sets))
@@ -576,7 +578,7 @@ pub fn validate_inventory(
                     disc_uid: equip.uid,
                 });
             }
-            let slot = Slot::from_game(raw_disc.slot()).map_err(|detail| {
+            let slot = contract::slot_from_game(raw_disc.slot()).map_err(|detail| {
                 ValidationError::InvalidItem {
                     section: Section::Discs,
                     id: raw_disc.uid,
@@ -602,7 +604,7 @@ pub fn validate_inventory(
                 detail: "disc uid mismatch".into(),
             });
         }
-        let location = disc_locations.get(&disc.uid).cloned().unwrap_or_default();
+        let location = disc_locations.remove(&disc.uid).unwrap_or_default();
         let validated =
             validate_disc(disc, maps, location).map_err(|detail| ValidationError::InvalidItem {
                 section: Section::Discs,
@@ -621,10 +623,7 @@ pub fn validate_inventory(
                 detail: "W-Engine uid mismatch".into(),
             });
         }
-        let location = engine_locations
-            .get(&engine.uid)
-            .cloned()
-            .unwrap_or_default();
+        let location = engine_locations.remove(&engine.uid).unwrap_or_default();
         let validated = validate_wengine(engine, maps, location).map_err(|detail| {
             ValidationError::InvalidItem {
                 section: Section::Wengines,
@@ -651,25 +650,27 @@ pub fn build_zood(inventory: &Inventory, maps: &IdMaps, source: &str) -> (Zood, 
         Section::Agents,
         inventory.agents.iter().flatten(),
         |agent| {
-            let character = character(agent, maps)?;
+            let character = validate_character(agent, maps)?;
             for equip in &agent.dressed_equips {
                 disc_locations.insert(equip.uid, character.key.clone());
             }
             if agent.weapon_uid != 0 {
                 engine_locations.insert(agent.weapon_uid, character.key.clone());
             }
-            Ok(character)
+            Ok(character.into_zod())
         },
     );
-    let location =
-        |locations: &HashMap<u32, String>, uid| locations.get(&uid).cloned().unwrap_or_default();
     let discs = report.convert(Section::Discs, inventory.discs.iter().flatten(), |disc| {
-        drive_disc(disc, maps, location(&disc_locations, disc.uid))
+        let location = disc_locations.remove(&disc.uid).unwrap_or_default();
+        validate_disc(disc, maps, location).map(ValidatedDisc::into_zod)
     });
     let wengines = report.convert(
         Section::Wengines,
         inventory.wengines.iter().flatten(),
-        |engine| wengine(engine, maps, location(&engine_locations, engine.uid)),
+        |engine| {
+            let location = engine_locations.remove(&engine.uid).unwrap_or_default();
+            validate_wengine(engine, maps, location).map(ValidatedWengine::into_zod)
+        },
     );
     (
         Zood {
@@ -692,7 +693,6 @@ fn validate_character(agent: &AgentInfo, maps: &IdMaps) -> Result<ValidatedAgent
     let (level, promotion) = level_and_promotion(agent.level, agent.promotion.max(1) - 1)?;
     Ok(ValidatedAgent {
         game_id: agent.id,
-        id: metadata.key.clone(),
         key: metadata.key.clone(),
         specialty: metadata.specialty,
         level,
@@ -708,10 +708,6 @@ fn validate_character(agent: &AgentInfo, maps: &IdMaps) -> Result<ValidatedAgent
     })
 }
 
-fn character(agent: &AgentInfo, maps: &IdMaps) -> Result<ZodCharacter, String> {
-    validate_character(agent, maps).map(ValidatedAgent::into_zod)
-}
-
 fn validate_disc(
     disc: &DiscInfo,
     maps: &IdMaps,
@@ -721,8 +717,8 @@ fn validate_disc(
         .disc_sets
         .get(&disc.set_id())
         .ok_or("unknown disc set")?;
-    let rarity = Rarity::from_game(disc.rarity())?;
-    let slot_key = Slot::from_game(disc.slot())?;
+    let rarity = contract::rarity_from_game(disc.rarity())?;
+    let slot_key = contract::slot_from_game(disc.slot())?;
     let stats = disc_stats(disc, rarity, slot_key)?;
     Ok(ValidatedDisc {
         uid: disc.uid,
@@ -736,10 +732,6 @@ fn validate_disc(
         trash: disc.trash,
         substats: stats.substats,
     })
-}
-
-fn drive_disc(disc: &DiscInfo, maps: &IdMaps, location: String) -> Result<ZodDisc, String> {
-    validate_disc(disc, maps, location).map(ValidatedDisc::into_zod)
 }
 
 fn validate_wengine(
@@ -757,31 +749,52 @@ fn validate_wengine(
         phase: bounded("phase", engine.phase.max(1), 1, 5)?,
         location,
         lock: engine.lock,
-        rarity: Rarity::of_wengine(engine.id),
+        rarity: contract::wengine_rarity(engine.id),
     })
-}
-
-fn wengine(engine: &WeaponInfo, maps: &IdMaps, location: String) -> Result<ZodWengine, String> {
-    validate_wengine(engine, maps, location).map(ValidatedWengine::into_zod)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::data::{AgentSkill, DiscStat, DressedEquip};
-    fn build_zood(
-        agents: &[AgentInfo],
-        discs: &[DiscInfo],
-        wengines: &[WeaponInfo],
-        maps: &IdMaps,
-        source: &str,
-    ) -> (Zood, ExportReport) {
+
+    fn full_inventory(
+        agents: Vec<AgentInfo>,
+        discs: Vec<DiscInfo>,
+        wengines: Vec<WeaponInfo>,
+    ) -> Inventory {
         use crate::inventory::InventoryEvent;
         let mut inventory = Inventory::default();
-        inventory.apply(InventoryEvent::Agents(agents.to_vec()));
-        inventory.apply(InventoryEvent::Discs(discs.to_vec()));
-        inventory.apply(InventoryEvent::Wengines(wengines.to_vec()));
-        super::build_zood(&inventory, maps, source)
+        inventory.apply(InventoryEvent::Agents(agents));
+        inventory.apply(InventoryEvent::Discs(discs));
+        inventory.apply(InventoryEvent::Wengines(wengines));
+        inventory
+    }
+
+    fn valid_disc(uid: u32, slot: u32) -> DiscInfo {
+        let main = match slot {
+            1 => 11103,
+            2 => 12103,
+            3 => 13103,
+            _ => 11102,
+        };
+        disc(
+            uid,
+            31040 + slot,
+            main,
+            &[(20103, 2), (21103, 1), (12102, 2), (13102, 3)],
+        )
+    }
+
+    fn valid_wengine(uid: u32) -> WeaponInfo {
+        WeaponInfo {
+            lock: None,
+            id: 12001,
+            uid,
+            level: 60,
+            phase: 5,
+            modification: 5,
+        }
     }
 
     fn agent(id: u32, weapon_uid: u32, disc_uids: &[u32]) -> AgentInfo {
@@ -829,31 +842,24 @@ mod tests {
     #[test]
     fn builds_full_export() {
         let maps = IdMaps::get();
-        let agents = vec![agent(1021, 55, &[100, 101])];
-        let discs = vec![disc(
-            100,
-            31041,
-            11103,
-            &[(20103, 2), (12102, 1), (13103, 2), (13102, 3)],
-        )];
-        let wengines = vec![WeaponInfo {
-            lock: None,
-            id: 12001,
-            uid: 55,
-            level: 60,
-            phase: 5,
-            modification: 5,
-        }];
-
-        let (zood, report) = build_zood(&agents, &discs, &wengines, maps, "zzz-fetcher");
+        let inventory = full_inventory(
+            vec![agent(1021, 55, &[100, 101])],
+            vec![valid_disc(100, 1)],
+            vec![valid_wengine(55)],
+        );
+        let (zood, report) = build_zood(&inventory, maps, "zzz-fetcher");
         assert!(report.messages.is_empty(), "{:?}", report.messages);
 
         let char_ = &zood.characters;
         assert_eq!(char_.len(), 1);
-        assert_eq!(char_[0].key, "Nekomata");
-        assert_eq!(serde_json::to_value(char_[0].specialty).unwrap(), "attack");
-        assert_eq!(char_[0].promotion, 5); // game 6 -> optimizer 5
-        assert_eq!(char_[0].core, 4); // skill(4)=5 -> 5-1
+        assert_eq!(
+            serde_json::to_string(&char_[0]).unwrap(),
+            concat!(
+                r#"{"equippedEngine":"","key":"Nekomata","specialty":"attack","level":60,"#,
+                r#""mindscape":3,"promotion":5,"core":4,"dodge":3,"basic":1,"chain":4,"#,
+                r#""special":2,"assist":6,"id":"Nekomata"}"#,
+            )
+        );
 
         let d = &zood.discs;
         assert_eq!(d.len(), 1);
@@ -880,24 +886,17 @@ mod tests {
         let maps = IdMaps::get();
         let mut below_cap = agent(1011, 0, &[]);
         below_cap.level = 55;
-        let agents = vec![agent(1021, 55, &[100]), below_cap];
-        let discs = vec![disc(
-            100,
-            31041,
-            11103,
-            &[(20103, 2), (12102, 1), (13103, 2), (13102, 3)],
-        )];
         let engine = |id, uid| WeaponInfo {
-            lock: None,
             id,
-            uid,
-            level: 60,
             phase: 1,
-            modification: 5,
+            ..valid_wengine(uid)
         };
-        let wengines = vec![engine(12001, 55), engine(13009, 56), engine(14116, 57)];
-
-        let (zood, report) = build_zood(&agents, &discs, &wengines, maps, "test");
+        let inventory = full_inventory(
+            vec![agent(1021, 55, &[100]), below_cap],
+            vec![valid_disc(100, 1)],
+            vec![engine(12001, 55), engine(13009, 56), engine(14116, 57)],
+        );
+        let (zood, report) = build_zood(&inventory, maps, "test");
         assert!(report.messages.is_empty(), "{:?}", report.messages);
         let one = |s, a, b| RarityCounts { s, a, b };
         assert_eq!(
@@ -916,9 +915,9 @@ mod tests {
         assert!(
             maps.wengines
                 .keys()
-                .all(|id| Rarity::of_wengine(*id).is_some())
+                .all(|id| contract::wengine_rarity(*id).is_some())
         );
-        assert_eq!(Rarity::of_wengine(15001), None);
+        assert_eq!(contract::wengine_rarity(15001), None);
     }
 
     #[test]
@@ -935,7 +934,8 @@ mod tests {
             modification: 0,
         }];
 
-        let (zood, report) = build_zood(&agents, &discs, &wengines, maps, "test");
+        let inventory = full_inventory(agents, discs, wengines);
+        let (zood, report) = build_zood(&inventory, maps, "test");
         assert_eq!(report.skipped.agents, 1);
         assert_eq!(report.skipped.discs, 2); // unknown set + unknown main stat
         assert_eq!(report.skipped.wengines, 1);
@@ -950,21 +950,17 @@ mod tests {
     #[test]
     fn invalid_disc_is_reported_without_silently_repairing_stats() {
         let maps = IdMaps::get();
-        let (export, report) = build_zood(
-            &[],
-            &[disc(1, 31041, 12103, &[(12103, 3)])],
-            &[],
-            maps,
-            "test",
-        );
+        let inventory = full_inventory(vec![], vec![disc(1, 31041, 12103, &[(12103, 3)])], vec![]);
+        let (export, report) = build_zood(&inventory, maps, "test");
         assert!(export.discs.is_empty());
         assert_eq!(report.skipped.discs, 1);
     }
 
     #[test]
-    fn json_roundtrip_shape() {
+    fn empty_export_serializes_with_the_zod_envelope() {
         let maps = IdMaps::get();
-        let (zood, _) = build_zood(&[], &[], &[], maps, "zzz-fetcher");
+        let inventory = full_inventory(vec![], vec![], vec![]);
+        let (zood, _) = build_zood(&inventory, maps, "zzz-fetcher");
         let v: serde_json::Value = serde_json::to_value(&zood).unwrap();
         assert_eq!(v["format"], "ZOD");
         assert_eq!(v["version"], 1);
@@ -982,7 +978,8 @@ mod tests {
             uid: 55,
             ..Default::default()
         };
-        let (zod, report) = build_zood(&[], &[], &[weapon], maps, "test");
+        let inventory = full_inventory(vec![], vec![], vec![weapon]);
+        let (zod, report) = build_zood(&inventory, maps, "test");
         assert!(report.messages.is_empty());
         let weapon = &zod.wengines[0];
         assert_eq!(weapon.level, 1);
@@ -991,10 +988,10 @@ mod tests {
     }
 
     #[test]
-    fn skill_mapping_uses_identifiers_and_rejects_missing_skills() {
+    fn skill_mapping_uses_identifiers_and_rejects_missing_or_duplicate_skills() {
         let mut agent = agent(1021, 0, &[]);
         agent.skills.reverse();
-        let expected = character(&agent, IdMaps::get()).unwrap();
+        let expected = validate_character(&agent, IdMaps::get()).unwrap();
         assert_eq!(
             (
                 expected.basic,
@@ -1006,46 +1003,33 @@ mod tests {
             ),
             (1, 2, 3, 4, 4, 6)
         );
-        agent.skills.pop();
-        assert!(character(&agent, IdMaps::get()).is_err());
+        let basic = agent.skills.pop().unwrap();
+        assert!(validate_character(&agent, IdMaps::get()).is_err());
+        agent.skills.extend([basic.clone(), basic]);
+        assert!(validate_character(&agent, IdMaps::get()).is_err());
     }
 
-    fn full_inventory(
-        agents: Vec<AgentInfo>,
-        discs: Vec<DiscInfo>,
-        wengines: Vec<WeaponInfo>,
-    ) -> Inventory {
-        use crate::inventory::InventoryEvent;
-        let mut inventory = Inventory::default();
-        inventory.apply(InventoryEvent::Agents(agents));
-        inventory.apply(InventoryEvent::Discs(discs));
-        inventory.apply(InventoryEvent::Wengines(wengines));
-        inventory
-    }
-
-    fn valid_disc(uid: u32, slot: u32) -> DiscInfo {
-        let main = match slot {
-            1 => 11103,
-            2 => 12103,
-            3 => 13103,
-            _ => 11102,
-        };
-        disc(
-            uid,
-            31040 + slot,
-            main,
-            &[(20103, 2), (21103, 1), (12102, 2), (13102, 3)],
-        )
-    }
-
-    fn valid_wengine(uid: u32) -> WeaponInfo {
-        WeaponInfo {
-            lock: None,
-            id: 12001,
-            uid,
-            level: 60,
-            phase: 5,
-            modification: 5,
+    #[test]
+    fn complete_snapshots_and_their_zod_backups_agree_on_emptiness() {
+        let maps = IdMaps::get();
+        for (inventory, empty) in [
+            (full_inventory(vec![], vec![], vec![]), true),
+            (
+                full_inventory(vec![], vec![valid_disc(100, 1)], vec![]),
+                false,
+            ),
+            (
+                full_inventory(vec![], vec![], vec![valid_wengine(55)]),
+                false,
+            ),
+            (
+                full_inventory(vec![agent(1021, 0, &[])], vec![], vec![]),
+                false,
+            ),
+        ] {
+            let snapshot = validate_inventory(&inventory, maps).unwrap();
+            assert_eq!(snapshot.is_empty(), empty);
+            assert_eq!(snapshot.to_zood("test").is_empty(), empty);
         }
     }
 
@@ -1053,17 +1037,11 @@ mod tests {
     fn validate_inventory_enforces_completeness_items_references_and_uniqueness() {
         let maps = IdMaps::get();
 
-        // Missing section fails; empty Some(empty) passes.
         let missing = Inventory::default();
         assert!(matches!(
             validate_inventory(&missing, maps),
             Err(ValidationError::MissingSection(_))
         ));
-        let empty = full_inventory(vec![], vec![], vec![]);
-        let validated_empty = validate_inventory(&empty, maps).unwrap();
-        assert!(validated_empty.agents.is_empty());
-        assert!(validated_empty.discs.is_empty());
-        assert!(validated_empty.wengines.is_empty());
 
         // Invalid item fails strictly (zero skipped items allowed).
         let mut bad_agent = agent(1021, 0, &[]);
@@ -1206,6 +1184,15 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_last_agent_reports_the_optimizer_key() {
+        let inventory = full_inventory(vec![agent(1021, 0, &[])], vec![], vec![]);
+        let snapshot = validate_inventory(&inventory, IdMaps::get()).unwrap();
+        assert_eq!(snapshot.agents[&1021].game_id, 1021);
+        let delta = snapshot.diff(&ValidatedInventory::default());
+        assert_eq!(delta.removed_agents, ["Nekomata"]);
+    }
+
+    #[test]
     fn validated_inventory_keeps_unknown_flags_none_matches_build_zood_and_diffs() {
         let maps = IdMaps::get();
         let inv1 = full_inventory(
@@ -1223,22 +1210,21 @@ mod tests {
         assert_eq!(val1.wengines[&55].lock, None);
         assert_eq!(val1.wengines[&55].live_id(), "wengine:55");
         assert_eq!(val1.agents[&1021].potential, None);
-        assert_eq!(val1.agents[&1021].id, "Nekomata");
+        assert_eq!(val1.agents[&1021].key, "Nekomata");
 
         // to_zood produces the exact same JSON as build_zood.
-        let (expected_zood, report) = super::build_zood(&inv1, maps, "test-source");
+        let (expected_zood, report) = build_zood(&inv1, maps, "test-source");
         assert!(report.messages.is_empty());
         assert_eq!(
-            serde_json::to_value(val1.to_zood("test-source")).unwrap(),
-            serde_json::to_value(expected_zood).unwrap()
+            serde_json::to_vec(&val1.to_zood("test-source")).unwrap(),
+            serde_json::to_vec(&expected_zood).unwrap()
         );
 
         // Identical diff is empty.
         assert!(val1.diff(&val1).is_empty());
 
-        // Swap disc 100 from Nekomata to Anby, upgrade disc 101 level, unequip weapon 55, remove disc 101 -> check diff.
-        let mut nekomata = agent(1021, 0, &[]);
-        nekomata.level = 60;
+        // Move disc 100 to Anby, remove disc 101, unequip weapon 55 and change Anby's level.
+        let nekomata = agent(1021, 0, &[]);
         let mut anby = agent(1011, 0, &[100]);
         anby.level = 55;
         let inv2 = full_inventory(

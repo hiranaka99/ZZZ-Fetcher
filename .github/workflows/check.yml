@@ -58,6 +58,8 @@ jobs:
         with:
           workspaces: ${{ env.DEV_DRIVE_WORKSPACE }} -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: node contracts/live-import/v1/verify.mjs
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
       # Includes the xtask asset and fixture checks (offline_asset_check_passes,
       # generated_fixture_matches_checked_in_file).
       - run: cargo test --workspace --locked

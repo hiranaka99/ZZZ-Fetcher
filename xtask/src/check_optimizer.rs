@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 use url::Url;
@@ -31,37 +31,9 @@ pub struct Args {
     allow_version_mismatch: bool,
 }
 
-struct TempProfile(PathBuf);
-
-impl TempProfile {
-    fn create() -> Result<Self> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "zzz-fetcher-optimizer-check-{}-{stamp:x}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir)
-            .map_err(|err| format!("failed to create temp profile {}: {err}", dir.display()))?;
-        Ok(Self(dir))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempProfile {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 struct BrowserGuard {
     child: Child,
-    _profile: TempProfile,
+    _profile: tempfile::TempDir,
 }
 
 impl Drop for BrowserGuard {
@@ -503,7 +475,8 @@ fn find_browser(explicit: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 fn launch_browser(browser_path: &Path) -> Result<(BrowserGuard, u16)> {
-    let profile = TempProfile::create()?;
+    let profile =
+        tempfile::tempdir().map_err(|err| format!("failed to create browser profile: {err}"))?;
     let mut cmd = Command::new(browser_path);
     cmd.args([
         "--headless=new",

@@ -179,6 +179,16 @@ mod tests {
         f
     }
 
+    fn udp(src_port: u16, dst_port: u16, payload: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(8 + payload.len()).unwrap();
+        let mut packet = vec![0; 8];
+        packet[0..2].copy_from_slice(&src_port.to_be_bytes());
+        packet[2..4].copy_from_slice(&dst_port.to_be_bytes());
+        packet[4..6].copy_from_slice(&len.to_be_bytes());
+        packet.extend_from_slice(payload);
+        packet
+    }
+
     fn ipv4_udp(
         src: [u8; 4],
         dst: [u8; 4],
@@ -186,21 +196,15 @@ mod tests {
         dst_port: u16,
         payload: &[u8],
     ) -> Vec<u8> {
-        let udp_len = 8 + payload.len();
-        let total_len = 20 + udp_len;
+        let datagram = udp(src_port, dst_port, payload);
+        let total_len = u16::try_from(20 + datagram.len()).unwrap();
         let mut p = vec![0u8; 20];
         p[0] = 0x45;
-        p[2..4].copy_from_slice(&u16::try_from(total_len).unwrap().to_be_bytes());
+        p[2..4].copy_from_slice(&total_len.to_be_bytes());
         p[9] = 17; // UDP
         p[12..16].copy_from_slice(&src);
         p[16..20].copy_from_slice(&dst);
-        let mut udp = Vec::new();
-        udp.extend_from_slice(&src_port.to_be_bytes());
-        udp.extend_from_slice(&dst_port.to_be_bytes());
-        udp.extend_from_slice(&u16::try_from(udp_len).unwrap().to_be_bytes());
-        udp.extend_from_slice(&[0u8; 2]); // checksum (ignored)
-        udp.extend_from_slice(payload);
-        p.extend_from_slice(&udp);
+        p.extend_from_slice(&datagram);
         p
     }
 
@@ -224,19 +228,14 @@ mod tests {
 
     #[test]
     fn parses_ipv6_udp() {
+        let datagram = udp(7777, GAME_PORT, b"abc");
         let mut p = vec![0u8; 40];
         p[0] = 0x60;
-        p[4..6].copy_from_slice(&(8u16 + 3).to_be_bytes()); // payload len
+        p[4..6].copy_from_slice(&u16::try_from(datagram.len()).unwrap().to_be_bytes());
         p[6] = 17; // next header: UDP
         p[8..24].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]); // src
         p[24..40].copy_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]); // dst
-        let mut udp = Vec::new();
-        udp.extend_from_slice(&7777u16.to_be_bytes());
-        udp.extend_from_slice(&GAME_PORT.to_be_bytes());
-        udp.extend_from_slice(&11u16.to_be_bytes());
-        udp.extend_from_slice(&[0u8; 2]);
-        udp.extend_from_slice(b"abc");
-        p.extend_from_slice(&udp);
+        p.extend_from_slice(&datagram);
 
         let frame = ethernet_frame(&p, 0x86DD);
         let (src_port, dst_port, payload) = parse_ethernet(&frame).unwrap();
@@ -286,11 +285,7 @@ mod tests {
         packet[0] = 0x60;
         packet[6] = 0; // hop-by-hop header
         packet.extend_from_slice(&[17, 0, 0, 0, 0, 0, 0, 0]);
-        packet.extend_from_slice(&50000u16.to_be_bytes());
-        packet.extend_from_slice(&GAME_PORT.to_be_bytes());
-        packet.extend_from_slice(&11u16.to_be_bytes());
-        packet.extend_from_slice(&[0, 0]);
-        packet.extend_from_slice(b"abc");
+        packet.extend_from_slice(&udp(50000, GAME_PORT, b"abc"));
         let len = u16::try_from(packet.len() - 40).unwrap();
         packet[4..6].copy_from_slice(&len.to_be_bytes());
         assert_eq!(parse_ip_packet(&packet).unwrap().2, b"abc");

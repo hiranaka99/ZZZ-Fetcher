@@ -2,9 +2,9 @@
 
 use crate::Result;
 use live_import_contract::{
-    ALLOWED_ORIGINS, CLOSE_INCOMPATIBLE_VERSION, CLOSE_INVALID_MESSAGE, ENDPOINT_PATH, LeaseRole,
-    PROTOCOL_VERSION, ServerMessage, is_allowed_origin, parse_and_validate_client_message,
-    parse_and_validate_server_message,
+    ALLOWED_ORIGINS, ContractError, DEFAULT_ENDPOINT_URL, ENDPOINT_PATH, LeaseRole,
+    PROTOCOL_VERSION, ServerMessage, SessionState, StatusMessage, is_allowed_origin,
+    parse_and_validate_client_message, parse_and_validate_server_message,
 };
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -157,7 +157,7 @@ pub fn validate_contract_files(root: &Path) -> Result<usize> {
     let doc = fs::read_to_string(&doc_path)
         .map_err(|err| format!("failed to read {}: {err}", doc_path.display()))?;
     for token in [
-        "ws://127.0.0.1:23314/ws",
+        DEFAULT_ENDPOINT_URL,
         "protocolVersion",
         "4000",
         "4001",
@@ -202,149 +202,154 @@ pub fn validate_contract_files(root: &Path) -> Result<usize> {
     let mut total_items = 0usize;
     for filename in EXAMPLE_FILES {
         let scenario = read_json(&examples_dir.join(filename))?;
-        if filename == "09-invalid-messages.json" {
-            let cases = scenario["cases"]
-                .as_array()
-                .ok_or("09-invalid-messages.json missing cases array")?;
-            if cases.is_empty() {
-                return Err("09-invalid-messages.json cases array is empty".to_owned());
-            }
-            for case in cases {
-                let name = case["name"].as_str().unwrap_or("<unnamed>");
-                let direction = case["direction"]
-                    .as_str()
-                    .ok_or_else(|| format!("{name}: missing direction"))?;
-                let expected = case["expectedRejection"]
-                    .as_str()
-                    .ok_or_else(|| format!("{name}: missing expectedRejection"))?;
-                match direction {
-                    "handshake" => {
-                        let origin = case["origin"].as_str().unwrap_or("");
-                        let path = case["path"].as_str().unwrap_or("");
-                        let actual = if !is_allowed_origin(origin) {
-                            "http_403"
-                        } else if path != ENDPOINT_PATH {
-                            "http_404"
-                        } else {
-                            "accepted"
-                        };
-                        if actual != expected {
-                            return Err(format!(
-                                "{filename} case {name}: expected {expected}, got {actual}"
-                            ));
-                        }
-                    }
-                    "server_to_client" | "client_to_server" => {
-                        let raw = case["message"].to_string();
-                        let res = if direction == "server_to_client" {
-                            parse_and_validate_server_message(&raw).map(|_| ())
-                        } else {
-                            parse_and_validate_client_message(&raw).map(|_| ())
-                        };
-                        let err = res.err().ok_or_else(|| {
-                            format!("{filename} case {name}: invalid message was accepted")
-                        })?;
-                        let expected_code = if expected == "close_4000" {
-                            CLOSE_INCOMPATIBLE_VERSION
-                        } else {
-                            CLOSE_INVALID_MESSAGE
-                        };
-                        if err.close_code() != expected_code {
-                            return Err(format!(
-                                "{filename} case {name}: expected close code {expected_code}, got {} ({err})",
-                                err.close_code()
-                            ));
-                        }
-                    }
-                    other => {
-                        return Err(format!(
-                            "{filename} case {name}: unexpected direction {other}"
-                        ));
-                    }
-                }
-                total_items += 1;
-            }
-            continue;
-        }
+        let count = if filename == "09-invalid-messages.json" {
+            check_rejections(&scenario)
+        } else {
+            check_steps(&scenario)
+        };
+        total_items += count.map_err(|err| format!("{filename}: {err}"))?;
+    }
+    Ok(total_items)
+}
 
-        let steps = scenario["steps"]
-            .as_array()
-            .ok_or_else(|| format!("{filename} missing steps array"))?;
-        if steps.is_empty() {
-            return Err(format!("{filename} steps array is empty"));
-        }
+fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+    value[key]
+        .as_str()
+        .ok_or_else(|| format!("expected string {key}"))
+}
 
-        let mut tab_lease: HashMap<String, LeaseRole> = HashMap::new();
-        let mut tab_has_snapshot: HashMap<String, bool> = HashMap::new();
-
-        for step in steps {
-            let step_num = step["step"].as_u64().unwrap_or(0);
-            let origin = step["origin"]
-                .as_str()
-                .ok_or_else(|| format!("{filename} step {step_num}: missing origin"))?;
-            if !is_allowed_origin(origin) {
-                return Err(format!(
-                    "{filename} step {step_num}: disallowed origin {origin:?}"
-                ));
-            }
-            let tab = step["tab"]
-                .as_str()
-                .ok_or_else(|| format!("{filename} step {step_num}: missing tab"))?
-                .to_owned();
-            let direction = step["direction"]
-                .as_str()
-                .ok_or_else(|| format!("{filename} step {step_num}: missing direction"))?;
-            let raw = step["message"].to_string();
-
-            match direction {
-                "server_to_client" => {
-                    let parsed = parse_and_validate_server_message(&raw)
-                        .map_err(|err| format!("{filename} step {step_num}: {err}"))?;
-                    match &parsed {
-                        ServerMessage::Lease(lease) => {
-                            tab_lease.insert(tab.clone(), lease.role);
-                            if lease.role == LeaseRole::Active {
-                                tab_has_snapshot.insert(tab.clone(), false);
-                            }
-                        }
-                        ServerMessage::Snapshot(_) => {
-                            if tab_lease.get(&tab).is_some_and(|&r| r != LeaseRole::Active) {
-                                return Err(format!(
-                                    "{filename} step {step_num}: snapshot sent to standby tab {tab}"
-                                ));
-                            }
-                            tab_has_snapshot.insert(tab, true);
-                        }
-                        ServerMessage::Delta(_) => {
-                            if tab_lease.get(&tab).is_some_and(|&r| r != LeaseRole::Active) {
-                                return Err(format!(
-                                    "{filename} step {step_num}: delta sent to standby tab {tab}"
-                                ));
-                            }
-                            if tab_has_snapshot.get(&tab).copied() == Some(false) {
-                                return Err(format!(
-                                    "{filename} step {step_num}: delta sent before snapshot on active tab {tab}"
-                                ));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                "client_to_server" => {
-                    parse_and_validate_client_message(&raw)
-                        .map_err(|err| format!("{filename} step {step_num}: {err}"))?;
-                }
-                other => {
-                    return Err(format!(
-                        "{filename} step {step_num}: unexpected direction {other}"
-                    ));
+fn check_rejections(scenario: &Value) -> Result<usize> {
+    let cases = scenario["cases"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+        .ok_or("expected non-empty cases")?;
+    for case in cases {
+        let name = required(case, "name")?;
+        let expected = required(case, "expectedRejection")?;
+        let direction = required(case, "direction")?;
+        let actual = match direction {
+            "handshake" => {
+                let origin = required(case, "origin")?;
+                let path = required(case, "path")?;
+                if !is_allowed_origin(origin) {
+                    "http_403".to_owned()
+                } else if path != ENDPOINT_PATH {
+                    "http_404".to_owned()
+                } else {
+                    return Err(format!("{name}: handshake was accepted"));
                 }
             }
-            total_items += 1;
+            "server_to_client" | "client_to_server" => {
+                let raw = case.get("message").ok_or("missing message")?.to_string();
+                let error = if direction == "server_to_client" {
+                    parse_and_validate_server_message(&raw).err()
+                } else {
+                    parse_and_validate_client_message(&raw).err()
+                }
+                .ok_or_else(|| format!("{name}: invalid message was accepted"))?;
+                format!("close_{}", error.close_code())
+            }
+            _ => return Err(format!("{name}: unexpected direction {direction}")),
+        };
+        if actual != expected {
+            return Err(format!("{name}: expected {expected}, got {actual}"));
         }
     }
+    Ok(cases.len())
+}
 
-    Ok(total_items)
+fn round_trip<T: serde::Serialize + PartialEq>(
+    message: &Value,
+    parse: fn(&str) -> std::result::Result<T, ContractError>,
+) -> Result<T> {
+    let parsed = parse(&message.to_string()).map_err(|e| e.to_string())?;
+    let encoded = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+    if parse(&encoded).map_err(|e| e.to_string())? != parsed {
+        return Err("message changed during serialization".into());
+    }
+    Ok(parsed)
+}
+
+#[derive(Default)]
+enum Tab {
+    // Partial scenarios can start with a delta or resync already in progress.
+    #[default]
+    Streaming,
+    Standby,
+    AwaitingStatus,
+    WaitingForInventory,
+    AwaitingSnapshot(StatusMessage),
+}
+
+impl Tab {
+    fn observe(&mut self, message: ServerMessage) -> Result {
+        use ServerMessage::{Delta, Lease, Snapshot, Status};
+        *self = match (&*self, message) {
+            (Self::AwaitingStatus, ref msg) if !matches!(msg, Status(_)) => {
+                return Err("expected status after active lease".into());
+            }
+            (Self::AwaitingSnapshot(status), Snapshot(snapshot)) => {
+                if snapshot.run_id != status.run_id
+                    || snapshot.capture_session != status.capture_session
+                    || Some(&snapshot.account) != status.account.as_ref()
+                    || Some(snapshot.seq) != status.latest_seq
+                {
+                    return Err("snapshot does not match ready status".into());
+                }
+                Self::Streaming
+            }
+            (Self::AwaitingSnapshot(_), _) => {
+                return Err("expected snapshot after ready status".into());
+            }
+            (_, Lease(lease)) => match lease.role {
+                LeaseRole::Active => Self::AwaitingStatus,
+                LeaseRole::Standby => Self::Standby,
+            },
+            (Self::Standby, Snapshot(_) | Delta(_)) => {
+                return Err("inventory sent to standby tab".into());
+            }
+            (Self::Standby, _) => return Ok(()),
+            (_, Status(status)) if status.state == SessionState::Ready => {
+                Self::AwaitingSnapshot(status)
+            }
+            (_, Status(_)) => Self::WaitingForInventory,
+            (Self::WaitingForInventory, Snapshot(_) | Delta(_)) => {
+                return Err("inventory before ready status".into());
+            }
+            _ => return Ok(()),
+        };
+        Ok(())
+    }
+}
+
+fn check_steps(scenario: &Value) -> Result<usize> {
+    let steps = scenario["steps"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+        .ok_or("expected non-empty steps")?;
+    let mut tabs = HashMap::<&str, Tab>::new();
+    for step in steps {
+        let number = step["step"].as_u64().ok_or("missing step number")?;
+        let origin = required(step, "origin")?;
+        if !is_allowed_origin(origin) {
+            return Err(format!("step {number}: disallowed origin {origin:?}"));
+        }
+        let tab = required(step, "tab")?;
+        let raw = &step["message"];
+        match required(step, "direction")? {
+            "server_to_client" => round_trip(raw, parse_and_validate_server_message)
+                .and_then(|message| tabs.entry(tab).or_default().observe(message)),
+            "client_to_server" => round_trip(raw, parse_and_validate_client_message).map(|_| ()),
+            direction => Err(format!("unexpected direction {direction}")),
+        }
+        .map_err(|e| format!("step {number} ({tab}): {e}"))?;
+    }
+    for (name, state) in tabs {
+        if matches!(state, Tab::AwaitingStatus | Tab::AwaitingSnapshot(_)) {
+            return Err(format!("incomplete status or snapshot delivery to {name}"));
+        }
+    }
+    Ok(steps.len())
 }
 
 pub fn run(root: &Path) -> Result {
@@ -389,5 +394,44 @@ mod tests {
             count >= 60,
             "expected >= 60 verified steps/cases, got {count}"
         );
+    }
+
+    #[test]
+    fn rejects_wrong_snapshot_sequence_and_missing_handover_status() {
+        let examples = crate::repo_root().join("contracts/live-import/v1/examples");
+        let mut late = read_json(&examples.join("02-late-connection.json")).unwrap();
+        late["steps"][3]["message"]["seq"] = 2.into();
+        assert!(
+            check_steps(&late)
+                .unwrap_err()
+                .contains("does not match ready status")
+        );
+
+        let mut handover =
+            read_json(&examples.join("08-competing-tabs-and-handover.json")).unwrap();
+        handover["steps"].as_array_mut().unwrap().remove(13);
+        assert!(
+            check_steps(&handover)
+                .unwrap_err()
+                .contains("expected status after active lease")
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_rejection_codes_and_missing_handshake_data() {
+        let invalid = serde_json::json!({"cases": [{
+            "name": "typo", "direction": "client_to_server",
+            "message": {"type": "ping"}, "expectedRejection": "close_typo"
+        }]});
+        assert!(
+            check_rejections(&invalid)
+                .unwrap_err()
+                .contains("close_typo")
+        );
+        let missing = serde_json::json!({"cases": [{
+            "name": "missing", "direction": "handshake",
+            "path": "/ws", "expectedRejection": "http_403"
+        }]});
+        assert!(check_rejections(&missing).unwrap_err().contains("origin"));
     }
 }

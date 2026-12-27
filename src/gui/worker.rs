@@ -82,17 +82,22 @@ impl Worker {
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
     }
-    pub fn progress(&self) -> CaptureSnapshot {
-        self.progress
+    /// Sample progress after checking for completion so the last frame
+    /// includes any update the job made just before returning.
+    pub fn poll(&mut self, deliver: impl FnMut(LogEvent)) -> (bool, CaptureSnapshot) {
+        let ended = self.drain(deliver);
+        let progress = self
+            .progress
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone();
+        (ended, progress)
     }
 
     /// Deliver a bounded batch of log events, so a busy job cannot stall a
     /// frame. Returns `true` once the job has ended and its last event has
     /// been delivered: the worker can then be joined without waiting.
-    pub fn drain(&mut self, mut deliver: impl FnMut(LogEvent)) -> bool {
+    fn drain(&mut self, mut deliver: impl FnMut(LogEvent)) -> bool {
         // Read this first. A job sends every event before it ends, so a queue
         // found empty after this point has nothing more to come.
         let ended = self.thread.is_finished();
@@ -115,7 +120,7 @@ impl Worker {
         self.dropped.swap(0, Ordering::Relaxed)
     }
 
-    /// Wait for the job and take its result. Immediate once `drain` returned `true`.
+    /// Wait for the job and take its result. Immediate once `poll` reported completion.
     pub fn join(self) -> Completion {
         self.thread.join().unwrap_or_else(|panic| Completion {
             result: Err(panic_message(panic)),
@@ -227,6 +232,7 @@ fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::tests::{TIMEOUT, wait_until};
     use std::io::Write;
     use tracing_subscriber::fmt::MakeWriter;
 
@@ -240,10 +246,34 @@ mod tests {
     /// Drive the worker the way the UI does, one frame at a time.
     fn drain_to_end(worker: &mut Worker) -> Vec<String> {
         let mut seen = Vec::new();
-        while !worker.drain(|event| seen.push(event.text)) {
-            thread::yield_now();
-        }
+        wait_until("worker completion", || {
+            worker.poll(|event| seen.push(event.text)).0
+        });
         seen
+    }
+
+    #[test]
+    fn progress_includes_the_last_update_during_log_delivery() {
+        let (logged, ready) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (published, updated) = mpsc::channel();
+        let mut worker = Worker::spawn(&egui::Context::default(), move |job| {
+            write!(job.log.make_writer(), "last event").unwrap();
+            logged.send(()).unwrap();
+            resume.recv_timeout(TIMEOUT).unwrap();
+            job.progress.lock().unwrap().capture_session = 2;
+            published.send(()).unwrap();
+            finished("done")
+        })
+        .unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+        let (_, progress) = worker.poll(|_| {
+            release.send(()).unwrap();
+            updated.recv_timeout(TIMEOUT).unwrap();
+        });
+        assert_eq!(progress.capture_session, 2);
+        assert!(drain_to_end(&mut worker).is_empty());
+        assert_eq!(worker.join().result.unwrap_err(), "done");
     }
 
     #[test]
@@ -265,23 +295,19 @@ mod tests {
 
     #[test]
     fn a_full_queue_counts_what_the_view_missed() {
-        let mut worker = Worker::spawn(&egui::Context::default(), |job| {
+        let (full, ready) = mpsc::channel();
+        let mut worker = Worker::spawn(&egui::Context::default(), move |job| {
             for n in 0..LOG_CHANNEL_SIZE + 3 {
                 write!(job.log.make_writer(), "event {n}").unwrap();
             }
             // Hold the queue full until the UI has seen it that way.
-            while !job.stop.load(Ordering::Relaxed) {
-                thread::yield_now();
-            }
+            full.send(()).unwrap();
+            wait_until("Stop", || job.stop.load(Ordering::Relaxed));
             finished("done")
         })
         .unwrap();
-        let mut dropped = 0;
-        while dropped < 3 {
-            dropped += worker.take_dropped();
-            thread::yield_now();
-        }
-        assert_eq!(dropped, 3);
+        ready.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(worker.take_dropped(), 3);
         assert!(!worker.stopping());
         worker.request_stop();
         assert_eq!(drain_to_end(&mut worker).len(), LOG_CHANNEL_SIZE);

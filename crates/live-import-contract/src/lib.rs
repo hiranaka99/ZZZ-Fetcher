@@ -129,6 +129,16 @@ impl ContractError {
     }
 }
 
+// All optional v1 fields may be omitted. An explicit JSON null is invalid.
+// Serde's default handles absence and calls this only for a supplied value.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
@@ -217,15 +227,20 @@ pub struct StatusMessage {
     pub run_id: String,
     pub capture_session: u64,
     pub state: SessionState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountIdentity>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_seq: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<OutOfDateReason>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub requires_new_login: Option<bool>,
 }
 
@@ -241,11 +256,14 @@ pub enum ResyncReason {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResyncRequestMessage {
     pub protocol_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub capture_session: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_applied_seq: Option<u64>,
     pub reason: ResyncReason,
 }
@@ -263,9 +281,11 @@ pub struct LeaseMessage {
     pub protocol_version: u32,
     pub run_id: String,
     pub role: LeaseRole,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_origin: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_client_id: Option<String>,
 }
 
@@ -286,7 +306,8 @@ pub struct ErrorMessage {
     pub code: ErrorCode,
     pub message: String,
     pub fatal: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub close_code: Option<u16>,
 }
 
@@ -341,7 +362,7 @@ pub enum Rarity {
     S,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Slot {
     #[serde(rename = "1")]
     One,
@@ -387,9 +408,11 @@ pub struct LiveDisc {
     pub main_stat_key: Stat,
     pub location: String,
     pub substats: Vec<LiveSubstat>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lock: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trash: Option<bool>,
 }
 
@@ -402,7 +425,8 @@ pub struct LiveWengine {
     pub modification: u8,
     pub phase: u8,
     pub location: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lock: Option<bool>,
 }
 
@@ -421,7 +445,8 @@ pub struct LiveAgent {
     pub dodge: u8,
     pub chain: u8,
     pub assist: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub potential: Option<u8>,
 }
 
@@ -988,7 +1013,8 @@ pub struct DeltaMessage {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PongMessage {
     pub protocol_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
 
@@ -996,7 +1022,8 @@ pub struct PongMessage {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReleaseLeaseMessage {
     pub protocol_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
 }
 
@@ -1004,7 +1031,8 @@ pub struct ReleaseLeaseMessage {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PingMessage {
     pub protocol_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
 
@@ -1068,10 +1096,9 @@ fn validate_verified_account(account: &VerifiedAccount) -> Result<(), ContractEr
     require_non_empty("account.region", &account.region)?;
     let expected_id = format!("{}:{}", account.region, account.uid);
     if account.id != expected_id {
-        return Err(ContractError::InvalidMessage(format!(
-            "verified account id {:?} must equal {:?}",
-            account.id, expected_id
-        )));
+        return Err(ContractError::InvalidMessage(
+            "verified account id does not match its region and uid".into(),
+        ));
     }
     Ok(())
 }
@@ -1627,14 +1654,17 @@ mod tests {
             "state": "ready",
             "account": {
                 "status": "verified",
-                "id": "Europe:10000001",
+                "id": "Europe:20000002",
                 "region": "America",
                 "uid": 10000001
             },
             "latestSeq": 1
         })
         .to_string();
-        assert!(parse_and_validate_server_message(&mismatched_id).is_err());
+        let error = parse_and_validate_server_message(&mismatched_id)
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("10000001") && !error.contains("20000002"));
 
         // Reject uid == 0
         let zero_uid = json!({
@@ -1778,6 +1808,33 @@ mod tests {
         assert_eq!(snapshot.discs[1].trash, Some(false));
         assert_eq!(snapshot.wengines[0].lock, None);
         assert_eq!(snapshot.agents[0].potential, None);
+    }
+
+    #[test]
+    fn optional_fields_distinguish_zero_false_and_absent_from_null() {
+        let mut raw = valid_snapshot_value();
+        raw["agents"][0]["potential"] = json!(0);
+        let message = parse_and_validate_server_message(&raw.to_string()).unwrap();
+        let encoded = serde_json::to_value(message).unwrap();
+        assert_eq!(encoded["agents"][0]["potential"], 0);
+        assert_eq!(encoded["discs"][1]["trash"], false);
+        assert!(encoded["discs"][0].get("lock").is_none());
+
+        for (section, field) in [
+            ("discs", "lock"),
+            ("discs", "trash"),
+            ("wengines", "lock"),
+            ("agents", "potential"),
+        ] {
+            let mut invalid = raw.clone();
+            invalid[section][0][field] = Value::Null;
+            assert!(
+                parse_and_validate_server_message(&invalid.to_string()).is_err(),
+                "{field}"
+            );
+        }
+        let ping = r#"{"type":"ping","protocolVersion":1,"id":null}"#;
+        assert!(parse_and_validate_client_message(ping).is_err());
     }
 
     #[test]
@@ -1991,10 +2048,10 @@ mod tests {
                 u64::from(rarity.max_level()),
                 pinned["discMaxLevel"][rank].as_u64().unwrap()
             );
-            assert_eq!(
-                u64::from(rarity.initial_rolls()),
-                pinned["discRolls"][rank]["low"].as_u64().unwrap()
-            );
+            let rolls = &pinned["discRolls"][rank];
+            assert_eq!(rolls["low"], rarity.initial_rolls());
+            assert_eq!(rolls["high"], rarity.initial_rolls() + 1);
+            assert_eq!(rolls["numUpgrades"], rarity.max_level() / 3);
         }
         for level in 1..=MAX_LEVEL {
             let idx = usize::from(level - 1);
@@ -2017,143 +2074,6 @@ mod tests {
             let promotion = u8::try_from(promotion).unwrap();
             assert!(validate_level_and_milestone("promotion", max, promotion).is_ok());
             assert!(validate_level_and_milestone("promotion", max + 1, promotion).is_err());
-        }
-    }
-
-    #[test]
-    fn validates_all_positive_and_negative_contract_examples() {
-        use std::collections::HashMap;
-        use std::path::Path;
-
-        let examples_dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/live-import/v1/examples");
-
-        for filename in [
-            "01-initial-connection.json",
-            "02-late-connection.json",
-            "03-equipment-swap-and-unequip.json",
-            "04-upgrade-and-progression.json",
-            "05-confirmed-removal.json",
-            "06-interrupted-capture-and-resync.json",
-            "07-new-login-and-account-switch.json",
-            "08-competing-tabs-and-handover.json",
-        ] {
-            let text = std::fs::read_to_string(examples_dir.join(filename)).unwrap();
-            let scenario: Value = serde_json::from_str(&text).unwrap();
-            let steps = scenario["steps"].as_array().unwrap();
-            assert!(!steps.is_empty(), "{filename} must have steps");
-
-            let mut tab_lease: HashMap<String, LeaseRole> = HashMap::new();
-            let mut tab_has_snapshot: HashMap<String, bool> = HashMap::new();
-
-            for step in steps {
-                let origin = step["origin"].as_str().unwrap();
-                assert!(is_allowed_origin(origin), "{filename}: disallowed {origin}");
-                let tab = step["tab"].as_str().unwrap().to_owned();
-                let direction = step["direction"].as_str().unwrap();
-                let msg_raw = step["message"].to_string();
-
-                match direction {
-                    "server_to_client" => {
-                        let parsed =
-                            parse_and_validate_server_message(&msg_raw).unwrap_or_else(|err| {
-                                panic!("{filename} step {}: {err}", step["step"])
-                            });
-                        // Round-trip through serde without losing validity.
-                        let reserialized = serde_json::to_string(&parsed).unwrap();
-                        parse_and_validate_server_message(&reserialized).unwrap();
-
-                        match &parsed {
-                            ServerMessage::Lease(lease) => {
-                                tab_lease.insert(tab.clone(), lease.role);
-                                if lease.role == LeaseRole::Active {
-                                    tab_has_snapshot.insert(tab.clone(), false);
-                                }
-                            }
-                            ServerMessage::Snapshot(_) => {
-                                if let Some(role) = tab_lease.get(&tab) {
-                                    assert_eq!(
-                                        *role,
-                                        LeaseRole::Active,
-                                        "{filename}: snapshot on standby tab"
-                                    );
-                                }
-                                tab_has_snapshot.insert(tab, true);
-                            }
-                            ServerMessage::Delta(_) => {
-                                if let Some(role) = tab_lease.get(&tab) {
-                                    assert_eq!(
-                                        *role,
-                                        LeaseRole::Active,
-                                        "{filename}: delta on standby tab"
-                                    );
-                                }
-                                assert_ne!(
-                                    tab_has_snapshot.get(&tab).copied(),
-                                    Some(false),
-                                    "{filename}: delta sent before snapshot on active tab"
-                                );
-                            }
-                            _ => {}
-                        }
-                    }
-                    "client_to_server" => {
-                        let parsed =
-                            parse_and_validate_client_message(&msg_raw).unwrap_or_else(|err| {
-                                panic!("{filename} step {}: {err}", step["step"])
-                            });
-                        let reserialized = serde_json::to_string(&parsed).unwrap();
-                        parse_and_validate_client_message(&reserialized).unwrap();
-                    }
-                    other => panic!("{filename}: unexpected direction {other}"),
-                }
-            }
-        }
-
-        let invalid_text =
-            std::fs::read_to_string(examples_dir.join("09-invalid-messages.json")).unwrap();
-        let invalid: Value = serde_json::from_str(&invalid_text).unwrap();
-        for case in invalid["cases"].as_array().unwrap() {
-            let name = case["name"].as_str().unwrap();
-            let direction = case["direction"].as_str().unwrap();
-            let expected = case["expectedRejection"].as_str().unwrap();
-            match direction {
-                "handshake" => {
-                    let origin = case["origin"].as_str().unwrap();
-                    let path = case["path"].as_str().unwrap();
-                    let actual = if !is_allowed_origin(origin) {
-                        "http_403"
-                    } else if path != ENDPOINT_PATH {
-                        "http_404"
-                    } else {
-                        "accepted"
-                    };
-                    assert_eq!(actual, expected, "handshake case {name}");
-                }
-                "server_to_client" => {
-                    let raw = case["message"].to_string();
-                    let err = parse_and_validate_server_message(&raw)
-                        .expect_err(&format!("expected {name} to fail"));
-                    let expected_code = if expected == "close_4000" {
-                        CLOSE_INCOMPATIBLE_VERSION
-                    } else {
-                        CLOSE_INVALID_MESSAGE
-                    };
-                    assert_eq!(err.close_code(), expected_code, "case {name}: {err}");
-                }
-                "client_to_server" => {
-                    let raw = case["message"].to_string();
-                    let err = parse_and_validate_client_message(&raw)
-                        .expect_err(&format!("expected {name} to fail"));
-                    let expected_code = if expected == "close_4000" {
-                        CLOSE_INCOMPATIBLE_VERSION
-                    } else {
-                        CLOSE_INVALID_MESSAGE
-                    };
-                    assert_eq!(err.close_code(), expected_code, "case {name}: {err}");
-                }
-                other => panic!("unexpected direction {other} in case {name}"),
-            }
         }
     }
 }

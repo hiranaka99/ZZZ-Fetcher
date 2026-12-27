@@ -19,10 +19,12 @@ pub struct Preferences {
     pub close_with_game: bool,
 }
 
-/// `%APPDATA%\ZZZ-Fetcher`, where the app keeps what it remembers. Tests get
-/// none, so they can never read or overwrite the player's own settings.
+/// Tests and synthetic previews must never touch player settings or walkthrough
+/// markers, even on launchers that replace the supplied APPDATA.
 pub fn app_data_folder() -> Option<PathBuf> {
-    if cfg!(test) {
+    if cfg!(test)
+        || (cfg!(feature = "ui-review") && std::env::var_os("ZZZ_FETCHER_REVIEW_STATE").is_some())
+    {
         return None;
     }
     let roaming = std::env::var_os("APPDATA").filter(|value| !value.is_empty())?;
@@ -34,41 +36,55 @@ fn path() -> Option<PathBuf> {
 }
 
 impl Preferences {
-    /// The saved preferences, or the defaults if none are saved or the file
-    /// cannot be read.
-    pub fn load() -> Self {
+    /// Loading happens before the run logger exists. Return any warning to
+    /// the desktop or console that can show it at launch.
+    pub fn load() -> (Self, Option<String>) {
         path()
             .map(|path| Self::load_from(&path))
             .unwrap_or_default()
     }
 
-    fn load_from(path: &Path) -> Self {
+    fn load_from(path: &Path) -> (Self, Option<String>) {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Default::default(),
             Err(error) => {
-                tracing::warn!("Cannot read saved settings {}: {error}", path.display());
-                return Self::default();
+                return (
+                    Self::default(),
+                    Some(format!(
+                        "Cannot read saved settings {}: {error}",
+                        path.display()
+                    )),
+                );
             }
         };
-        let mut preferences: Self = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            tracing::warn!(
-                "Ignoring unreadable saved settings {}: {error}",
-                path.display()
-            );
-            Self::default()
-        });
+        let mut preferences: Self = match serde_json::from_slice(&bytes) {
+            Ok(settings) => settings,
+            Err(error) => {
+                return (
+                    Self::default(),
+                    Some(format!(
+                        "Ignoring unreadable saved settings {}: {error}",
+                        path.display()
+                    )),
+                );
+            }
+        };
         // A hand-edited file must not widen what the handshake accepts.
         let mut sites = Vec::new();
+        let mut warning = None;
         for site in preferences.extra_optimizer_sites {
-            if live_import_contract::is_serialized_origin(&site) && !sites.contains(&site) {
-                sites.push(site);
+            if live_import_contract::is_serialized_origin(&site) {
+                if !sites.contains(&site) {
+                    sites.push(site);
+                }
             } else {
-                tracing::warn!("Ignoring saved Zenless Optimizer site {site:?}");
+                warning =
+                    Some("Ignoring invalid Zenless Optimizer sites in saved settings.".into());
             }
         }
         preferences.extra_optimizer_sites = sites;
-        preferences
+        (preferences, warning)
     }
 
     /// Write the preferences so the next launch starts with them.
@@ -85,10 +101,10 @@ impl Preferences {
     }
 }
 
-/// `first` followed by the origins of `more` it does not already contain.
+/// Distinct origins in first-seen order, with launch flags first.
 pub fn merge_origins(first: &[String], more: &[String]) -> Vec<String> {
-    let mut merged = first.to_vec();
-    for origin in more {
+    let mut merged = Vec::new();
+    for origin in first.iter().chain(more) {
         if !merged.contains(origin) {
             merged.push(origin.clone());
         }
@@ -104,7 +120,10 @@ mod tests {
     fn saved_sites_survive_a_round_trip_and_bad_entries_are_dropped() {
         let dir = std::env::temp_dir().join(format!("zzz-preferences-{}", std::process::id()));
         let path = dir.join("nested").join("settings.json");
-        assert_eq!(Preferences::load_from(&path), Preferences::default());
+        assert_eq!(
+            Preferences::load_from(&path),
+            (Preferences::default(), None)
+        );
 
         let saved = Preferences {
             extra_optimizer_sites: vec!["https://optimizer.example".into()],
@@ -113,27 +132,35 @@ mod tests {
             close_with_game: true,
         };
         saved.save_to(&path).unwrap();
-        assert_eq!(Preferences::load_from(&path), saved);
+        assert_eq!(Preferences::load_from(&path), (saved.clone(), None));
 
         std::fs::write(
             &path,
             r#"{"extraOptimizerSites":["https://optimizer.example","https://optimizer.example","https://Bad.example/","*"],"liveImport":true,"startCaptureOnLaunch":true,"closeWithGame":true,"futureSetting":1}"#,
         )
         .unwrap();
-        assert_eq!(Preferences::load_from(&path), saved);
+        let (loaded, warning) = Preferences::load_from(&path);
+        assert_eq!(loaded, saved);
+        assert!(warning.is_some());
 
         // A file from an older version, without the switches, keeps them off.
         std::fs::write(&path, r#"{"extraOptimizerSites":[]}"#).unwrap();
-        assert_eq!(Preferences::load_from(&path), Preferences::default());
+        assert_eq!(
+            Preferences::load_from(&path),
+            (Preferences::default(), None)
+        );
 
         std::fs::write(&path, b"not json").unwrap();
-        assert_eq!(Preferences::load_from(&path), Preferences::default());
+        let (loaded, warning) = Preferences::load_from(&path);
+        assert_eq!(loaded, Preferences::default());
+        assert!(warning.is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn merge_keeps_order_without_duplicates() {
         let a = vec![
+            "https://a.example".to_owned(),
             "https://a.example".to_owned(),
             "https://b.example".to_owned(),
         ];

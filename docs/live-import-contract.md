@@ -164,8 +164,9 @@ Each `LiveSubstat` is `{ "key": <SubstatKey>, "upgrades": <integer 1..=(maxLevel
 - **Missed updates and resynchronization**:
   - If the active client receives a `delta` with `baseSeq > lastAppliedSeq` (a gap), it MUST NOT apply the out-of-order delta. Instead, it sends `resync_request` (`reason: "sequence_gap"`, `captureSession`, `lastAppliedSeq`) and waits for a fresh `snapshot` from the server.
 - **Stale / out-of-date state**:
-  - If Fetcher loses game traffic (KCP/UDP packet loss), hits a sync decode error, or cannot complete the initial inventory after login, Fetcher transitions the capture session to `status` with `state: "out_of_date"`, non-empty `reason` + `message`, and **`requiresNewLogin: true`**.
-  - Reconnecting the browser WebSocket or sending `resync_request` CANNOT repair missing game data (`resync_request` receives `error` with `code: "resync_unavailable"`). Recovery requires a new login (creating a new `captureSession` with a fresh validated `snapshot`).
+  - When a capture gap, decode error or validation failure prevents Fetcher from verifying the inventory, it sends `status` with `state: "out_of_date"`, a non-empty `reason` and `message`, and **`requiresNewLogin: true`**.
+  - Reconnecting the browser cannot recover missing game data. While out of date, Fetcher replies to the active tab's `resync_request` with `error` (`code: "resync_unavailable"`).
+  - Updates resume with a fresh `snapshot` once Fetcher receives all three full inventory sections again and validates them. This can happen in the same `captureSession`. The flag advises the player to log in again to obtain those sections. If the message identifies unknown items, Fetcher needs an app update first.
 
 ---
 

@@ -21,6 +21,8 @@ Local changes:
   to report capture loss even when native callback logs lack a thread subscriber.
 - Avoid mutable context aliases and panic on channel disconnection in the native
   packet callback. Keep callback loss reporting free of synchronous log writes.
+- Enable `async-stream` only with the `tokio` feature that uses it. The app
+  uses synchronous capture.
 
 API references:
 https://learn.microsoft.com/en-us/windows/win32/pktmon/packetmonitor/nf-packetmonitor-packetmonitorenumdatasources

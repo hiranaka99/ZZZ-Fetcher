@@ -4,7 +4,7 @@
 
 use std::{ffi::OsStr, io, os::windows::process::CommandExt, path::Path, process::Command};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+    Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
     System::Console::{ATTACH_PARENT_PROCESS, AttachConsole},
     System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -94,24 +94,25 @@ pub fn process_running(exe: &str) -> io::Result<bool> {
     // SAFETY: `snapshot` is a live process snapshot and `entry` is a writable
     // PROCESSENTRY32W with `dwSize` set, as both calls require.
     let mut more = unsafe { Process32FirstW(snapshot, &raw mut entry) } != 0;
-    let result = if more {
-        let mut found = false;
-        while more {
-            let name = &entry.szExeFile;
-            let len = name
-                .iter()
-                .position(|&unit| unit == 0)
-                .unwrap_or(name.len());
-            if String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case(exe) {
-                found = true;
-                break;
-            }
-            // SAFETY: As for Process32FirstW above.
-            more = unsafe { Process32NextW(snapshot, &raw mut entry) } != 0;
+    let result = loop {
+        if !more {
+            let error = io::Error::last_os_error();
+            break if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_NO_MORE_FILES) {
+                Ok(false)
+            } else {
+                Err(error)
+            };
         }
-        Ok(found)
-    } else {
-        Err(io::Error::last_os_error())
+        let name = &entry.szExeFile;
+        let len = name
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(name.len());
+        if String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case(exe) {
+            break Ok(true);
+        }
+        // SAFETY: As for Process32FirstW above.
+        more = unsafe { Process32NextW(snapshot, &raw mut entry) } != 0;
     };
     // SAFETY: `snapshot` is a valid handle owned here and closed exactly once.
     unsafe {

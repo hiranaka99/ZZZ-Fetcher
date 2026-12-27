@@ -10,6 +10,7 @@ mod assets;
 mod capture;
 mod crypto;
 mod data;
+mod destinations;
 mod export;
 mod frame;
 #[cfg(windows)]
@@ -34,7 +35,6 @@ use clap::Parser;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tracing_subscriber::util::SubscriberInitExt;
 
 const APP_NAME: &str = "ZZZ-Fetcher";
 
@@ -75,7 +75,7 @@ fn main() -> ExitCode {
     if cli.gui || bare {
         run_desktop(cli.options)
     } else {
-        run_console(&cli.options)
+        run_console(cli.options)
     }
 }
 
@@ -118,13 +118,14 @@ impl ConsoleNote {
 #[derive(Default)]
 struct ConsoleLiveReporter {
     last: Option<pipeline::LiveSnapshot>,
+    capture_session: u64,
     /// Where Zenless Optimizer may connect from, for the first note.
     sites: String,
 }
 
 impl ConsoleLiveReporter {
-    fn observe(&mut self, snapshot: &pipeline::CaptureSnapshot) -> Vec<ConsoleNote> {
-        let Some(live) = snapshot.live.as_ref() else {
+    fn observe(&mut self, snapshot: pipeline::CaptureSnapshot) -> Vec<ConsoleNote> {
+        let Some(live) = snapshot.live else {
             return Vec::new();
         };
         let mut notes = Vec::new();
@@ -161,32 +162,31 @@ impl ConsoleLiveReporter {
             _ => {}
         }
 
-        let session_or_health_changed = prev
-            .is_none_or(|p| p.health != live.health || p.capture_session != live.capture_session);
+        let session_or_health_changed = prev.is_none_or(|p| {
+            p.health != live.health
+                || self.capture_session != snapshot.capture_session
+                || p.has_backup_candidate != live.has_backup_candidate
+        });
         if session_or_health_changed {
             use crate::inventory::LiveHealth;
             match &live.health {
-                LiveHealth::WaitingForLogin => {
-                    if prev.is_some() {
-                        notes.push(ConsoleNote::Info(
-                            "Live Import waiting for game login (inventory arrives during login without opening screens)"
-                                .to_owned(),
-                        ));
-                    }
-                }
+                LiveHealth::WaitingForLogin => {}
                 LiveHealth::RecoveringKey => notes.push(ConsoleNote::Info(format!(
                     "Live Import capture session {}: login received; recovering session key",
-                    live.capture_session
+                    snapshot.capture_session
                 ))),
                 LiveHealth::CollectingInventory => notes.push(ConsoleNote::Info(format!(
                     "Live Import capture session {}: collecting initial inventory during login without opening screens",
-                    live.capture_session
+                    snapshot.capture_session
                 ))),
+                LiveHealth::Live if !live.has_backup_candidate => notes.push(ConsoleNote::Info(
+                    "Inventory is empty. No backup will be saved until items arrive.".into(),
+                )),
                 LiveHealth::Live => notes.push(ConsoleNote::Info(format!(
                     "Inventory ready (capture session {}, seq {}). Check Settings → Live Import in Zenless Optimizer. Link your database once for automatic updates. Ctrl+C saves a ZOD backup.",
-                    live.capture_session, live.published_seq
+                    snapshot.capture_session, live.published_seq
                 ))),
-                // The capture loop logs the update advice for every kind of run.
+                // The capture loop logs the Live Import update advice.
                 health if health.unknown_items().is_some() => {}
                 LiveHealth::OutOfDate { reason, detail, .. } => notes.push(ConsoleNote::Warn(
                     format!(
@@ -201,20 +201,17 @@ impl ConsoleLiveReporter {
             }
         }
 
-        self.last = Some(live.clone());
+        self.last = Some(live);
+        self.capture_session = snapshot.capture_session;
         notes
     }
 }
 
-fn run_console(options: &run::Options) -> ExitCode {
-    // Console runs use the sites saved in the desktop app too.
-    let options = &run::Options {
-        allow_origins: preferences::merge_origins(
-            &options.allow_origins,
-            &preferences::Preferences::load().extra_optimizer_sites,
-        ),
-        ..options.clone()
-    };
+fn run_console(mut options: run::Options) -> ExitCode {
+    if let Err(error) = options.validate_destinations() {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
     let log_file = match logging::open_log(&options.log) {
         Ok(file) => file,
         Err(e) => {
@@ -222,12 +219,21 @@ fn run_console(options: &run::Options) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    logging::subscriber(std::io::stderr, std::sync::Mutex::new(log_file)).init();
+    // Tungstenite traces raw frames, which can include account identifiers.
+    tracing_log::LogTracer::builder()
+        .ignore_crate("tungstenite")
+        .init()
+        .expect("install log bridge");
+    tracing::subscriber::set_global_default(logging::subscriber(
+        std::io::stderr,
+        std::sync::Mutex::new(log_file),
+    ))
+    .expect("install console logging");
     tracing::info!(
         "{APP_NAME} {}; log: {}",
         env!("CARGO_PKG_VERSION"),
         std::path::absolute(&options.log)
-            .unwrap_or(options.log.clone())
+            .unwrap_or_else(|_| options.log.clone())
             .display()
     );
     let stop = Arc::new(AtomicBool::new(false));
@@ -236,12 +242,18 @@ fn run_console(options: &run::Options) -> ExitCode {
         tracing::error!("Cannot install Ctrl+C handler: {error}");
         return ExitCode::FAILURE;
     }
-    let mut reporter = ConsoleLiveReporter {
-        sites: live_import_contract::describe_origins(&options.allow_origins),
-        ..ConsoleLiveReporter::default()
-    };
-    match run::run(options, capture::LiveSource::open, &stop, |snapshot| {
-        for note in reporter.observe(&snapshot) {
+    let mut reporter = ConsoleLiveReporter::default();
+    if options.live_import {
+        let (saved, warning) = preferences::Preferences::load();
+        if let Some(warning) = warning {
+            tracing::warn!("{warning}");
+        }
+        options.allow_origins =
+            preferences::merge_origins(&options.allow_origins, &saved.extra_optimizer_sites);
+        reporter.sites = live_import_contract::describe_origins(&options.allow_origins);
+    }
+    match run::run(&options, capture::LiveSource::open, &stop, |snapshot| {
+        for note in reporter.observe(snapshot) {
             match note {
                 ConsoleNote::Info(message) => tracing::info!("{message}"),
                 ConsoleNote::Warn(message) => tracing::warn!("{message}"),
@@ -330,7 +342,22 @@ mod tests {
     }
 
     #[test]
-    fn console_live_reporter_logs_transitions_and_recovery_without_duplicates_or_uids() {
+    fn console_rejects_log_alias_before_appending_to_an_export() {
+        let out = std::env::temp_dir().join(format!("zzz-alias-{}.json", std::process::id()));
+        std::fs::write(&out, "previous export").unwrap();
+        let options = run::Options {
+            out: out.clone(),
+            log: out.clone(),
+            anchor: Some("invalid".into()),
+            ..run::Options::default()
+        };
+        assert_eq!(run_console(options), ExitCode::FAILURE);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "previous export");
+        std::fs::remove_file(out).unwrap();
+    }
+
+    #[test]
+    fn console_live_reporter_announces_only_changes() {
         use crate::inventory::{LiveHealth, OutOfDateReason};
         use crate::pipeline::{CaptureSnapshot, LiveSnapshot};
 
@@ -338,7 +365,7 @@ mod tests {
             sites: live_import_contract::describe_origins(&["https://optimizer.example".into()]),
             ..ConsoleLiveReporter::default()
         };
-        assert!(reporter.observe(&CaptureSnapshot::default()).is_empty());
+        assert!(reporter.observe(CaptureSnapshot::default()).is_empty());
 
         let mut snap = CaptureSnapshot {
             live: Some(LiveSnapshot {
@@ -346,14 +373,13 @@ mod tests {
                 health: LiveHealth::WaitingForLogin,
                 active_origin: None,
                 standby_clients: 0,
-                capture_session: 0,
                 published_seq: 0,
                 has_backup_candidate: false,
             }),
             ..CaptureSnapshot::default()
         };
 
-        let first = reporter.observe(&snap);
+        let first = reporter.observe(snap.clone());
         assert!(
             first
                 .iter()
@@ -365,17 +391,17 @@ mod tests {
                 .contains("http://localhost:4300 or https://optimizer.example")
         }));
         // Identical snapshot produces no chatter.
-        assert!(reporter.observe(&snap).is_empty());
+        assert!(reporter.observe(snap.clone()).is_empty());
 
         // Browser connects, then Live arrives.
         let live = snap.live.as_mut().unwrap();
         live.active_origin = Some("http://localhost:4200".into());
         live.standby_clients = 1;
-        live.capture_session = 1;
+        snap.capture_session = 1;
         live.published_seq = 1;
         live.health = LiveHealth::Live;
         live.has_backup_candidate = true;
-        let connected = reporter.observe(&snap);
+        let connected = reporter.observe(snap.clone());
         assert!(
             connected
                 .iter()
@@ -389,11 +415,23 @@ mod tests {
                 .any(|n| n.text().contains("Link your database"))
         );
 
+        snap.live.as_mut().unwrap().has_backup_candidate = false;
+        let empty = reporter.observe(snap.clone());
+        assert!(empty.iter().any(|n| n.text().contains("No backup")));
+        assert!(reporter.observe(snap.clone()).is_empty());
+        snap.live.as_mut().unwrap().has_backup_candidate = true;
+        assert!(
+            reporter
+                .observe(snap.clone())
+                .iter()
+                .any(|n| n.text().contains("Ctrl+C"))
+        );
+
         // Browser disconnects; capture continues.
         let live = snap.live.as_mut().unwrap();
         live.active_origin = None;
         live.standby_clients = 0;
-        let disconnected = reporter.observe(&snap);
+        let disconnected = reporter.observe(snap.clone());
         assert!(
             disconnected
                 .iter()
@@ -405,9 +443,8 @@ mod tests {
         live.health = LiveHealth::OutOfDate {
             reason: OutOfDateReason::CaptureLoss,
             detail: "PktMon dropped reads".into(),
-            requires_new_login: true,
         };
-        let out_of_date = reporter.observe(&snap);
+        let out_of_date = reporter.observe(snap.clone());
         assert!(out_of_date.iter().any(|n| {
             n.is_warn()
                 && n.text().contains("capture packet loss")
@@ -418,13 +455,13 @@ mod tests {
         // Unknown items get the capture loop's update advice, not this one.
         let live = snap.live.as_mut().unwrap();
         live.health = testutil::unknown_agent_health(9999);
-        assert!(reporter.observe(&snap).is_empty());
+        assert!(reporter.observe(snap.clone()).is_empty());
 
         // UnverifiableAccount warns user to fall back to standard JSON export.
         let live = snap.live.as_mut().unwrap();
-        live.capture_session = 2;
+        snap.capture_session = 2;
         live.health = LiveHealth::UnverifiableAccount;
-        let unverifiable = reporter.observe(&snap);
+        let unverifiable = reporter.observe(snap);
         assert!(
             unverifiable
                 .iter()

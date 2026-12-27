@@ -4,7 +4,7 @@ mod capture_loop;
 
 use crate::assets::{IdMaps, embedded_pair};
 use crate::capture::{self, CaptureError, DatagramSource};
-use crate::inventory::{LiveHealth, PerSection};
+use crate::inventory::{LiveHealth, LiveTracker, PerSection};
 use crate::live_server::LiveServer;
 use crate::pipeline::{CaptureSessionConfig, CaptureSnapshot, DEFAULT_BRUTE_WINDOW, Pipeline};
 use crate::{export, persist, update_notice};
@@ -39,11 +39,11 @@ pub struct Options {
         value_parser = clap::value_parser!(i64).range(0..))]
     pub brute_window: i64,
 
-    /// Live capture hard timeout in seconds (0 = run until Ctrl+C / completion).
+    /// File export timeout in seconds (0 disables it). Ignored during Live Import.
     #[arg(long, value_name = "SECS", default_value_t = 600)]
     pub timeout: u64,
 
-    /// Seconds to wait after all data is seen before auto-stopping a live capture.
+    /// Seconds to wait after file export data arrives. Ignored during Live Import.
     #[arg(long, value_name = "SECS", default_value_t = 5)]
     pub grace: u64,
 
@@ -75,6 +75,12 @@ pub struct Options {
         value_parser = live_import_contract::parse_origin
     )]
     pub allow_origins: Vec<String>,
+}
+
+impl Options {
+    pub fn validate_destinations(&self) -> Result<(), String> {
+        crate::destinations::validate(&self.out, &self.log, self.record.as_deref())
+    }
 }
 
 impl Default for Options {
@@ -140,6 +146,8 @@ pub enum CaptureEnd {
 /// Why a run produced no export.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    #[error("{0}")]
+    Destinations(String),
     #[error("{0}")]
     Anchor(String),
     #[error("cannot create recording {}: {source}", .path.display())]
@@ -215,6 +223,9 @@ pub fn run<S: DatagramSource + 'static>(
     stop: &AtomicBool,
     progress: impl FnMut(CaptureSnapshot),
 ) -> Result<RunReport, RunError> {
+    options
+        .validate_destinations()
+        .map_err(RunError::Destinations)?;
     // Without an anchor, each datagram's receipt timestamp is used.
     let anchor = options
         .anchor
@@ -222,11 +233,14 @@ pub fn run<S: DatagramSource + 'static>(
         .map(parse_anchor)
         .transpose()
         .map_err(RunError::Anchor)?;
-    let mut pipeline = Pipeline::new(CaptureSessionConfig {
-        region_filter: options.region.clone(),
-        anchor_override: anchor,
-        brute_window: options.brute_window,
-    });
+    let mut pipeline = Pipeline::new(
+        CaptureSessionConfig {
+            region_filter: options.region.clone(),
+            anchor_override: anchor,
+            brute_window: options.brute_window,
+        },
+        options.live_import,
+    );
 
     let recording = options
         .record
@@ -252,15 +266,7 @@ pub fn run<S: DatagramSource + 'static>(
     } else {
         None
     };
-    let source = match open_source() {
-        Ok(source) => source,
-        Err(error) => {
-            if let Some(server) = live_server {
-                server.shutdown();
-            }
-            return Err(RunError::Start(error));
-        }
-    };
+    let source = open_source().map_err(RunError::Start)?;
     let mut source: Box<dyn DatagramSource> = match recording {
         Some(writer) => Box::new(capture::Recording::new(source, writer)),
         None => Box::new(source),
@@ -288,7 +294,9 @@ pub fn run<S: DatagramSource + 'static>(
     }
     if let Some(server) = live_server {
         server.shutdown();
-        export_live_backup(&pipeline, end, &options.out, &options.source)
+    }
+    if let Some(tracker) = pipeline.live_tracker() {
+        export_live_backup(tracker, end, &options.out, &options.source)
     } else {
         export(&pipeline, end, &options.out, &options.source)
     }
@@ -297,24 +305,21 @@ pub fn run<S: DatagramSource + 'static>(
 /// Save one ZOD backup from the current capture session's last complete,
 /// validated inventory, or explain why the output file was left untouched.
 fn export_live_backup(
-    pipeline: &Pipeline,
+    tracker: &LiveTracker,
     end: CaptureEnd,
     out: &Path,
     source: &str,
 ) -> Result<RunReport, RunError> {
-    let Some(validated) = pipeline.last_good_inventory() else {
-        return Err(no_valid_backup_error(pipeline, end));
+    let Some(validated) = tracker.backup_candidate() else {
+        return Err(no_valid_backup_error(tracker, end));
     };
     let zood = validated.to_zood(source);
-    if zood.is_empty() {
-        return Err(no_valid_backup_error(pipeline, end));
-    }
-    if let Some(items) = pipeline.live_health().unknown_items() {
+    if let Some(items) = tracker.health().unknown_items() {
         tracing::warn!(
             "{}; saving the current capture session's last complete, validated inventory from before that arrived",
             update_notice::cause(items)
         );
-    } else if matches!(pipeline.live_health(), LiveHealth::OutOfDate { .. }) {
+    } else if matches!(tracker.health(), LiveHealth::OutOfDate { .. }) {
         tracing::warn!(
             "capture had a gap after the last validated snapshot; saving the current capture session's last complete, validated inventory"
         );
@@ -327,10 +332,10 @@ fn export_live_backup(
     save_zood(out, &zood, 0, true, true, end)
 }
 
-fn no_valid_backup_error(pipeline: &Pipeline, end: CaptureEnd) -> RunError {
+fn no_valid_backup_error(tracker: &LiveTracker, end: CaptureEnd) -> RunError {
     // The inventory did arrive, so a later capture failure is not the reason
     // nothing was saved.
-    if let Some(items) = pipeline.live_health().unknown_items() {
+    if let Some(items) = tracker.health().unknown_items() {
         let message = update_notice::no_backup(items);
         return RunError::NoValidBackup(match end {
             CaptureEnd::Failed(error) => format!("Capture stopped early: {error}. {message}"),
@@ -340,7 +345,10 @@ fn no_valid_backup_error(pipeline: &Pipeline, end: CaptureEnd) -> RunError {
     if let CaptureEnd::Failed(error) = end {
         return RunError::Interrupted(error);
     }
-    let message = match pipeline.live_health() {
+    let message = match tracker.health() {
+        LiveHealth::Live => {
+            "The verified inventory is empty. No backup was saved and the output file was left untouched."
+        }
         LiveHealth::UnverifiableAccount => {
             "Live Import could not verify the account identity, so no Live Import backup was saved and the output file was left untouched. Turn off Live Import and run a standard JSON export if needed."
         }
@@ -426,11 +434,17 @@ fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::{Poll, TimedDatagram};
     use crate::kcp::ConnectionId;
-    use crate::pipeline::CaptureStage;
+    use crate::pipeline::{CaptureStage, LiveSnapshot};
     use crate::testutil::{
-        ChannelSource, LiveSessionBuilder, ScriptedSource, datagrams, disconnected, fixture,
+        ChannelSource, LiveSessionBuilder, LogSink, ScriptedSource, connect_client, datagrams,
+        disconnected, fixture, recv_server_msg,
     };
+    use std::net::{SocketAddr, TcpListener};
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+    use std::time::Instant;
 
     /// A fresh directory that is removed again when the test ends.
     struct Scratch(PathBuf);
@@ -652,88 +666,187 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_cannot_open_is_a_start_error() {
+    fn rejects_recording_alias_before_opening_source_or_recording() {
+        let scratch = Scratch::new("aliased-record");
+        let mut opts = options(&scratch);
+        opts.record = Some(opts.out.clone());
+        let error = run::<ScriptedSource>(
+            &opts,
+            || panic!("capture started"),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(error, RunError::Destinations(_)));
+        assert!(!opts.out.exists());
+    }
+
+    #[test]
+    fn a_source_that_cannot_open_releases_the_live_listener() {
         let scratch = Scratch::new("no-source");
+        let addr = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let opts = Options {
+            live_port: addr.port(),
+            ..live_options(&scratch)
+        };
         let error = run(
-            &options(&scratch),
+            &opts,
             || Err::<ScriptedSource, _>(CaptureError::Backend("run as administrator".into())),
             &AtomicBool::new(false),
             |_| {},
         )
         .unwrap_err();
         assert!(matches!(error, RunError::Start(_)), "{error}");
+        TcpListener::bind(addr).expect("failed capture startup must release the listener");
     }
 
-    fn connect_live_ws(
-        endpoint: &str,
-        origin: &str,
-    ) -> tungstenite::WebSocket<std::net::TcpStream> {
-        let addr_str = endpoint
+    fn live_options(scratch: &Scratch) -> Options {
+        Options {
+            live_import: true,
+            live_port: 0,
+            ..options(scratch)
+        }
+    }
+
+    fn europe_session(conversation: u32, server_key: u64) -> LiveSessionBuilder {
+        LiveSessionBuilder::new(
+            ConnectionId {
+                conversation,
+                token: 1,
+            },
+            "Europe",
+            server_key,
+            1_750_000_000,
+        )
+    }
+
+    fn live_addr(endpoint: &str) -> SocketAddr {
+        endpoint
             .strip_prefix("ws://")
             .and_then(|s| s.strip_suffix("/ws"))
-            .expect("valid ws endpoint");
-        let addr: std::net::SocketAddr = addr_str.parse().unwrap();
-        let stream = std::net::TcpStream::connect(addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        stream
-            .set_write_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let req = tungstenite::http::Request::builder()
-            .method("GET")
-            .uri(endpoint)
-            .header("Host", addr_str)
-            .header("Connection", "Upgrade")
-            .header("Upgrade", "websocket")
-            .header("Sec-WebSocket-Version", "13")
-            .header(
-                "Sec-WebSocket-Key",
-                tungstenite::handshake::client::generate_key(),
-            )
-            .header("Origin", origin)
-            .body(())
-            .unwrap();
-        tungstenite::client(req, stream).unwrap().0
+            .expect("valid ws endpoint")
+            .parse()
+            .unwrap()
     }
 
-    fn recv_live_msg(
-        ws: &mut tungstenite::WebSocket<std::net::TcpStream>,
-    ) -> live_import_contract::ServerMessage {
+    fn wait_for_progress(
+        progress: &mpsc::Receiver<CaptureSnapshot>,
+        timeout: Duration,
+        matches: impl Fn(&CaptureSnapshot) -> bool,
+    ) -> Result<CaptureSnapshot, mpsc::RecvTimeoutError> {
+        let deadline = Instant::now() + timeout;
         loop {
-            match ws.read().unwrap() {
-                tungstenite::Message::Text(text) => {
-                    return live_import_contract::parse_and_validate_server_message(text.as_str())
-                        .unwrap();
-                }
-                tungstenite::Message::Ping(_) | tungstenite::Message::Pong(_) => continue,
-                other => panic!("unexpected ws frame: {other:?}"),
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(mpsc::RecvTimeoutError::Timeout);
+            }
+            let snap = progress.recv_timeout(remaining)?;
+            if matches(&snap) {
+                return Ok(snap);
             }
         }
     }
 
-    fn feed_verified_complete(
-        tx: &std::sync::mpsc::Sender<crate::capture::TimedDatagram>,
-        builder: &mut LiveSessionBuilder,
-        uid: u32,
-        disc_uid: u32,
-        wengine_uid: u32,
-    ) {
-        use crate::capture::TimedDatagram;
-        use crate::frame::Direction;
-        for payload in [
-            builder.login(Some(uid), Some(0)),
-            builder.dummy_probe(),
-            builder.wengines_rsp(&[(wengine_uid, 12001, 50)]),
-            builder.discs_rsp(&[(disc_uid, 31041, 0)]),
-            builder.agents_rsp(&[(1021, 50, wengine_uid, &[disc_uid])]),
-        ] {
-            tx.send(TimedDatagram {
-                direction: Direction::Incoming,
-                timestamp: builder.anchor,
-                payload,
+    #[test]
+    fn progress_heartbeats_do_not_extend_the_deadline() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(CaptureSnapshot::default()).unwrap();
+        tx.send(CaptureSnapshot::default()).unwrap();
+        drop(tx);
+        let timeout = Duration::from_millis(10);
+        let result = wait_for_progress(&rx, timeout, |_| {
+            // Let the deadline pass with another heartbeat already queued.
+            thread::sleep(timeout);
+            false
+        });
+        assert_eq!(result, Err(mpsc::RecvTimeoutError::Timeout));
+        assert!(rx.try_recv().is_ok());
+    }
+
+    struct LiveRun {
+        input: mpsc::Sender<TimedDatagram>,
+        progress: mpsc::Receiver<CaptureSnapshot>,
+        stop: Arc<AtomicBool>,
+        worker: Option<thread::JoinHandle<Result<RunReport, RunError>>>,
+    }
+
+    impl LiveRun {
+        fn start(options: &Options) -> Self {
+            let options = options.clone();
+            let (input, source) = ChannelSource::pair();
+            let (tx, progress) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let signal = Arc::clone(&stop);
+            let worker = thread::spawn(move || {
+                let finished = source.finished();
+                let result = run(
+                    &options,
+                    || Ok(source),
+                    &signal,
+                    |snap| {
+                        let _ = tx.send(snap);
+                    },
+                );
+                assert!(finished.get());
+                result
+            });
+            Self {
+                input,
+                progress,
+                stop,
+                worker: Some(worker),
+            }
+        }
+
+        fn feed_complete(&self, builder: &mut LiveSessionBuilder, uid: u32) {
+            for packet in builder.complete_packets(Some(uid), 100, 55) {
+                self.feed(builder.anchor, packet);
+            }
+        }
+
+        fn feed(&self, timestamp: i64, payload: Vec<u8>) {
+            self.input
+                .send(TimedDatagram {
+                    direction: crate::frame::Direction::Incoming,
+                    timestamp,
+                    payload,
+                })
+                .unwrap();
+        }
+
+        #[track_caller]
+        fn wait_for(&self, matches: impl Fn(u64, &LiveSnapshot) -> bool) -> CaptureSnapshot {
+            wait_for_progress(&self.progress, Duration::from_secs(3), |snap| {
+                snap.live
+                    .as_ref()
+                    .is_some_and(|live| matches(snap.capture_session, live))
             })
-            .unwrap();
+            .expect("waiting for Live Import progress")
+        }
+
+        fn is_finished(&self) -> bool {
+            self.worker.as_ref().unwrap().is_finished()
+        }
+
+        fn request_stop(&self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+
+        fn stop(mut self) -> Result<RunReport, RunError> {
+            self.request_stop();
+            self.worker.take().unwrap().join().unwrap()
+        }
+    }
+
+    impl Drop for LiveRun {
+        fn drop(&mut self) {
+            if let Some(worker) = self.worker.take() {
+                self.request_stop();
+                let _ = worker.join();
+            }
         }
     }
 
@@ -748,7 +861,7 @@ mod tests {
         opts.timeout = 30;
 
         for poll in datagrams(&fixture()) {
-            if let crate::capture::Poll::Datagram(d) = poll {
+            if let Poll::Datagram(d) = poll {
                 tx.send(d).unwrap();
             }
         }
@@ -774,15 +887,7 @@ mod tests {
             live_import: false,
             ..options(&scratch)
         };
-        let mut b = LiveSessionBuilder::new(
-            ConnectionId {
-                conversation: 1,
-                token: 1,
-            },
-            "Europe",
-            0x1111_2222_3333_4444,
-            1_750_000_000,
-        );
+        let mut b = europe_session(1, 0x1111_2222_3333_4444);
         let anchor = b.anchor;
         let partial_source = ScriptedSource::new([
             Ok(LiveSessionBuilder::incoming_poll(
@@ -805,138 +910,68 @@ mod tests {
     #[test]
     fn live_import_runs_continuously_survives_browser_disconnect_and_saves_backup_on_stop() {
         use live_import_contract::{LeaseRole, ServerMessage, SessionState};
-        use std::sync::Arc;
-        use std::sync::atomic::Ordering;
 
         let scratch = Scratch::new("live-continuous");
         let opts = Options {
-            live_import: true,
-            live_port: 0,
             timeout: 1,
             grace: 0,
-            ..options(&scratch)
+            ..live_options(&scratch)
         };
-        let (tx, source) = ChannelSource::pair();
-        let finished = source.finished();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_worker = Arc::clone(&stop);
-        let (snap_tx, snap_rx) = std::sync::mpsc::channel();
-        let run_opts = opts.clone();
-
-        let handle = std::thread::spawn(move || {
-            run(
-                &run_opts,
-                || Ok(source),
-                &stop_worker,
-                move |snap| {
-                    let _ = snap_tx.send(snap);
-                },
-            )
-        });
-
-        let mut b = LiveSessionBuilder::new(
-            ConnectionId {
-                conversation: 10,
-                token: 1,
-            },
-            "Europe",
-            0x1234_5678_9ABC_DEF0,
-            1_750_000_000,
-        );
-        feed_verified_complete(&tx, &mut b, 100042, 100, 55);
-
-        let live_snap = loop {
-            let snap = snap_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            if let Some(live) = snap.live
-                && live.health == LiveHealth::Live
-                && live.published_seq == 1
-            {
-                break live;
-            }
-        };
-        assert_eq!(live_snap.capture_session, 1);
-        assert!(live_snap.has_backup_candidate);
+        let run = LiveRun::start(&opts);
+        let mut b = europe_session(10, 0x1234_5678_9ABC_DEF0);
+        run.feed_complete(&mut b, 100042);
+        let snap =
+            run.wait_for(|_, live| live.health == LiveHealth::Live && live.published_seq == 1);
+        assert_eq!(snap.capture_session, 1);
+        let live = snap.live.unwrap();
+        assert!(live.has_backup_candidate);
 
         // Must remain running well past grace (0s) and timeout (1s).
-        std::thread::sleep(Duration::from_millis(1200));
+        thread::sleep(Duration::from_millis(1200));
         assert!(
-            !handle.is_finished(),
+            !run.is_finished(),
             "Live Import must not auto-stop on completion or timeout"
         );
 
-        let mut ws = connect_live_ws(&live_snap.endpoint, "https://hiranaka99.github.io");
-        assert!(matches!(recv_live_msg(&mut ws), ServerMessage::Hello(_)));
-        let ServerMessage::Lease(lease) = recv_live_msg(&mut ws) else {
+        let addr = live_addr(&live.endpoint);
+        let origin = "https://hiranaka99.github.io";
+        let mut ws = connect_client(addr, "/ws", Some(origin)).unwrap();
+        assert!(matches!(recv_server_msg(&mut ws), ServerMessage::Hello(_)));
+        let ServerMessage::Lease(lease) = recv_server_msg(&mut ws) else {
             panic!("expected Lease");
         };
         assert_eq!(lease.role, LeaseRole::Active);
-        let ServerMessage::Status(status) = recv_live_msg(&mut ws) else {
+        let ServerMessage::Status(status) = recv_server_msg(&mut ws) else {
             panic!("expected Status");
         };
         assert_eq!(status.state, SessionState::Ready);
-        let ServerMessage::Snapshot(snapshot) = recv_live_msg(&mut ws) else {
+        let ServerMessage::Snapshot(snapshot) = recv_server_msg(&mut ws) else {
             panic!("expected Snapshot");
         };
         assert_eq!(snapshot.discs.len(), 1);
 
-        loop {
-            let snap = snap_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            if snap.live.as_ref().and_then(|l| l.active_origin.as_deref())
-                == Some("https://hiranaka99.github.io")
-            {
-                break;
-            }
-        }
+        run.wait_for(|_, live| live.active_origin.as_deref() == Some(origin));
 
         // Disconnecting browser must NOT stop capture.
         let _ = ws.close(None);
         drop(ws);
-        loop {
-            let snap = snap_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            if snap
-                .live
-                .as_ref()
-                .is_some_and(|l| l.active_origin.is_none())
-            {
-                break;
-            }
-        }
+        run.wait_for(|_, live| live.active_origin.is_none());
         assert!(
-            !handle.is_finished(),
+            !run.is_finished(),
             "closing the browser must leave capture running"
         );
 
         // Further in-session delta updates the backup candidate.
-        tx.send(crate::capture::TimedDatagram {
-            direction: crate::frame::Direction::Incoming,
-            timestamp: b.anchor,
-            payload: b.player_sync(&[(101, 31042, 3)], &[], &[]),
-        })
-        .unwrap();
-        loop {
-            let snap = snap_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            if let Some(live) = snap.live
-                && live.published_seq == 2
-            {
-                break;
-            }
-        }
+        run.feed(b.anchor, b.player_sync(&[(101, 31042, 3)], &[], &[]));
+        run.wait_for(|_, live| live.published_seq == 2);
 
         // Stop saves exactly one ZOD backup and releases the listener port.
-        stop.store(true, Ordering::Relaxed);
-        let report = handle.join().unwrap().unwrap();
+        let report = run.stop().unwrap();
         assert!(report.live_import);
         assert!(report.cancelled());
         assert!(report.complete);
         assert_eq!(report.exported.discs, 2);
-        assert!(finished.get());
-
-        let addr_str = live_snap
-            .endpoint
-            .strip_prefix("ws://")
-            .and_then(|s| s.strip_suffix("/ws"))
-            .unwrap();
-        std::net::TcpListener::bind(addr_str).expect("listener port must be released after Stop");
+        TcpListener::bind(addr).expect("listener port must be released after Stop");
 
         let json = saved(&opts.out);
         assert_eq!(json["format"], "ZOD");
@@ -947,55 +982,14 @@ mod tests {
     #[test]
     fn live_import_account_switch_complete_a_to_incomplete_b_leaves_no_a_data_and_keeps_existing_file()
      {
-        use std::sync::Arc;
-        use std::sync::atomic::Ordering;
-
         let scratch = Scratch::new("live-account-switch");
-        let opts = Options {
-            live_import: true,
-            live_port: 0,
-            ..options(&scratch)
-        };
+        let opts = live_options(&scratch);
         std::fs::write(&opts.out, "previous backup").unwrap();
 
-        let (tx, source) = ChannelSource::pair();
-        let finished = source.finished();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_worker = Arc::clone(&stop);
-        let (snap_tx, snap_rx) = std::sync::mpsc::channel();
-        let run_opts = opts.clone();
-
-        let handle = std::thread::spawn(move || {
-            run(
-                &run_opts,
-                || Ok(source),
-                &stop_worker,
-                move |snap| {
-                    let _ = snap_tx.send(snap);
-                },
-            )
-        });
-
-        let mut a = LiveSessionBuilder::new(
-            ConnectionId {
-                conversation: 1,
-                token: 1,
-            },
-            "Europe",
-            0x1111_2222_3333_4444,
-            1_750_000_000,
-        );
-        feed_verified_complete(&tx, &mut a, 100001, 100, 55);
-        loop {
-            let snap = snap_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            if snap
-                .live
-                .as_ref()
-                .is_some_and(|l| l.capture_session == 1 && l.has_backup_candidate)
-            {
-                break;
-            }
-        }
+        let run = LiveRun::start(&opts);
+        let mut a = europe_session(1, 0x1111_2222_3333_4444);
+        run.feed_complete(&mut a, 100001);
+        run.wait_for(|session, live| session == 1 && live.has_backup_candidate);
 
         // Switch to incomplete account B (login + wengines only, missing discs & agents).
         let mut b = LiveSessionBuilder::new(
@@ -1012,28 +1006,12 @@ mod tests {
             b.dummy_probe(),
             b.wengines_rsp(&[(99, 12001, 60)]),
         ] {
-            tx.send(crate::capture::TimedDatagram {
-                direction: crate::frame::Direction::Incoming,
-                timestamp: b.anchor,
-                payload,
-            })
-            .unwrap();
+            run.feed(b.anchor, payload);
         }
-        loop {
-            let snap = snap_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            if snap
-                .live
-                .as_ref()
-                .is_some_and(|l| l.capture_session == 2 && !l.has_backup_candidate)
-            {
-                break;
-            }
-        }
+        run.wait_for(|session, live| session == 2 && !live.has_backup_candidate);
 
-        stop.store(true, Ordering::Relaxed);
-        let error = handle.join().unwrap().unwrap_err();
+        let error = run.stop().unwrap_err();
         assert!(matches!(error, RunError::NoValidBackup(_)), "{error}");
-        assert!(finished.get());
         assert_eq!(
             std::fs::read_to_string(&opts.out).unwrap(),
             "previous backup"
@@ -1041,26 +1019,57 @@ mod tests {
     }
 
     #[test]
+    fn verified_empty_inventory_is_live_but_never_promises_or_replaces_a_backup() {
+        let scratch = Scratch::new("live-verified-empty");
+        let opts = live_options(&scratch);
+        std::fs::write(&opts.out, "previous backup").unwrap();
+
+        for later_unknown_item in [false, true] {
+            let run = LiveRun::start(&opts);
+            let mut b = europe_session(1, 0x1111_2222_3333_4444);
+            for payload in [
+                b.login(Some(4242), Some(0)),
+                b.dummy_probe(),
+                b.wengines_rsp(&[]),
+                b.discs_rsp(&[]),
+                b.agents_rsp(&[]),
+            ] {
+                run.feed(b.anchor, payload);
+            }
+            let ready =
+                run.wait_for(|_, live| live.health == LiveHealth::Live && live.published_seq == 1);
+            assert!(ready.sections.iter().all(|(_, count)| *count == Some(0)));
+            assert!(!ready.live.unwrap().has_backup_candidate);
+
+            if later_unknown_item {
+                run.feed(b.anchor, b.player_sync(&[], &[], &[(9999, 50, 0, &[])]));
+                let stale = run.wait_for(|_, live| live.health.unknown_items().is_some());
+                assert!(!stale.live.unwrap().has_backup_candidate);
+            }
+            let error = run.stop().unwrap_err();
+            assert!(matches!(error, RunError::NoValidBackup(_)), "{error}");
+            if later_unknown_item {
+                assert!(
+                    error.to_string().contains(update_notice::RELEASES_URL),
+                    "{error}"
+                );
+            }
+            assert_eq!(
+                std::fs::read_to_string(&opts.out).unwrap(),
+                "previous backup"
+            );
+        }
+    }
+
+    #[test]
     fn live_import_capture_gap_within_same_login_saves_last_good_snapshot() {
         let scratch = Scratch::new("live-gap-same-login");
-        let opts = Options {
-            live_import: true,
-            live_port: 0,
-            ..options(&scratch)
-        };
-        let mut b = LiveSessionBuilder::new(
-            ConnectionId {
-                conversation: 5,
-                token: 1,
-            },
-            "Europe",
-            0x1111_2222_3333_4444,
-            1_750_000_000,
-        );
+        let opts = live_options(&scratch);
+        let mut b = europe_session(5, 0x1111_2222_3333_4444);
         let steps = b
             .complete_polls(Some(4242), 100, 55)
             .into_iter()
-            .chain([Ok(crate::capture::Poll::Idle)]);
+            .chain([Ok(Poll::Idle)]);
         let source = ScriptedSource::new(steps).with_loss_after(
             6,
             "PktMon capture buffer loss: 1 missed read / 0 missed write",
@@ -1108,27 +1117,7 @@ mod tests {
         play: Option<Extra<'_>>,
         end: Option<CaptureError>,
     ) -> (Result<RunReport, RunError>, String) {
-        #[derive(Clone, Default)]
-        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl io::Write for Log {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let mut b = LiveSessionBuilder::new(
-            ConnectionId {
-                conversation: 9,
-                token: 1,
-            },
-            "Europe",
-            0x1111_2222_3333_4444,
-            1_750_000_000,
-        );
+        let mut b = europe_session(9, 0x1111_2222_3333_4444);
         let mut packets = vec![
             b.login(Some(4242), Some(0)),
             b.dummy_probe(),
@@ -1144,25 +1133,20 @@ mod tests {
                 .map(|packet| Ok(LiveSessionBuilder::incoming_poll(anchor, packet)))
                 .chain(end.map(Err)),
         );
-        let log = Log::default();
+        let log = LogSink::default();
         let writer = log.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
             .with_writer(move || writer.clone())
             .finish();
         let result = tracing::subscriber::with_default(subscriber, || run_source(options, source));
-        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-        (result, log)
+        (result, log.text())
     }
 
     #[test]
     fn unknown_items_ask_for_an_update_while_a_standard_export_skips_them() {
         let scratch = Scratch::new("live-unknown-item");
-        let live = Options {
-            live_import: true,
-            live_port: 0,
-            ..options(&scratch)
-        };
+        let live = live_options(&scratch);
         let new_agent = Extra {
             agents: &[(9999, 50, 0, &[])],
             ..Extra::default()
@@ -1248,26 +1232,14 @@ mod tests {
     fn live_import_preserves_existing_file_on_empty_incomplete_unverifiable_and_failed_write() {
         // Empty capture
         let scratch = Scratch::new("live-preserves");
-        let base_opts = Options {
-            live_import: true,
-            live_port: 0,
-            ..options(&scratch)
-        };
+        let base_opts = live_options(&scratch);
         std::fs::write(&base_opts.out, "keep-me").unwrap();
         let err = run_source(&base_opts, ScriptedSource::new([])).unwrap_err();
         assert!(matches!(err, RunError::NoValidBackup(_)), "{err}");
         assert_eq!(std::fs::read_to_string(&base_opts.out).unwrap(), "keep-me");
 
         // Incomplete login
-        let mut b = LiveSessionBuilder::new(
-            ConnectionId {
-                conversation: 7,
-                token: 1,
-            },
-            "Europe",
-            0x2222_3333_4444_5555,
-            1_750_000_000,
-        );
+        let mut b = europe_session(7, 0x2222_3333_4444_5555);
         let anchor = b.anchor;
         let err = run_source(
             &base_opts,
@@ -1334,7 +1306,7 @@ mod tests {
         );
 
         // Busy WebSocket port fails with RunError::LiveServer before opening source.
-        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let busy_port = occupied.local_addr().unwrap().port();
         let mut opened = false;
         let busy_opts = Options {
@@ -1358,60 +1330,25 @@ mod tests {
     #[test]
     fn live_import_stop_closes_client_with_1001_releases_listener_and_writes_one_zod() {
         use live_import_contract::{CLOSE_GOING_AWAY, ServerMessage};
-        use std::sync::Arc;
-        use std::sync::atomic::Ordering;
 
         let scratch = Scratch::new("live-stop-1001");
-        let opts = Options {
-            live_import: true,
-            live_port: 0,
-            ..options(&scratch)
-        };
-        let (tx, source) = ChannelSource::pair();
-        let finished = source.finished();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_worker = Arc::clone(&stop);
-        let (snap_tx, snap_rx) = std::sync::mpsc::channel();
-        let run_opts = opts.clone();
-
-        let handle = std::thread::spawn(move || {
-            run(
-                &run_opts,
-                || Ok(source),
-                &stop_worker,
-                move |snap| {
-                    let _ = snap_tx.send(snap);
-                },
-            )
-        });
-
-        let mut b = LiveSessionBuilder::new(
-            ConnectionId {
-                conversation: 8,
-                token: 1,
-            },
-            "Europe",
-            0x3333_4444_5555_6666,
-            1_750_000_000,
-        );
-        feed_verified_complete(&tx, &mut b, 9999, 100, 55);
-        let endpoint = loop {
-            let snap = snap_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            if let Some(live) = snap.live
-                && live.health == LiveHealth::Live
-            {
-                break live.endpoint;
-            }
-        };
-
-        let mut ws = connect_live_ws(&endpoint, "http://localhost:4300");
-        assert!(matches!(recv_live_msg(&mut ws), ServerMessage::Hello(_)));
-        assert!(matches!(recv_live_msg(&mut ws), ServerMessage::Lease(_)));
-        assert!(matches!(recv_live_msg(&mut ws), ServerMessage::Status(_)));
-        assert!(matches!(recv_live_msg(&mut ws), ServerMessage::Snapshot(_)));
+        let opts = live_options(&scratch);
+        let run = LiveRun::start(&opts);
+        let mut b = europe_session(8, 0x3333_4444_5555_6666);
+        run.feed_complete(&mut b, 9999);
+        let snap = run.wait_for(|_, live| live.health == LiveHealth::Live);
+        let addr = live_addr(&snap.live.unwrap().endpoint);
+        let mut ws = connect_client(addr, "/ws", Some("http://localhost:4300")).unwrap();
+        assert!(matches!(recv_server_msg(&mut ws), ServerMessage::Hello(_)));
+        assert!(matches!(recv_server_msg(&mut ws), ServerMessage::Lease(_)));
+        assert!(matches!(recv_server_msg(&mut ws), ServerMessage::Status(_)));
+        assert!(matches!(
+            recv_server_msg(&mut ws),
+            ServerMessage::Snapshot(_)
+        ));
 
         // Trigger the shared stop signal (Stop button / window close / Ctrl+C).
-        stop.store(true, Ordering::Relaxed);
+        run.request_stop();
         let close = loop {
             match ws.read().unwrap() {
                 tungstenite::Message::Close(frame) => break frame.expect("close code"),
@@ -1421,14 +1358,9 @@ mod tests {
         };
         assert_eq!(u16::from(close.code), CLOSE_GOING_AWAY);
 
-        let report = handle.join().unwrap().unwrap();
+        let report = run.stop().unwrap();
         assert!(report.live_import);
-        assert!(finished.get());
-        let addr_str = endpoint
-            .strip_prefix("ws://")
-            .and_then(|s| s.strip_suffix("/ws"))
-            .unwrap();
-        std::net::TcpListener::bind(addr_str).expect("port must be free after Stop");
+        TcpListener::bind(addr).expect("port must be free after Stop");
         assert_eq!(saved(&opts.out)["characters"].as_array().unwrap().len(), 1);
         assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 1);
     }

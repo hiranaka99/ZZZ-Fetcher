@@ -4,7 +4,6 @@ use super::theme::{
     WARNING, board_font, caps,
 };
 use crate::inventory::Section;
-use chrono::{DateTime, Local};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
 use std::sync::Arc;
 
@@ -31,7 +30,7 @@ impl Stop {
         Self::ALL
             .iter()
             .position(|stop| *stop == self)
-            .unwrap_or_default()
+            .expect("every board stop must appear in Stop::ALL")
     }
 
     pub fn name(self) -> &'static str {
@@ -86,16 +85,28 @@ pub struct Row {
     pub stop: Stop,
     pub mark: Mark,
     pub status: &'static str,
-    pub arrived_at: Option<DateTime<Local>>,
+    pub(super) arrival: Option<super::Arrival>,
     pub count: Option<usize>,
     /// What to do for this stage, or what arrived with it.
     pub detail: Option<String>,
 }
 
 impl Row {
+    fn glow(&self, now: f64) -> f32 {
+        let Some(since) = self.arrival.and_then(|arrival| arrival.lit) else {
+            return 0.0;
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a clamped 0..=1 animation fraction; f32 precision is plenty"
+        )]
+        let progress = ((now - since) / SETTLE_SECONDS).clamp(0.0, 1.0) as f32;
+        (1.0 - progress).powi(3)
+    }
+
     fn status_text(&self, with_time: bool) -> String {
-        match (with_time, self.arrived_at) {
-            (true, Some(at)) => format!("{} {}", self.status, at.format("%H:%M")),
+        match (with_time, self.arrival) {
+            (true, Some(arrival)) => format!("{} {}", self.status, arrival.at.format("%H:%M")),
             _ => self.status.to_owned(),
         }
     }
@@ -231,9 +242,8 @@ impl Columns {
     }
 }
 
-/// Draw the board. `lit[i]` is when row `i` arrived, in egui time, if it did
-/// during this run; a fresh arrival glows briefly and settles.
-pub fn show(ui: &mut egui::Ui, rows: &[Row], metrics: Metrics, lit: &[Option<f64>]) {
+/// Draw the board. A fresh arrival glows briefly and settles.
+pub fn show(ui: &mut egui::Ui, rows: &[Row; Stop::ALL.len()], metrics: Metrics) {
     let width = ui.available_width();
     ui.spacing_mut().item_spacing.y = 0.0;
     let outer = Rect::from_min_size(ui.cursor().min, vec2(width, 0.0));
@@ -258,7 +268,7 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row], metrics: Metrics, lit: &[Option<f64
         heading("Status", columns.status, egui::Align2::LEFT_TOP);
     }
     let now = ui.input(|input| input.time);
-    for (row, lit) in rows.iter().zip(lit) {
+    for row in rows {
         let (rect, response) =
             ui.allocate_exact_size(vec2(width, metrics.row_height), egui::Sense::hover());
         let spoken = row.spoken();
@@ -267,14 +277,7 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row], metrics: Metrics, lit: &[Option<f64
         if !ui.is_rect_visible(rect) {
             continue;
         }
-        let glow = lit.map_or(0.0, |since| {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "a clamped 0..=1 animation fraction; f32 precision is plenty"
-            )]
-            let progress = ((now - since) / SETTLE_SECONDS).clamp(0.0, 1.0) as f32;
-            (1.0 - progress).powi(3)
-        });
+        let glow = row.glow(now);
         // The only amber field on the plate: a row the moment it arrives.
         if glow > 0.0 {
             ui.ctx().request_repaint();
@@ -302,10 +305,10 @@ fn paint_row(ui: &egui::Ui, rect: Rect, row: &Row, columns: &Columns, metrics: M
         |x: f32, galley: &Arc<egui::Galley>| pos2(x, center_y - galley.size().y * 0.5);
 
     if let Some(time) = columns.time {
-        match row.arrived_at {
-            Some(at) => Figures::new(
+        match row.arrival {
+            Some(arrival) => Figures::new(
                 painter,
-                &at.format("%H:%M").to_string(),
+                &arrival.at.format("%H:%M").to_string(),
                 font.clone(),
                 AMBER,
             )
@@ -452,10 +455,37 @@ mod tests {
 
     #[test]
     fn stops_are_listed_in_capture_order() {
-        for (index, stop) in Stop::ALL.into_iter().enumerate() {
-            assert_eq!(stop.index(), index);
-        }
+        let expected = [
+            Stop::Login,
+            Stop::SessionKey,
+            Stop::Section(Section::Discs),
+            Stop::Section(Section::Agents),
+            Stop::Section(Section::Wengines),
+            Stop::Export,
+        ];
+        assert_eq!(Stop::ALL, expected);
+        assert_eq!(expected.map(Stop::index), [0, 1, 2, 3, 4, 5]);
         assert_eq!(Stop::Section(Section::Wengines).name(), "W-Engines");
+    }
+
+    #[test]
+    fn only_a_fresh_arrival_glows() {
+        let mut row = Row {
+            stop: Stop::Login,
+            mark: Mark::Arrived,
+            status: "Arrived",
+            arrival: Some(crate::gui::Arrival {
+                at: chrono::Local::now(),
+                lit: Some(0.0),
+            }),
+            count: None,
+            detail: None,
+        };
+        assert_eq!(row.glow(0.0), 1.0);
+        assert_eq!(row.glow(SETTLE_SECONDS / 2.0), 0.125);
+        assert_eq!(row.glow(SETTLE_SECONDS), 0.0);
+        row.arrival.as_mut().unwrap().lit = None;
+        assert_eq!(row.glow(0.0), 0.0);
     }
 
     #[test]
@@ -464,7 +494,7 @@ mod tests {
             stop: Stop::Section(Section::Discs),
             mark: Mark::Arrived,
             status: "Arrived",
-            arrived_at: None,
+            arrival: None,
             count: Some(1284),
             detail: Some("S 412 · A 380 · B 492".into()),
         };

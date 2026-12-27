@@ -83,58 +83,37 @@ mod tests {
 
     #[test]
     fn default_steps_match_ci_workflow() {
+        let workflow = include_str!("../../.github/workflows/check.yml");
+        let commands: Vec<_> = workflow
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- run: cargo "))
+            .collect();
+        let local = steps(false);
         assert_eq!(
-            steps(false),
-            vec![
-                Step {
-                    label: "fmt",
-                    args: vec!["fmt", "--all", "--check"],
-                    run_as_invoker: false,
-                },
-                Step {
-                    label: "clippy",
-                    args: vec![
-                        "clippy",
-                        "--workspace",
-                        "--all-targets",
-                        "--all-features",
-                        "--locked",
-                        "--",
-                        "-D",
-                        "warnings",
-                    ],
-                    run_as_invoker: false,
-                },
-                Step {
-                    label: "test",
-                    args: vec!["test", "--workspace", "--locked"],
-                    run_as_invoker: true,
-                },
-            ]
+            local
+                .iter()
+                .map(|step| step.args.join(" "))
+                .collect::<Vec<_>>(),
+            commands
         );
+        assert!(workflow.contains("__COMPAT_LAYER: RunAsInvoker"));
+        for step in local {
+            assert_eq!(step.run_as_invoker, step.label == "test");
+        }
     }
 
     #[test]
-    fn quiet_flag_passes_q_to_clippy_and_test() {
-        let quiet_steps = steps(true);
-        assert_eq!(quiet_steps[0].args, ["fmt", "--all", "--check"]);
-        assert_eq!(
-            quiet_steps[1].args,
-            [
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--all-features",
-                "--locked",
-                "-q",
-                "--",
-                "-D",
-                "warnings",
-            ]
-        );
-        assert_eq!(
-            quiet_steps[2].args,
-            ["test", "--workspace", "--locked", "-q"]
-        );
+    fn quiet_only_adds_a_cargo_flag_to_clippy_and_test() {
+        for (normal, mut quiet) in steps(false).into_iter().zip(steps(true)) {
+            if normal.label != "fmt" {
+                let end = quiet
+                    .args
+                    .iter()
+                    .position(|&arg| arg == "--")
+                    .unwrap_or(quiet.args.len());
+                assert_eq!(quiet.args.remove(end - 1), "-q");
+            }
+            assert_eq!(quiet, normal);
+        }
     }
 }

@@ -5,7 +5,6 @@ use crate::export::{
     InventoryDelta, UnknownItems, ValidatedInventory, ValidationError, validate_inventory,
 };
 use crate::inventory::{Inventory, InventoryEvent};
-use std::collections::VecDeque;
 
 /// Why the current capture session's live inventory became unreliable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +50,6 @@ pub enum LiveHealth {
     OutOfDate {
         reason: OutOfDateReason,
         detail: String,
-        requires_new_login: bool,
     },
 }
 
@@ -96,7 +94,7 @@ pub struct LiveTracker {
     health: LiveHealth,
     working: Inventory,
     last_good: Option<ValidatedInventory>,
-    events: VecDeque<LiveEvent>,
+    events: Vec<LiveEvent>,
 }
 
 impl LiveTracker {
@@ -110,8 +108,13 @@ impl LiveTracker {
         self.last_good.as_ref()
     }
 
+    /// An empty snapshot can sync, but it must never replace a backup file.
+    pub fn backup_candidate(&self) -> Option<&ValidatedInventory> {
+        self.last_good().filter(|inventory| !inventory.is_empty())
+    }
+
     pub fn drain_events(&mut self) -> Vec<LiveEvent> {
-        self.events.drain(..).collect()
+        std::mem::take(&mut self.events)
     }
 
     /// Start tracking a new capture session, clearing any previous session's `last_good`.
@@ -126,7 +129,7 @@ impl LiveTracker {
         };
         self.account = Some(account);
         self.health = next_health.clone();
-        self.events.push_back(LiveEvent::StatusChanged {
+        self.events.push(LiveEvent::StatusChanged {
             capture_session: self.capture_session,
             account: self.account.clone(),
             health: next_health,
@@ -158,36 +161,25 @@ impl LiveTracker {
             return;
         };
 
-        match event {
-            InventoryEvent::Sync(update) => {
-                let mut next_working = self.working.clone();
-                next_working.apply(InventoryEvent::Sync(update));
-                if next_working == self.working {
+        if let InventoryEvent::Sync(update) = &event {
+            match self.working.sync_changes(update) {
+                Ok(false) => return,
+                Ok(true) => {}
+                Err(section) => {
+                    self.note_decode_error(format!(
+                        "conflicting {} changes in one inventory update",
+                        section.singular()
+                    ));
                     return;
-                }
-                if !next_working.complete() {
-                    self.working = next_working;
-                    return;
-                }
-                match validate_inventory(&next_working, maps) {
-                    Ok(validated) => {
-                        self.working = next_working;
-                        self.publish_validated(verified_account, validated);
-                    }
-                    Err(err) => self.mark_invalid(err),
                 }
             }
-            section_event @ (InventoryEvent::Discs(_)
-            | InventoryEvent::Agents(_)
-            | InventoryEvent::Wengines(_)) => {
-                self.working.apply(section_event);
-                if !self.working.complete() {
-                    return;
-                }
-                match validate_inventory(&self.working, maps) {
-                    Ok(validated) => self.publish_validated(verified_account, validated),
-                    Err(err) => self.mark_invalid(err),
-                }
+        }
+        // Invalid input clears working and leaves the validated backup intact.
+        self.working.apply(event);
+        if self.working.complete() {
+            match validate_inventory(&self.working, maps) {
+                Ok(validated) => self.publish_validated(verified_account, validated),
+                Err(err) => self.mark_invalid(err),
             }
         }
     }
@@ -203,7 +195,7 @@ impl LiveTracker {
             let delta = prev.diff(&validated);
             if !delta.is_empty() {
                 self.last_good = Some(validated);
-                self.events.push_back(LiveEvent::Delta {
+                self.events.push(LiveEvent::Delta {
                     capture_session: self.capture_session,
                     delta,
                 });
@@ -213,7 +205,7 @@ impl LiveTracker {
 
         self.last_good = Some(validated.clone());
         self.set_health(LiveHealth::Live);
-        self.events.push_back(LiveEvent::Snapshot {
+        self.events.push(LiveEvent::Snapshot {
             capture_session: self.capture_session,
             account: verified_account,
             inventory: validated,
@@ -247,14 +239,13 @@ impl LiveTracker {
         self.set_health(LiveHealth::OutOfDate {
             reason,
             detail: detail.into(),
-            requires_new_login: true,
         });
     }
 
     fn set_health(&mut self, next: LiveHealth) {
         if self.health != next {
             self.health = next.clone();
-            self.events.push_back(LiveEvent::StatusChanged {
+            self.events.push(LiveEvent::StatusChanged {
                 capture_session: self.capture_session,
                 account: self.account.clone(),
                 health: next,
@@ -266,8 +257,9 @@ impl LiveTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{AgentInfo, AgentSkill, DiscInfo, DiscStat, SyncUpdate, WeaponInfo};
+    use crate::data::{AgentInfo, DiscInfo, SyncUpdate, WeaponInfo};
     use crate::export::UnknownItem;
+    use crate::testutil::{test_agent, test_disc, test_wengine};
 
     fn verified(uid: u32) -> AccountIdentity {
         AccountIdentity::Verified(VerifiedAccount {
@@ -277,50 +269,15 @@ mod tests {
     }
 
     fn valid_disc(uid: u32) -> DiscInfo {
-        DiscInfo {
-            lock: None,
-            trash: None,
-            uid,
-            id: 31041,
-            level: 0,
-            main_stat: DiscStat {
-                key: 11103,
-                add_value: 0,
-            },
-            sub_stats: vec![20103, 21103, 12102]
-                .into_iter()
-                .map(|key| DiscStat { key, add_value: 1 })
-                .collect(),
-        }
+        test_disc(uid, 0)
     }
-
     fn valid_wengine(uid: u32) -> WeaponInfo {
-        WeaponInfo {
-            lock: None,
-            id: 12001,
-            uid,
-            level: 60,
-            phase: 1,
-            modification: 5,
-        }
+        test_wengine(uid, 60, 5)
     }
-
     fn valid_agent(id: u32) -> AgentInfo {
         AgentInfo {
-            id,
-            level: 60,
-            promotion: 6,
-            weapon_uid: 0,
             mindscape: 0,
-            potential: None,
-            skills: [0, 1, 2, 3, 5, 6]
-                .into_iter()
-                .map(|skill_type| AgentSkill {
-                    skill_type,
-                    level: 1,
-                })
-                .collect(),
-            dressed_equips: vec![],
+            ..test_agent(id, 0, &[])
         }
     }
 
@@ -339,7 +296,6 @@ mod tests {
             tracker.health(),
             LiveHealth::OutOfDate {
                 reason: OutOfDateReason::UnknownItems(_),
-                requires_new_login: true,
                 ..
             }
         ));
@@ -417,6 +373,74 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_updates_keep_the_last_validated_inventory() {
+        for update in [
+            SyncUpdate {
+                discs: vec![valid_disc(10)],
+                removed_discs: vec![10],
+                ..Default::default()
+            },
+            SyncUpdate {
+                discs: vec![valid_disc(11)],
+                wengines: vec![valid_wengine(20)],
+                removed_wengines: vec![20],
+                ..Default::default()
+            },
+            SyncUpdate {
+                discs: vec![test_disc(10, 3), valid_disc(10)],
+                ..Default::default()
+            },
+            SyncUpdate {
+                agents: vec![test_agent(1021, 20, &[]), valid_agent(1021)],
+                ..Default::default()
+            },
+        ] {
+            let mut tracker = LiveTracker::default();
+            login(
+                &mut tracker,
+                vec![valid_disc(10)],
+                vec![valid_wengine(20)],
+                vec![valid_agent(1021)],
+            );
+            let good = tracker.last_good().unwrap().clone();
+            tracker.drain_events();
+            tracker.on_inventory_event(InventoryEvent::Sync(update), IdMaps::get());
+            assert_eq!(reason(&tracker), OutOfDateReason::DecodeError);
+            assert_eq!(tracker.backup_candidate(), Some(&good));
+            assert!(matches!(
+                tracker.drain_events().as_slice(),
+                [LiveEvent::StatusChanged { .. }]
+            ));
+        }
+    }
+
+    #[test]
+    fn repeated_identical_actions_are_unambiguous_and_emit_only_one_change() {
+        let mut tracker = LiveTracker::default();
+        login(
+            &mut tracker,
+            vec![valid_disc(10), valid_disc(11)],
+            vec![],
+            vec![],
+        );
+        tracker.drain_events();
+        let event = InventoryEvent::Sync(SyncUpdate {
+            discs: vec![test_disc(10, 3), test_disc(10, 3)],
+            removed_discs: vec![11, 11],
+            ..Default::default()
+        });
+        tracker.on_inventory_event(event.clone(), IdMaps::get());
+        tracker.on_inventory_event(event, IdMaps::get());
+        assert_eq!(tracker.health(), &LiveHealth::Live);
+        let events = tracker.drain_events();
+        let [LiveEvent::Delta { delta, .. }] = events.as_slice() else {
+            panic!("expected one delta: {events:?}")
+        };
+        assert_eq!(delta.removed_discs, [11]);
+        assert_eq!(delta.upserted_discs.len(), 1);
+    }
+
+    #[test]
     fn unknown_items_are_told_apart_at_login_and_during_play() {
         let maps = IdMaps::get();
         let new_disc = DiscInfo {
@@ -457,7 +481,6 @@ mod tests {
                     &LiveHealth::OutOfDate {
                         reason: OutOfDateReason::UnknownItems(UnknownItems::new([item]).unwrap()),
                         detail: format!("This version of ZZZ-Fetcher doesn't know {item} yet"),
-                        requires_new_login: true,
                     }
                 );
             };

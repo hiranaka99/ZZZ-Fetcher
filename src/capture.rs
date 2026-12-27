@@ -47,9 +47,7 @@ pub trait DatagramSource {
     fn take_capture_loss(&mut self) -> Option<String> {
         None
     }
-    fn finish(&mut self) -> Result<(), CaptureError> {
-        Ok(())
-    }
+    fn finish(&mut self) -> Result<(), CaptureError>;
 }
 
 pub struct LiveSource {
@@ -220,7 +218,7 @@ impl<S: DatagramSource, W: Write> DatagramSource for Recording<S, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{ScriptedSource, datagrams, fixture};
+    use crate::testutil::{ScriptedSource, fixture};
 
     /// A disk that refuses every write and remembers being flushed.
     struct FullDisk {
@@ -262,8 +260,7 @@ mod tests {
 
     #[test]
     fn a_failed_write_withholds_the_datagram_and_cleanup_still_runs() {
-        let source = ScriptedSource::new(datagrams(&fixture()).into_iter().map(Ok))
-            .failing_finish("cleanup failure");
+        let source = ScriptedSource::fixture().failing_finish("cleanup failure");
         let finished = source.finished();
         let mut recording = Recording::new(source, FullDisk { flushed: false });
         let error = recording.poll().err().expect("the write must fail");

@@ -77,28 +77,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Clone, Default)]
-    struct Sink(Arc<Mutex<Vec<u8>>>);
-    impl io::Write for Sink {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    impl Sink {
-        fn text(&self) -> String {
-            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-        }
-    }
+    use crate::testutil::LogSink;
 
     #[test]
     fn each_sink_writes_the_time_its_own_way() {
-        let (saved, shown) = (Sink::default(), Sink::default());
+        let (saved, shown) = (LogSink::default(), LogSink::default());
         let (first, second) = (saved.clone(), shown.clone());
         let subscriber = timed(
             move || first.clone(),
@@ -110,22 +93,11 @@ mod tests {
 
         // Saved: the full UTC timestamp. Shown: the clock time, then the level.
         let saved = saved.text();
-        assert!(
-            saved.ends_with(
-                "Z  INFO Login received
-"
-            ),
-            "{saved:?}"
-        );
+        assert!(saved.ends_with("Z  INFO Login received\n"), "{saved:?}");
         assert_eq!(saved.as_bytes()[10], b'T', "{saved:?}");
         let shown = shown.text();
         let (time, event) = shown.split_at(8);
-        assert_eq!(
-            event,
-            "  INFO Login received
-",
-            "{shown:?}"
-        );
+        assert_eq!(event, "  INFO Login received\n", "{shown:?}");
         assert!(
             time.bytes().enumerate().all(|(index, byte)| match index {
                 2 | 5 => byte == b':',

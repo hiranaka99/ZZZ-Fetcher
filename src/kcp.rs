@@ -258,15 +258,13 @@ fn drain_available(
     events: &mut Vec<KcpEvent>,
 ) {
     loop {
-        events.extend(
-            drain_messages(stream)
-                .into_iter()
-                .map(|payload| KcpEvent::Message {
-                    connection,
-                    direction,
-                    payload,
-                }),
-        );
+        while let Some(payload) = pop_message(stream) {
+            events.push(KcpEvent::Message {
+                connection,
+                direction,
+                payload,
+            });
+        }
         let Some(oldest) = stream
             .rcv_buf
             .values()
@@ -343,14 +341,12 @@ fn promote(stream: &mut Stream) {
     }
 }
 
-/// Pop complete (frg-contiguous) messages from the queue.
-fn drain_messages(stream: &mut Stream) -> Vec<Vec<u8>> {
-    let mut messages = Vec::new();
-
-    while !stream.rcv_queue.is_empty() {
-        let expected_count = stream.rcv_queue.front().unwrap().frg as usize + 1;
+/// Pop the next complete message, leaving incomplete fragments in the queue.
+fn pop_message(stream: &mut Stream) -> Option<Vec<u8>> {
+    while let Some(first) = stream.rcv_queue.front() {
+        let expected_count = usize::from(first.frg) + 1;
         if stream.rcv_queue.len() < expected_count {
-            break;
+            return None;
         }
 
         // Verify the fragment sequence: frg must run N-1, N-2, ..., 0.
@@ -363,15 +359,15 @@ fn drain_messages(stream: &mut Stream) -> Vec<Vec<u8>> {
             continue;
         }
 
-        let mut payload = Vec::new();
-        for segment in stream.rcv_queue.drain(..expected_count) {
+        stream.last_delivered = Some(stream.rcv_queue[expected_count - 1].sn);
+        let mut segments = stream.rcv_queue.drain(..expected_count);
+        let mut payload = segments.next().unwrap().data;
+        for segment in segments {
             payload.extend_from_slice(&segment.data);
-            stream.last_delivered = Some(segment.sn);
         }
-        messages.push(payload);
+        return Some(payload);
     }
-
-    messages
+    None
 }
 
 #[cfg(test)]
@@ -446,7 +442,18 @@ pub mod testutil {
 
 #[cfg(test)]
 mod tests {
+    use super::testutil::{ack, push};
     use super::*;
+
+    const CONN_A: ConnectionId = ConnectionId {
+        conversation: 1,
+        token: 2,
+    };
+    const CONN_B: ConnectionId = ConnectionId {
+        conversation: 3,
+        token: 4,
+    };
+
     impl KcpStreams {
         fn receive_payloads(&mut self, data: &[u8], direction: Direction) -> Vec<Vec<u8>> {
             self.receive(data, direction)
@@ -459,34 +466,10 @@ mod tests {
         }
     }
 
-    /// Build a raw KCP push datagram.
-    fn push(sn: u32, frg: u8, data: &[u8]) -> Vec<u8> {
-        testutil::push(
-            ConnectionId {
-                conversation: 1,
-                token: 2,
-            },
-            sn,
-            frg,
-            data,
-        )
-    }
-
-    fn ack(sn: u32) -> Vec<u8> {
-        testutil::ack(
-            ConnectionId {
-                conversation: 1,
-                token: 0,
-            },
-            sn,
-            0,
-        )
-    }
-
     #[test]
     fn single_segment_message() {
         let mut kcp = KcpStreams::new();
-        let datagram = push(7, 0, b"hello world");
+        let datagram = push(CONN_A, 7, 0, b"hello world");
         let msgs = kcp.receive_payloads(&datagram, Direction::Incoming);
         assert_eq!(msgs, vec![b"hello world".to_vec()]);
     }
@@ -494,8 +477,8 @@ mod tests {
     #[test]
     fn retransmissions_do_not_emit_duplicate_messages() {
         let mut kcp = KcpStreams::new();
-        let first = push(10, 1, b"hello ");
-        let last = push(11, 0, b"world");
+        let first = push(CONN_A, 10, 1, b"hello ");
+        let last = push(CONN_A, 11, 0, b"world");
         assert!(kcp.receive_payloads(&first, Direction::Incoming).is_empty());
         assert_eq!(
             kcp.receive_payloads(&last, Direction::Incoming),
@@ -509,11 +492,17 @@ mod tests {
     fn new_conversations_can_restart_sequence_numbers() {
         let mut kcp = KcpStreams::new();
         assert_eq!(
-            kcp.receive_payloads(&push(100, 0, b"old connection"), Direction::Incoming),
+            kcp.receive_payloads(
+                &push(CONN_A, 100, 0, b"old connection"),
+                Direction::Incoming
+            ),
             vec![b"old connection".to_vec()]
         );
-        let mut login = push(0, 0, b"new login");
-        login[0..4].copy_from_slice(&3u32.to_le_bytes());
+        let new_connection = ConnectionId {
+            conversation: 3,
+            ..CONN_A
+        };
+        let login = push(new_connection, 0, 0, b"new login");
         assert_eq!(
             kcp.receive_payloads(&login, Direction::Incoming),
             vec![b"new login".to_vec()]
@@ -521,14 +510,13 @@ mod tests {
     }
 
     #[test]
-    fn interleaved_conversations_do_not_share_fragments() {
+    fn connections_with_different_tokens_do_not_share_fragments() {
         let mut kcp = KcpStreams::new();
-        let first_a = push(0, 1, b"first ");
-        let last_a = push(1, 0, b"connection");
-        let mut first_b = push(0, 1, b"second ");
-        let mut last_b = push(1, 0, b"connection");
-        first_b[4..8].copy_from_slice(&3u32.to_le_bytes());
-        last_b[4..8].copy_from_slice(&3u32.to_le_bytes());
+        let first_a = push(CONN_A, 0, 1, b"first ");
+        let last_a = push(CONN_A, 1, 0, b"connection");
+        let other_token = ConnectionId { token: 3, ..CONN_A };
+        let first_b = push(other_token, 0, 1, b"second ");
+        let last_b = push(other_token, 1, 0, b"connection");
         assert!(
             kcp.receive_payloads(&first_a, Direction::Incoming)
                 .is_empty()
@@ -551,15 +539,15 @@ mod tests {
     fn sequence_numbers_wrap() {
         let mut kcp = KcpStreams::new();
         assert!(
-            kcp.receive_payloads(&push(u32::MAX, 1, b"A"), Direction::Incoming)
+            kcp.receive_payloads(&push(CONN_A, u32::MAX, 1, b"A"), Direction::Incoming)
                 .is_empty()
         );
         assert_eq!(
-            kcp.receive_payloads(&push(0, 0, b"B"), Direction::Incoming),
+            kcp.receive_payloads(&push(CONN_A, 0, 0, b"B"), Direction::Incoming),
             vec![b"AB".to_vec()]
         );
         assert_eq!(
-            kcp.receive_payloads(&push(1, 0, b"next"), Direction::Incoming),
+            kcp.receive_payloads(&push(CONN_A, 1, 0, b"next"), Direction::Incoming),
             vec![b"next".to_vec()]
         );
     }
@@ -568,9 +556,9 @@ mod tests {
     fn multi_segment_in_order() {
         let mut kcp = KcpStreams::new();
         // 3 fragments: frg=2 first, then 1, then 0.
-        let d1 = push(10, 2, b"AAA");
-        let d2 = push(11, 1, b"BBB");
-        let d3 = push(12, 0, b"CCC");
+        let d1 = push(CONN_A, 10, 2, b"AAA");
+        let d2 = push(CONN_A, 11, 1, b"BBB");
+        let d3 = push(CONN_A, 12, 0, b"CCC");
 
         let m = kcp.receive_payloads(&d1, Direction::Incoming);
         assert!(m.is_empty());
@@ -583,9 +571,9 @@ mod tests {
     #[test]
     fn out_of_order_segments() {
         let mut kcp = KcpStreams::new();
-        let d1 = push(20, 2, b"AAA");
-        let d2 = push(21, 1, b"BBB");
-        let d3 = push(22, 0, b"CCC");
+        let d1 = push(CONN_A, 20, 2, b"AAA");
+        let d2 = push(CONN_A, 21, 1, b"BBB");
+        let d3 = push(CONN_A, 22, 0, b"CCC");
 
         // Deliver in order: middle, first, last.
         assert!(kcp.receive_payloads(&d2, Direction::Incoming).is_empty());
@@ -598,43 +586,54 @@ mod tests {
     fn multiple_kcp_headers_per_datagram() {
         let mut kcp = KcpStreams::new();
         // One datagram carrying an ack followed by a push (KCP packs these).
-        let mut d = ack(5);
-        d.extend_from_slice(&push(30, 0, b"payload"));
+        let other = ConnectionId { token: 0, ..CONN_A };
+        let mut d = ack(other, 5, 0);
+        d.extend_from_slice(&push(CONN_A, 30, 0, b"payload"));
 
         let m = kcp.receive_payloads(&d, Direction::Incoming);
         assert_eq!(m, vec![b"payload".to_vec()]);
     }
 
     #[test]
+    fn invalid_fragment_countdown_drops_only_the_head() {
+        let mut kcp = KcpStreams::new();
+        let mut datagram = push(CONN_A, 7, 2, b"damaged");
+        datagram.extend_from_slice(&push(CONN_A, 8, 0, b"first"));
+        datagram.extend_from_slice(&push(CONN_A, 9, 0, b"second"));
+        assert_eq!(
+            kcp.receive_payloads(&datagram, Direction::Incoming),
+            vec![b"first".to_vec(), b"second".to_vec()]
+        );
+        assert!(kcp.receive(&datagram, Direction::Incoming).is_empty());
+    }
+
+    #[test]
     fn peer_ack_recovers_messages_after_a_capture_gap() {
         let mut kcp = KcpStreams::new();
         assert_eq!(
-            kcp.receive_payloads(&push(0, 0, b"login"), Direction::Incoming),
+            kcp.receive_payloads(&push(CONN_A, 0, 0, b"login"), Direction::Incoming),
             vec![b"login".to_vec()]
         );
         // Segment 1 reached the game but was missed by the capture.
         assert!(
-            kcp.receive_payloads(&push(2, 0, b"inventory"), Direction::Incoming)
+            kcp.receive_payloads(&push(CONN_A, 2, 0, b"inventory"), Direction::Incoming)
                 .is_empty()
         );
-        let mut acknowledgement = ack(2);
-        acknowledgement[4..8].copy_from_slice(&2u32.to_le_bytes());
-        acknowledgement[20..24].copy_from_slice(&3u32.to_le_bytes());
         assert!(
-            kcp.receive(&acknowledgement, Direction::Outgoing)
+            kcp.receive(&ack(CONN_A, 2, 3), Direction::Outgoing)
                 .is_empty()
         );
         let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
         assert!(matches!(recovered.as_slice(), [
             KcpEvent::Gap { interrupted: None, .. },
-            KcpEvent::Message { connection: ConnectionId { conversation: 1, token: 2 }, direction: Direction::Incoming, payload }
+            KcpEvent::Message { connection: CONN_A, direction: Direction::Incoming, payload }
         ] if payload == b"inventory"));
         assert_eq!(
-            kcp.receive_payloads(&push(3, 0, b"next"), Direction::Incoming),
+            kcp.receive_payloads(&push(CONN_A, 3, 0, b"next"), Direction::Incoming),
             vec![b"next".to_vec()]
         );
         assert!(
-            kcp.receive_payloads(&push(1, 0, b"late duplicate"), Direction::Incoming)
+            kcp.receive_payloads(&push(CONN_A, 1, 0, b"late duplicate"), Direction::Incoming)
                 .is_empty()
         );
         assert_eq!(kcp.diagnostics().recovered_gaps, 1);
@@ -644,17 +643,14 @@ mod tests {
     #[test]
     fn capture_gap_discards_the_damaged_message_without_joining_its_tail() {
         let mut kcp = KcpStreams::new();
-        kcp.receive(&push(0, 0, b"login"), Direction::Incoming);
-        kcp.receive(&push(1, 2, b"damaged first"), Direction::Incoming);
+        kcp.receive(&push(CONN_A, 0, 0, b"login"), Direction::Incoming);
+        kcp.receive(&push(CONN_A, 1, 2, b"damaged first"), Direction::Incoming);
         // Missing sn=2, frg=1. The final fragment cannot form a message alone.
-        kcp.receive(&push(3, 0, b"damaged tail"), Direction::Incoming);
-        kcp.receive(&push(4, 1, b"whole "), Direction::Incoming);
-        kcp.receive(&push(5, 0, b"inventory"), Direction::Incoming);
-        let mut acknowledgement = ack(5);
-        acknowledgement[4..8].copy_from_slice(&2u32.to_le_bytes());
-        acknowledgement[20..24].copy_from_slice(&6u32.to_le_bytes());
+        kcp.receive(&push(CONN_A, 3, 0, b"damaged tail"), Direction::Incoming);
+        kcp.receive(&push(CONN_A, 4, 1, b"whole "), Direction::Incoming);
+        kcp.receive(&push(CONN_A, 5, 0, b"inventory"), Direction::Incoming);
         assert!(
-            kcp.receive(&acknowledgement, Direction::Outgoing)
+            kcp.receive(&ack(CONN_A, 5, 6), Direction::Outgoing)
                 .is_empty()
         );
         let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
@@ -668,14 +664,10 @@ mod tests {
     #[test]
     fn gap_extending_past_a_fragmented_message_is_not_attributed_to_it() {
         let mut kcp = KcpStreams::new();
-        let conn = ConnectionId {
-            conversation: 1,
-            token: 2,
-        };
-        kcp.receive(&push(0, 1, b"first"), Direction::Incoming);
+        kcp.receive(&push(CONN_A, 0, 1, b"first"), Direction::Incoming);
         // Missing both the tail at 1 and an unidentified message at 2.
-        kcp.receive(&push(3, 0, b"next"), Direction::Incoming);
-        kcp.receive(&testutil::ack(conn, 3, 4), Direction::Outgoing);
+        kcp.receive(&push(CONN_A, 3, 0, b"next"), Direction::Incoming);
+        kcp.receive(&ack(CONN_A, 3, 4), Direction::Outgoing);
         let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
         assert!(matches!(recovered.as_slice(), [
             KcpEvent::Gap { interrupted: None, .. },
@@ -686,25 +678,24 @@ mod tests {
     #[test]
     fn selective_ack_or_another_connection_does_not_skip_a_retransmittable_gap() {
         let mut kcp = KcpStreams::new();
-        kcp.receive(&push(0, 0, b"login"), Direction::Incoming);
-        kcp.receive(&push(2, 0, b"second"), Direction::Incoming);
-        let mut acknowledgement = ack(2);
-        acknowledgement[4..8].copy_from_slice(&2u32.to_le_bytes());
-        acknowledgement[20..24].copy_from_slice(&1u32.to_le_bytes());
+        kcp.receive(&push(CONN_A, 0, 0, b"login"), Direction::Incoming);
+        kcp.receive(&push(CONN_A, 2, 0, b"second"), Direction::Incoming);
         // ACKing sn=2 alone does not acknowledge the gap at sn=1.
         assert!(
-            kcp.receive(&acknowledgement, Direction::Outgoing)
+            kcp.receive(&ack(CONN_A, 2, 1), Direction::Outgoing)
                 .is_empty()
         );
-        acknowledgement[4..8].copy_from_slice(&99u32.to_le_bytes());
-        acknowledgement[20..24].copy_from_slice(&3u32.to_le_bytes());
+        let other = ConnectionId {
+            token: 99,
+            ..CONN_A
+        };
         assert!(
-            kcp.receive(&acknowledgement, Direction::Outgoing)
+            kcp.receive(&ack(other, 2, 3), Direction::Outgoing)
                 .is_empty()
         );
         assert!(kcp.drain(Instant::now() + REORDER_WINDOW).is_empty());
         assert_eq!(
-            kcp.receive_payloads(&push(1, 0, b"first"), Direction::Incoming),
+            kcp.receive_payloads(&push(CONN_A, 1, 0, b"first"), Direction::Incoming),
             vec![b"first".to_vec(), b"second".to_vec()]
         );
         assert_eq!(kcp.diagnostics().recovered_gaps, 0);
@@ -713,16 +704,16 @@ mod tests {
     #[test]
     fn capture_gap_recovery_handles_sequence_wrap_and_early_ack() {
         let mut kcp = KcpStreams::new();
-        kcp.receive(&push(u32::MAX - 1, 0, b"login"), Direction::Incoming);
-        let mut acknowledgement = ack(0);
-        acknowledgement[4..8].copy_from_slice(&2u32.to_le_bytes());
-        acknowledgement[20..24].copy_from_slice(&1u32.to_le_bytes());
+        kcp.receive(
+            &push(CONN_A, u32::MAX - 1, 0, b"login"),
+            Direction::Incoming,
+        );
         assert!(
-            kcp.receive(&acknowledgement, Direction::Outgoing)
+            kcp.receive(&ack(CONN_A, 0, 1), Direction::Outgoing)
                 .is_empty()
         );
         assert!(
-            kcp.receive(&push(0, 0, b"inventory"), Direction::Incoming)
+            kcp.receive(&push(CONN_A, 0, 0, b"inventory"), Direction::Incoming)
                 .is_empty()
         );
         let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
@@ -736,32 +727,25 @@ mod tests {
     fn directions_are_independent() {
         let mut kcp = KcpStreams::new();
         // Fragmented message on incoming; complete one on outgoing.
-        let in1 = push(40, 1, b"XX");
-        let out1 = push(9, 0, b"done");
+        let in1 = push(CONN_A, 40, 1, b"XX");
+        let out1 = push(CONN_A, 9, 0, b"done");
 
         assert!(kcp.receive_payloads(&in1, Direction::Incoming).is_empty());
         let m = kcp.receive_payloads(&out1, Direction::Outgoing);
         assert_eq!(m, vec![b"done".to_vec()]);
         // Incoming still holds its lone fragment, waiting for the partner.
-        assert_eq!(
-            kcp.incoming[&ConnectionId {
-                conversation: 1,
-                token: 2
-            }]
-                .rcv_queue
-                .len(),
-            1
-        );
+        assert_eq!(kcp.incoming[&CONN_A].rcv_queue.len(), 1);
     }
 
     #[test]
-    fn incomplete_tail_segment_is_held() {
+    fn incomplete_tail_segment_is_discarded() {
         let mut kcp = KcpStreams::new();
         // Claims 10 bytes, provides 4.
-        let mut d = push(50, 0, b"1234");
+        let mut d = push(CONN_A, 50, 0, b"1234");
         d[24..28].copy_from_slice(&10u32.to_le_bytes());
 
-        assert!(kcp.receive_payloads(&d, Direction::Incoming).is_empty());
+        assert!(kcp.receive(&d, Direction::Incoming).is_empty());
+        assert_eq!(kcp.buffered(CONN_A, Direction::Incoming), 0);
     }
 
     #[test]
@@ -780,18 +764,14 @@ mod tests {
         let mut kcp = KcpStreams::new();
         // Fill the buffer past MAX_RCV_BUF with non-contiguous segments.
         for i in 0..(u32::try_from(MAX_RCV_BUF).unwrap() + 10) {
-            let d = push(1000 + i * 2, 0, &i.to_le_bytes()[..1]);
+            let d = push(CONN_A, 1000 + i * 2, 0, &i.to_le_bytes()[..1]);
             kcp.receive_payloads(&d, Direction::Incoming);
         }
         // After resync, rcv_nxt points into a gap. Pushing exactly the next
         // expected sn must be accepted and emitted (the buffer already holds
         // the following segment, which is promoted alongside it).
-        let next_sn = kcp.incoming[&ConnectionId {
-            conversation: 1,
-            token: 2,
-        }]
-            .rcv_nxt;
-        let d = push(next_sn, 0, b"next");
+        let next_sn = kcp.incoming[&CONN_A].rcv_nxt;
+        let d = push(CONN_A, next_sn, 0, b"next");
         let m = kcp.receive_payloads(&d, Direction::Incoming);
         assert!(m.iter().any(|x| x == b"next"));
     }
@@ -799,81 +779,63 @@ mod tests {
     #[test]
     fn forgetting_a_connection_clears_both_directions_without_touching_others() {
         let mut kcp = KcpStreams::new();
-        let conn_a = ConnectionId {
-            conversation: 1,
-            token: 2,
-        };
-        let conn_b = ConnectionId {
-            conversation: 3,
-            token: 4,
-        };
-
-        for conn in [conn_a, conn_b] {
+        for conn in [CONN_A, CONN_B] {
             assert!(
-                kcp.receive(&testutil::push(conn, 0, 1, b"first "), Direction::Incoming)
+                kcp.receive(&push(conn, 0, 1, b"first "), Direction::Incoming)
                     .is_empty()
             );
             assert!(
-                kcp.receive(&testutil::push(conn, 0, 1, b"out "), Direction::Outgoing)
+                kcp.receive(&push(conn, 0, 1, b"out "), Direction::Outgoing)
                     .is_empty()
             );
             assert_eq!(kcp.buffered(conn, Direction::Incoming), 1);
             assert_eq!(kcp.buffered(conn, Direction::Outgoing), 1);
         }
 
-        kcp.forget(conn_a);
-        assert_eq!(kcp.buffered(conn_a, Direction::Incoming), 0);
-        assert_eq!(kcp.buffered(conn_a, Direction::Outgoing), 0);
-        assert_eq!(kcp.buffered(conn_b, Direction::Incoming), 1);
-        assert_eq!(kcp.buffered(conn_b, Direction::Outgoing), 1);
+        kcp.forget(CONN_A);
+        assert_eq!(kcp.buffered(CONN_A, Direction::Incoming), 0);
+        assert_eq!(kcp.buffered(CONN_A, Direction::Outgoing), 0);
+        assert_eq!(kcp.buffered(CONN_B, Direction::Incoming), 1);
+        assert_eq!(kcp.buffered(CONN_B, Direction::Outgoing), 1);
 
-        let in_b = kcp.receive(&testutil::push(conn_b, 1, 0, b"msg"), Direction::Incoming);
+        let in_b = kcp.receive(&push(CONN_B, 1, 0, b"msg"), Direction::Incoming);
         assert!(
-            matches!(in_b.as_slice(), [KcpEvent::Message { connection, payload, .. }] if *connection == conn_b && payload == b"first msg")
+            matches!(in_b.as_slice(), [KcpEvent::Message { connection, payload, .. }] if *connection == CONN_B && payload == b"first msg")
         );
 
-        let out_b = kcp.receive(&testutil::push(conn_b, 1, 0, b"done"), Direction::Outgoing);
+        let out_b = kcp.receive(&push(CONN_B, 1, 0, b"done"), Direction::Outgoing);
         assert!(
-            matches!(out_b.as_slice(), [KcpEvent::Message { connection, payload, .. }] if *connection == conn_b && payload == b"out done")
+            matches!(out_b.as_slice(), [KcpEvent::Message { connection, payload, .. }] if *connection == CONN_B && payload == b"out done")
         );
 
-        assert_eq!(kcp.buffered(conn_b, Direction::Incoming), 0);
-        assert_eq!(kcp.buffered(conn_b, Direction::Outgoing), 0);
+        assert_eq!(kcp.buffered(CONN_B, Direction::Incoming), 0);
+        assert_eq!(kcp.buffered(CONN_B, Direction::Outgoing), 0);
     }
 
     #[test]
     fn recovered_gaps_tracks_each_connection_and_direction_independently() {
         let mut kcp = KcpStreams::new();
-        let conn_a = ConnectionId {
-            conversation: 1,
-            token: 2,
-        };
-        let conn_b = ConnectionId {
-            conversation: 3,
-            token: 4,
-        };
+        assert_eq!(kcp.recovered_gaps(CONN_A, Direction::Incoming), 0);
+        assert_eq!(kcp.recovered_gaps(CONN_A, Direction::Outgoing), 0);
 
-        assert_eq!(kcp.recovered_gaps(conn_a, Direction::Incoming), 0);
-        assert_eq!(kcp.recovered_gaps(conn_a, Direction::Outgoing), 0);
-
-        // Outgoing gap on conn_a does not count as incoming gap on conn_a.
-        kcp.receive(&testutil::push(conn_a, 0, 0, b"out0"), Direction::Outgoing);
-        kcp.receive(&testutil::push(conn_a, 2, 0, b"out2"), Direction::Outgoing);
-        kcp.receive(&testutil::ack(conn_a, 2, 3), Direction::Incoming);
+        // Outgoing gap on CONN_A does not count as incoming gap on CONN_A.
+        kcp.receive(&push(CONN_A, 0, 0, b"out0"), Direction::Outgoing);
+        kcp.receive(&push(CONN_A, 2, 0, b"out2"), Direction::Outgoing);
+        kcp.receive(&ack(CONN_A, 2, 3), Direction::Incoming);
         kcp.drain(Instant::now() + REORDER_WINDOW);
-        assert_eq!(kcp.recovered_gaps(conn_a, Direction::Outgoing), 1);
-        assert_eq!(kcp.recovered_gaps(conn_a, Direction::Incoming), 0);
-        assert_eq!(kcp.recovered_gaps(conn_b, Direction::Incoming), 0);
+        assert_eq!(kcp.recovered_gaps(CONN_A, Direction::Outgoing), 1);
+        assert_eq!(kcp.recovered_gaps(CONN_A, Direction::Incoming), 0);
+        assert_eq!(kcp.recovered_gaps(CONN_B, Direction::Incoming), 0);
 
-        // Incoming gap on conn_b does not count on conn_a.
-        kcp.receive(&testutil::push(conn_b, 0, 0, b"in0"), Direction::Incoming);
-        kcp.receive(&testutil::push(conn_b, 2, 0, b"in2"), Direction::Incoming);
-        kcp.receive(&testutil::ack(conn_b, 2, 3), Direction::Outgoing);
+        // Incoming gap on CONN_B does not count on CONN_A.
+        kcp.receive(&push(CONN_B, 0, 0, b"in0"), Direction::Incoming);
+        kcp.receive(&push(CONN_B, 2, 0, b"in2"), Direction::Incoming);
+        kcp.receive(&ack(CONN_B, 2, 3), Direction::Outgoing);
         kcp.drain(Instant::now() + REORDER_WINDOW);
-        assert_eq!(kcp.recovered_gaps(conn_b, Direction::Incoming), 1);
-        assert_eq!(kcp.recovered_gaps(conn_a, Direction::Incoming), 0);
+        assert_eq!(kcp.recovered_gaps(CONN_B, Direction::Incoming), 1);
+        assert_eq!(kcp.recovered_gaps(CONN_A, Direction::Incoming), 0);
 
-        kcp.forget(conn_b);
-        assert_eq!(kcp.recovered_gaps(conn_b, Direction::Incoming), 0);
+        kcp.forget(CONN_B);
+        assert_eq!(kcp.recovered_gaps(CONN_B, Direction::Incoming), 0);
     }
 }

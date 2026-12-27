@@ -1,190 +1,62 @@
 //! Rules pinned to Zenless Optimizer 1.15.0+zo (see assets/lock.json).
 use crate::data::{AgentInfo, DiscInfo};
-use serde::Serialize;
+pub use live_import_contract::{Rarity, Slot, Stat};
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum Stat {
-    #[serde(rename = "hp")]
-    Hp,
-    #[serde(rename = "hp_")]
-    HpPercent,
-    #[serde(rename = "atk")]
-    Atk,
-    #[serde(rename = "atk_")]
-    AtkPercent,
-    #[serde(rename = "def")]
-    Def,
-    #[serde(rename = "def_")]
-    DefPercent,
-    #[serde(rename = "crit_")]
-    Crit,
-    #[serde(rename = "crit_dmg_")]
-    CritDamage,
-    #[serde(rename = "pen")]
-    Pen,
-    #[serde(rename = "pen_")]
-    PenPercent,
-    #[serde(rename = "anomProf")]
-    AnomalyProficiency,
-    #[serde(rename = "anomMas_")]
-    AnomalyMastery,
-    #[serde(rename = "impact_")]
-    Impact,
-    #[serde(rename = "enerRegen_")]
-    EnergyRegen,
-    #[serde(rename = "physical_dmg_")]
-    Physical,
-    #[serde(rename = "fire_dmg_")]
-    Fire,
-    #[serde(rename = "ice_dmg_")]
-    Ice,
-    #[serde(rename = "electric_dmg_")]
-    Electric,
-    #[serde(rename = "ether_dmg_")]
-    Ether,
-    #[serde(rename = "wind_dmg_")]
-    Wind,
+pub fn stat_from_game(id: u32) -> Result<Stat, String> {
+    Ok(match id {
+        11102 => Stat::HpPercent,
+        11103 => Stat::Hp,
+        12102 => Stat::AtkPercent,
+        12103 => Stat::Atk,
+        12202 => Stat::Impact,
+        13102 => Stat::DefPercent,
+        13103 => Stat::Def,
+        20103 => Stat::Crit,
+        21103 => Stat::CritDamage,
+        23103 => Stat::PenPercent,
+        23203 => Stat::Pen,
+        30502 => Stat::EnergyRegen,
+        31203 => Stat::AnomalyProficiency,
+        31402 => Stat::AnomalyMastery,
+        31503 => Stat::Physical,
+        31603 => Stat::Fire,
+        31703 => Stat::Ice,
+        31803 => Stat::Electric,
+        31903 => Stat::Ether,
+        32303 => Stat::Wind,
+        _ => return Err(format!("unknown stat {id}")),
+    })
 }
-impl Stat {
-    pub fn from_game(id: u32) -> Result<Self, String> {
-        Ok(match id {
-            11102 => Self::HpPercent,
-            11103 => Self::Hp,
-            12102 => Self::AtkPercent,
-            12103 => Self::Atk,
-            12202 => Self::Impact,
-            13102 => Self::DefPercent,
-            13103 => Self::Def,
-            20103 => Self::Crit,
-            21103 => Self::CritDamage,
-            23103 => Self::PenPercent,
-            23203 => Self::Pen,
-            30502 => Self::EnergyRegen,
-            31203 => Self::AnomalyProficiency,
-            31402 => Self::AnomalyMastery,
-            31503 => Self::Physical,
-            31603 => Self::Fire,
-            31703 => Self::Ice,
-            31803 => Self::Electric,
-            31903 => Self::Ether,
-            32303 => Self::Wind,
-            _ => return Err(format!("unknown stat {id}")),
-        })
+
+pub fn rarity_from_game(value: u32) -> Result<Rarity, String> {
+    match value {
+        3 => Ok(Rarity::B),
+        4 => Ok(Rarity::A),
+        5 => Ok(Rarity::S),
+        _ => Err(format!("invalid disc rarity {value}")),
     }
-    fn is_substat(self) -> bool {
-        matches!(
-            self,
-            Self::Hp
-                | Self::HpPercent
-                | Self::Atk
-                | Self::AtkPercent
-                | Self::Def
-                | Self::DefPercent
-                | Self::Crit
-                | Self::CritDamage
-                | Self::Pen
-                | Self::AnomalyProficiency
-        )
+}
+/// A W-Engine's rank, which the game encodes in the thousands digit of
+/// its id (12xxx B, 13xxx A, 14xxx S). `None` for an id outside that scheme.
+pub fn wengine_rarity(id: u32) -> Option<Rarity> {
+    match id / 1000 {
+        12 => Some(Rarity::B),
+        13 => Some(Rarity::A),
+        14 => Some(Rarity::S),
+        _ => None,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum Rarity {
-    B,
-    A,
-    S,
-}
-impl Rarity {
-    pub fn from_game(value: u32) -> Result<Self, String> {
-        match value {
-            3 => Ok(Self::B),
-            4 => Ok(Self::A),
-            5 => Ok(Self::S),
-            _ => Err(format!("invalid disc rarity {value}")),
-        }
-    }
-    /// A W-Engine's rank, which the game encodes in the thousands digit of
-    /// its id (12xxx B, 13xxx A, 14xxx S). `None` for an id outside that scheme.
-    pub fn of_wengine(id: u32) -> Option<Self> {
-        match id / 1000 {
-            12 => Some(Self::B),
-            13 => Some(Self::A),
-            14 => Some(Self::S),
-            _ => None,
-        }
-    }
-    pub fn max_level(self) -> u32 {
-        match self {
-            Self::B => 9,
-            Self::A => 12,
-            Self::S => 15,
-        }
-    }
-    fn initial_rolls(self) -> u32 {
-        match self {
-            Self::B => 1,
-            Self::A => 2,
-            Self::S => 3,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum Slot {
-    #[serde(rename = "1")]
-    One,
-    #[serde(rename = "2")]
-    Two,
-    #[serde(rename = "3")]
-    Three,
-    #[serde(rename = "4")]
-    Four,
-    #[serde(rename = "5")]
-    Five,
-    #[serde(rename = "6")]
-    Six,
-}
-impl Slot {
-    pub fn from_game(value: u32) -> Result<Self, String> {
-        match value {
-            1 => Ok(Self::One),
-            2 => Ok(Self::Two),
-            3 => Ok(Self::Three),
-            4 => Ok(Self::Four),
-            5 => Ok(Self::Five),
-            6 => Ok(Self::Six),
-            _ => Err(format!("invalid disc slot {value}")),
-        }
-    }
-    fn allows(self, stat: Stat) -> bool {
-        use Stat::*;
-        match self {
-            Self::One => stat == Hp,
-            Self::Two => stat == Atk,
-            Self::Three => stat == Def,
-            Self::Four => matches!(
-                stat,
-                HpPercent | AtkPercent | DefPercent | Crit | CritDamage | AnomalyProficiency
-            ),
-            Self::Five => matches!(
-                stat,
-                HpPercent
-                    | AtkPercent
-                    | DefPercent
-                    | PenPercent
-                    | Physical
-                    | Fire
-                    | Ice
-                    | Electric
-                    | Ether
-                    | Wind
-            ),
-            Self::Six => matches!(
-                stat,
-                HpPercent | AtkPercent | DefPercent | AnomalyMastery | Impact | EnergyRegen
-            ),
-        }
+pub fn slot_from_game(value: u32) -> Result<Slot, String> {
+    match value {
+        1 => Ok(Slot::One),
+        2 => Ok(Slot::Two),
+        3 => Ok(Slot::Three),
+        4 => Ok(Slot::Four),
+        5 => Ok(Slot::Five),
+        6 => Ok(Slot::Six),
+        _ => Err(format!("invalid disc slot {value}")),
     }
 }
 
@@ -196,7 +68,7 @@ pub fn bounded(name: &str, value: u32, min: u32, max: u32) -> Result<u8, String>
 }
 
 /// The level cap shared by agents and W-Engines.
-pub const MAX_LEVEL: u32 = 60;
+pub const MAX_LEVEL: u32 = live_import_contract::MAX_LEVEL as u32;
 
 /// Only documented protobuf-zero defaults are normalized. Corrupt values fail.
 pub fn level_and_promotion(level: u32, promotion: u32) -> Result<(u8, u8), String> {
@@ -218,16 +90,16 @@ pub struct DiscStats {
 }
 
 pub fn disc_stats(disc: &DiscInfo, rarity: Rarity, slot: Slot) -> Result<DiscStats, String> {
-    let level = bounded("disc level", disc.level, 0, rarity.max_level())?;
-    let main = Stat::from_game(disc.main_stat.key)?;
-    if !slot.allows(main) {
+    let level = bounded("disc level", disc.level, 0, u32::from(rarity.max_level()))?;
+    let main = stat_from_game(disc.main_stat.key)?;
+    if !slot.allows_main_stat(main) {
         return Err("main stat is invalid for this slot".into());
     }
     let mut keys = BTreeSet::new();
     let mut subs = Vec::new();
     let mut rolls = 0;
     for sub in &disc.sub_stats {
-        let key = Stat::from_game(sub.key)?;
+        let key = stat_from_game(sub.key)?;
         if !key.is_substat() || key == main || !keys.insert(key) {
             return Err("invalid or duplicate substat".into());
         }
@@ -235,12 +107,12 @@ pub fn disc_stats(disc: &DiscInfo, rarity: Rarity, slot: Slot) -> Result<DiscSta
             "substat rolls",
             sub.add_value,
             1,
-            rarity.max_level() / 3 + 1,
+            u32::from(rarity.max_level()) / 3 + 1,
         )?;
         rolls += u32::from(upgrades);
         subs.push(super::Substat { key, upgrades });
     }
-    let low = rarity.initial_rolls() + u32::from(level) / 3;
+    let low = u32::from(rarity.initial_rolls()) + u32::from(level) / 3;
     if !(low..=low + 1).contains(&rolls) || subs.len() > 4 || subs.len() < (low.min(4) as usize) {
         return Err(format!(
             "substats do not match disc level/rarity: {rolls} rolls, expected {low}..={}",
@@ -279,29 +151,18 @@ impl Skill {
         }
     }
     pub fn level(self, agent: &AgentInfo) -> Result<u8, String> {
-        let entries = agent
-            .skills
-            .iter()
-            .filter(|s| s.skill_type == self.id())
-            .collect::<Vec<_>>();
-        if entries.len() != 1 {
+        let mut entries = agent.skills.iter().filter(|s| s.skill_type == self.id());
+        let (Some(entry), None) = (entries.next(), entries.next()) else {
             return Err(format!("missing or duplicate skill {}", self.id()));
-        }
-        let thresholds = [15, 25, 35, 45, 55, 60];
-        let core_max: u32 = thresholds
-            .iter()
-            .map(|&t| u32::from(agent.level >= t))
-            .sum();
-        let skill_max = if agent.level >= 60 {
-            12
-        } else {
-            core_max * 2 + 1
         };
+        let level = u8::try_from(agent.level).map_err(|_| "invalid agent level")?;
+        let core_max = u32::from(live_import_contract::core_cap_by_level(level));
+        let skill_max = u32::from(live_import_contract::skill_cap_by_level(level));
         if matches!(self, Self::Core) {
-            let wire_level = bounded("core skill", entries[0].level, 1, core_max + 1)?;
+            let wire_level = bounded("core skill", entry.level, 1, core_max + 1)?;
             Ok(wire_level - 1)
         } else {
-            bounded("skill level", entries[0].level, 1, skill_max)
+            bounded("skill level", entry.level, 1, skill_max)
         }
     }
 }
@@ -312,42 +173,62 @@ mod tests {
     use crate::data::DiscStat;
 
     #[test]
-    fn slot_and_rarity_rules_match_the_pinned_optimizer_source() {
+    fn game_stat_ids_serialize_to_optimizer_keys_and_obey_pinned_slot_rules() {
         let pinned: serde_json::Value =
             serde_json::from_str(include_str!("../../assets/optimizer-contract.json")).unwrap();
-        let ids = [
-            11102, 11103, 12102, 12103, 12202, 13102, 13103, 20103, 21103, 23103, 23203, 30502,
-            31203, 31402, 31503, 31603, 31703, 31803, 31903, 32303,
-        ];
-        for slot in 1..=6 {
-            let slot_value = Slot::from_game(slot).unwrap();
-            for id in ids {
-                let stat = Stat::from_game(id).unwrap();
-                let json = serde_json::to_value(stat).unwrap();
+        for (id, key) in [
+            (11102, "hp_"),
+            (11103, "hp"),
+            (12102, "atk_"),
+            (12103, "atk"),
+            (12202, "impact_"),
+            (13102, "def_"),
+            (13103, "def"),
+            (20103, "crit_"),
+            (21103, "crit_dmg_"),
+            (23103, "pen_"),
+            (23203, "pen"),
+            (30502, "enerRegen_"),
+            (31203, "anomProf"),
+            (31402, "anomMas_"),
+            (31503, "physical_dmg_"),
+            (31603, "fire_dmg_"),
+            (31703, "ice_dmg_"),
+            (31803, "electric_dmg_"),
+            (31903, "ether_dmg_"),
+            (32303, "wind_dmg_"),
+        ] {
+            let stat = stat_from_game(id).unwrap();
+            let json = serde_json::to_value(stat).unwrap();
+            assert_eq!(json, key, "game stat {id}");
+            assert_eq!(
+                stat.is_substat(),
+                pinned["substats"].as_array().unwrap().contains(&json)
+            );
+            for slot in 1..=6 {
                 assert_eq!(
-                    slot_value.allows(stat),
+                    slot_from_game(slot).unwrap().allows_main_stat(stat),
                     pinned["mainStatsBySlot"][slot.to_string()]
                         .as_array()
                         .unwrap()
                         .contains(&json)
                 );
-                assert_eq!(
-                    stat.is_substat(),
-                    pinned["substats"].as_array().unwrap().contains(&json)
-                );
             }
         }
+    }
+
+    #[test]
+    fn rarity_rules_match_the_pinned_optimizer_source() {
+        let pinned: serde_json::Value =
+            serde_json::from_str(include_str!("../../assets/optimizer-contract.json")).unwrap();
         for rarity in [Rarity::B, Rarity::A, Rarity::S] {
             let rank = serde_json::to_value(rarity).unwrap();
             let rank = rank.as_str().unwrap();
-            assert_eq!(
-                rarity.max_level(),
-                u32::try_from(pinned["discMaxLevel"][rank].as_u64().unwrap()).unwrap()
-            );
-            assert_eq!(
-                rarity.initial_rolls(),
-                u32::try_from(pinned["discRolls"][rank]["low"].as_u64().unwrap()).unwrap()
-            );
+            let rolls = &pinned["discRolls"][rank];
+            assert_eq!(pinned["discMaxLevel"][rank], rarity.max_level());
+            assert_eq!(rolls["low"], rarity.initial_rolls());
+            assert_eq!(rolls["high"], rarity.initial_rolls() + 1);
+            assert_eq!(rolls["numUpgrades"], rarity.max_level() / 3);
         }
     }
 
@@ -382,8 +263,8 @@ mod tests {
             disc.sub_stats[1].key = disc.sub_stats[0].key;
             assert!(disc_stats(&disc, rarity, Slot::One).is_err());
         }
-        assert!(Slot::from_game(0).is_err());
-        assert!(Slot::from_game(7).is_err());
+        assert!(slot_from_game(0).is_err());
+        assert!(slot_from_game(7).is_err());
     }
 
     #[test]
