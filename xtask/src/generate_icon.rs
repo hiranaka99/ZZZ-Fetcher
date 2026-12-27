@@ -1,4 +1,5 @@
 use crate::Result;
+use resvg::usvg;
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
@@ -17,14 +18,7 @@ struct IconMetadata {
 
 pub fn run(root: &Path) -> Result {
     let resources = root.join("resources");
-    let source = root.join(SOURCE_REL);
-    let svg_data =
-        fs::read(&source).map_err(|err| format!("failed to read {}: {err}", source.display()))?;
-
-    // Default usvg options leave the font database empty (no system font lookup),
-    // matching `skip_system_fonts=True` in the original Python script.
-    let tree = resvg::usvg::Tree::from_data(&svg_data, &resvg::usvg::Options::default())
-        .map_err(|err| format!("failed to parse {}: {err}", source.display()))?;
+    let tree = load_icon(root)?;
 
     let mut ico_pngs = Vec::with_capacity(SIZES.len());
     let mut main_png = Vec::new();
@@ -73,7 +67,15 @@ pub fn run(root: &Path) -> Result {
     Ok(())
 }
 
-fn render_rgba(tree: &resvg::usvg::Tree, size: u32) -> Result<Vec<u8>> {
+fn load_icon(root: &Path) -> Result<usvg::Tree> {
+    let source = root.join(SOURCE_REL);
+    let svg =
+        fs::read(&source).map_err(|err| format!("failed to read {}: {err}", source.display()))?;
+    usvg::Tree::from_data(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
+        .map_err(|err| format!("failed to parse {}: {err}", source.display()))
+}
+
+fn render_rgba(tree: &usvg::Tree, size: u32) -> Result<Vec<u8>> {
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)
         .ok_or_else(|| format!("invalid icon dimensions {size}x{size}"))?;
     let svg_size = tree.size();
@@ -166,9 +168,7 @@ mod tests {
 
     #[test]
     fn renders_all_icon_sizes_into_valid_ico() {
-        let svg = fs::read(crate::repo_root().join(SOURCE_REL)).expect("read app-icon.svg");
-        let tree = resvg::usvg::Tree::from_data(&svg, &resvg::usvg::Options::default())
-            .expect("parse SVG");
+        let tree = load_icon(&crate::repo_root()).expect("load app-icon.svg");
         let mut entries = Vec::new();
         for size in SIZES {
             let rgba = render_rgba(&tree, size).expect("render size");
