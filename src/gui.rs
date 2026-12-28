@@ -576,6 +576,7 @@ mod tests {
                     wengines: Some(1),
                 },
                 live: live.clone(),
+                pull_history: None,
             };
             let (progress, _) = desktop.start_test_run(&ctx, first);
             let discs = Stop::Section(Section::Discs).index();
@@ -594,6 +595,7 @@ mod tests {
                     has_backup_candidate: false,
                     ..live
                 }),
+                pull_history: None,
             };
             desktop.poll(&ctx);
             assert_eq!(desktop.arrivals[login].unwrap().at, second_login);

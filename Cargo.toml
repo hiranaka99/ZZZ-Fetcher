@@ -45,6 +45,8 @@ tracing = "0.1"
 tracing-log = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# Windows' own TLS keeps the executable small and needs no C toolchain.
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.8"

@@ -84,6 +84,10 @@ pub enum LiveEvent {
         capture_session: u64,
         delta: InventoryDelta,
     },
+    AccountData {
+        capture_session: u64,
+        data: Box<crate::account_data::Export>,
+    },
 }
 
 /// Tracks verified live inventory state across logins, play updates, and capture gaps.

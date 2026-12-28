@@ -62,6 +62,8 @@ const CASES: &[PreviewCase] = &[
     compact("compact-settings-problems", "settings-problems"),
     compact("compact-error", "error"),
     desktop("desktop-live", "live"),
+    desktop("desktop-pull-history", "pull-history"),
+    compact("compact-pull-history", "pull-history"),
     desktop("desktop-unknown-items", "unknown-items"),
     compact("compact-unknown-items", "unknown-items-playing"),
     compact("compact-unknown-items-stopped", "unknown-items-stopped"),

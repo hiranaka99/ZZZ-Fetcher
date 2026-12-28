@@ -4,6 +4,7 @@ use crate::capture::{DatagramSource, Poll};
 use crate::inventory::LiveEvent;
 use crate::live_server::LiveServer;
 use crate::pipeline::{CaptureSnapshot, LiveSnapshot, Pipeline};
+use crate::pull_history::Collector;
 use crate::update_notice;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -51,6 +52,43 @@ impl StopPolicy {
     }
 }
 
+/// Items change with every reward, so gather them for a moment before sending.
+const ACCOUNT_DATA_DELAY: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct AccountDataFeed {
+    sent: (u64, u64),
+    changed_at: Option<Duration>,
+}
+
+impl AccountDataFeed {
+    fn step(&mut self, elapsed: Duration, pipeline: &Pipeline, live_server: Option<&LiveServer>) {
+        if pipeline.account_data_version() == self.sent {
+            return;
+        }
+        let changed_at = *self.changed_at.get_or_insert(elapsed);
+        if elapsed.saturating_sub(changed_at) >= ACCOUNT_DATA_DELAY {
+            self.send(pipeline, live_server);
+        }
+    }
+
+    fn send(&mut self, pipeline: &Pipeline, live_server: Option<&LiveServer>) {
+        let version = pipeline.account_data_version();
+        // Nothing has arrived since login while the revision is 0.
+        let Some(server) = live_server.filter(|_| version != self.sent && version.1 > 0) else {
+            return;
+        };
+        self.sent = version;
+        self.changed_at = None;
+        if let Some(data) = pipeline.export_account_data() {
+            server.publish(LiveEvent::AccountData {
+                capture_session: version.0,
+                data: Box::new(data),
+            });
+        }
+    }
+}
+
 fn forward_live_events(pipeline: &mut Pipeline, live_server: Option<&LiveServer>) -> bool {
     let Some(server) = live_server else {
         return false;
@@ -68,8 +106,13 @@ fn forward_live_events(pipeline: &mut Pipeline, live_server: Option<&LiveServer>
     had_events
 }
 
-fn snapshot(pipeline: &Pipeline, live_server: Option<&LiveServer>) -> CaptureSnapshot {
+fn snapshot(
+    pipeline: &Pipeline,
+    live_server: Option<&LiveServer>,
+    history: Option<&Collector>,
+) -> CaptureSnapshot {
     let mut snap = pipeline.snapshot();
+    snap.pull_history = history.map(Collector::status);
     if let (Some(server), Some(tracker)) = (live_server, pipeline.live_tracker()) {
         let status = server.status();
         snap.live = Some(LiveSnapshot {
@@ -92,18 +135,20 @@ pub(super) fn capture(
     source: &mut dyn DatagramSource,
     limits: &Limits,
     live_server: Option<&LiveServer>,
+    mut history: Option<&mut Collector>,
     stop: &AtomicBool,
     mut progress: impl FnMut(CaptureSnapshot),
 ) -> CaptureEnd {
     let started = Instant::now();
     let mut policy = StopPolicy::default();
+    let mut account_data = AccountDataFeed::default();
     let mut progress_at = Duration::ZERO;
     let mut snapshot_at = Duration::ZERO;
-    progress(snapshot(pipeline, live_server));
+    progress(snapshot(pipeline, live_server, history.as_deref()));
     let mut end = loop {
         let elapsed = started.elapsed();
         if elapsed.saturating_sub(snapshot_at) >= Duration::from_millis(250) {
-            progress(snapshot(pipeline, live_server));
+            progress(snapshot(pipeline, live_server, history.as_deref()));
             snapshot_at = elapsed;
         }
         if stop.load(Ordering::Relaxed) {
@@ -112,7 +157,10 @@ pub(super) fn capture(
         if let Some(reason) = policy.check(
             elapsed,
             pipeline.capture_session_number(),
-            pipeline.complete(),
+            pipeline.complete()
+                && history
+                    .as_ref()
+                    .is_none_or(|history| history.status().settled()),
             limits,
         ) {
             break reason;
@@ -139,12 +187,17 @@ pub(super) fn capture(
         if let Some(end) = finished {
             break end;
         }
+        if let Some(history) = &mut history {
+            history.step(pipeline);
+        }
+        account_data.step(elapsed, pipeline, live_server);
         if forward_live_events(pipeline, live_server) {
-            progress(snapshot(pipeline, live_server));
+            progress(snapshot(pipeline, live_server, history.as_deref()));
         }
     };
     forward_live_events(pipeline, live_server);
-    progress(snapshot(pipeline, live_server));
+    account_data.send(pipeline, live_server);
+    progress(snapshot(pipeline, live_server, history.as_deref()));
     // Always finish the source, including after failures and cancellation.
     if let Err(error) = source.finish() {
         if matches!(end, CaptureEnd::Failed(_)) {
@@ -178,6 +231,75 @@ mod tests {
         ));
         assert!(policy.check(sec(10), 2, false, &limits).is_none());
         assert!(policy.check(sec(12), 2, true, &limits).is_none());
+    }
+
+    #[test]
+    fn a_file_capture_ends_once_the_requested_history_is_in() {
+        use crate::pipeline::CaptureSessionConfig;
+        use crate::pull_history::testutil::{HistoryServer, key_message};
+        use crate::testutil::{ChannelSource, LiveSessionBuilder};
+
+        let server = HistoryServer::start(|query| {
+            let pulls = if query["real_gacha_type"] == "2" {
+                3
+            } else {
+                0
+            };
+            HistoryServer::page(query, pulls)
+        });
+        let connection = crate::kcp::ConnectionId {
+            conversation: 7,
+            token: 9,
+        };
+        let mut game = LiveSessionBuilder::new(connection, "Europe", 0x1234, 1_766_000_000);
+        let anchor = game.anchor;
+        let datagram = |payload| crate::capture::TimedDatagram {
+            direction: crate::frame::Direction::Incoming,
+            timestamp: anchor,
+            payload,
+        };
+        let (input, mut source) = ChannelSource::pair();
+        for packet in game.complete_packets(Some(100), 10, 20) {
+            input.send(datagram(packet)).unwrap();
+        }
+        let mut key = Some(datagram(key_message(&mut game, "webview_gacha", "a+b/c==")));
+
+        let mut pipeline = Pipeline::new(CaptureSessionConfig::default(), false);
+        pipeline.want_pull_history();
+        let mut history = server.collector();
+        let limits = Limits {
+            timeout: Duration::from_secs(20),
+            grace: Duration::ZERO,
+            auto_stop: true,
+        };
+        let mut statuses = Vec::new();
+        let mut complete_snapshots = 0;
+        let end = capture(
+            &mut pipeline,
+            &mut source,
+            &limits,
+            None,
+            Some(&mut history),
+            &AtomicBool::new(false),
+            |snapshot| {
+                // The gear alone must not end the capture: let it wait for a
+                // while before the player opens Search History.
+                complete_snapshots +=
+                    usize::from(snapshot.stage == crate::pipeline::CaptureStage::Complete);
+                if complete_snapshots == 2
+                    && let Some(key) = key.take()
+                {
+                    input.send(key).unwrap();
+                }
+                statuses.push(snapshot.pull_history.unwrap());
+            },
+        );
+        use crate::pull_history::Status;
+        assert!(matches!(end, CaptureEnd::Completed), "{end:?}");
+        assert_eq!(statuses[0], Status::Waiting);
+        assert_eq!(statuses.last(), Some(&Status::Done { pulls: 3, new: 3 }));
+        let export = pipeline.export_account_data().unwrap();
+        assert_eq!(export.pull_history.unwrap().pulls.len(), 3);
     }
 
     #[test]

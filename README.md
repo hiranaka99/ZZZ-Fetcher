@@ -75,11 +75,35 @@ without extra settings. For another site, open the app with
    (**Unverifiable account**), turn off **Live Import**, run a standard file
    export, and upload the JSON via **Settings → Upload**.
 
+## Pull history (optional)
+
+Tick **More settings → Save pull history** to add your pulls to the saved file.
+It’s off by default, and the app remembers your choice.
+
+1. Start a capture and log in as usual.
+2. Once your gear has arrived, open **Signal Search → Search History** in the game.
+   The app then reads every channel, and the capture ends when that’s done.
+
+To save without reading them, click **Stop capture**. This option contacts HoYoverse
+over the internet; see [Privacy and account risk](#privacy-and-account-risk).
+New pulls can take an hour to show up.
+
+HoYoverse only lists pulls from about the last six months. Keep saving to the same
+file and older pulls stay in it; later captures then only read the new ones, which
+takes a few seconds. Use a separate file for each account. If a capture can’t
+continue the pulls in a file, the app first copies that file to
+`zzz_export-old-pulls.json`.
+
 ## What to check after import
 
 - **Gear flags** sync from the game on version 3.4, including Drive Disc and W-Engine locks and Drive Disc discard marks. A fresh login can replace local optimizer flags with the in-game values. If a game update makes a flag unreadable, Live Import preserves its local value and the JSON backup uses `false`.
 - **Agent Potential levels** sync from the game on version 3.4. If a game update makes them unreadable, Fetcher leaves them out, and Zenless Optimizer keeps the levels you set there.
 - **Teams, builds, and preferences** aren’t included in the export.
+- **Account data** reaches the optimizer through the file and Live Import: item
+  and currency counts, Bangboo, signal channels with their guarantees, and your
+  Inter-Knot level. Older optimizer versions ignore it. See the
+  [file format](docs/reference.md#account-data-in-the-export).
+- **Pull history** is included only if you [turn it on](#pull-history-optional).
 - **New game content** may be missing until the app’s item data is updated.
   Check the export warnings for skipped items.
 
@@ -94,6 +118,7 @@ without extra settings. For another site, open the app with
 | Live Import says **Out of date** | Return to the login screen and log in again so a new capture session collects a fresh snapshot. |
 | Live Import **needs an app update** | The game has an Agent, W-Engine or Drive Disc set this version doesn't know, often right after a game patch. Install the [latest release](https://github.com/hiranaka99/ZZZ-Fetcher/releases/latest), then start a new capture and log in again. If you already have it, wait for the next release. Until then, turn off **Live Import** and run a standard file export, which skips unknown items. |
 | Fetcher is connected but gear hasn't updated | Check **Settings → Live Import** in the optimizer. Complete any pending review and select the linked database. Adding a separate copy leaves the old item in place. |
+| Your **pull history** doesn’t arrive | Open **Signal Search → Search History** after the app has read your login. If nothing happens, log in to the game again and reopen it. |
 | Live Import says **Unverifiable account** | Turn off **Live Import**, run a standard file export, and upload the JSON via **Settings → Upload**. |
 
 If no inventory arrives, the app leaves any previous export untouched. Use
@@ -111,9 +136,14 @@ packets that PktMon can miss. No extra installation is required.
 It reads a copy of live game traffic locally. It sends no packets to the game
 server, doesn’t read game memory, and doesn’t modify the game client.
 
+**Save pull history** is the one exception to staying local. When you turn it on,
+the app asks HoYoverse’s website for your pulls, using the temporary access key
+the game receives. The key goes only to HoYoverse, and the app never saves or logs it.
+
 ZZZ-Fetcher is an unofficial fan tool with no affiliation with HoYoverse.
 Using it may violate the game’s terms of service. Use it at your own risk.
 Keep diagnostic recordings private because they can contain sensitive session data.
+An export holds your inventory and account data, without your UID or player name.
 
 ## More information
 

@@ -10,6 +10,7 @@ use super::{Desktop, Run};
 use crate::export::{MAX_LEVEL, RarityCounts};
 use crate::inventory::{LiveHealth, Section};
 use crate::pipeline::{CaptureSnapshot, CaptureStage, LiveSnapshot};
+use crate::pull_history::Status;
 use crate::run::RunReport;
 use crate::update_notice::{self, RELEASES_URL};
 use chrono::Timelike as _;
@@ -174,6 +175,9 @@ impl Desktop {
                         TEXT,
                         "You don't need to open any inventory screens. Capture stops when everything arrives.",
                     ),
+                    CaptureStage::Complete if self.history_pending() => {
+                        return self.history_guidance();
+                    }
                     CaptureStage::Complete => (
                         "Finishing export",
                         SUCCESS,
@@ -246,6 +250,36 @@ impl Desktop {
         }
     }
 
+    /// The gear is in, but a file capture still waits for the pull history.
+    fn history_pending(&self) -> bool {
+        self.progress
+            .pull_history
+            .is_some_and(|status| !status.settled())
+    }
+
+    fn history_guidance(&self) -> Guidance {
+        let (status, next_step) = match self.progress.pull_history {
+            Some(Status::Fetching { pulls }) => (
+                "Reading your pull history",
+                format!("{} pulls so far.", board::grouped(pulls)),
+            ),
+            Some(Status::Failed) => (
+                "Pull history incomplete",
+                "Open Search History again to retry, or stop the capture to save without it."
+                    .into(),
+            ),
+            _ => (
+                "Open Search History in the game",
+                "It’s on the Signal Search screen. To skip this, stop the capture.".into(),
+            ),
+        };
+        Guidance {
+            status,
+            color: TEXT,
+            next_step: next_step.into(),
+        }
+    }
+
     /// The board, one row per stage, as the current run stands.
     fn rows(&self) -> [Row; Stop::ALL.len()] {
         Stop::ALL.map(|stop| self.row(stop))
@@ -288,6 +322,9 @@ impl Desktop {
                     } else {
                         (Mark::Missing, "Not available", None, None)
                     }
+                }
+                (Stop::Export, CaptureStage::Complete) if self.history_pending() => {
+                    waiting("Waiting")
                 }
                 (Stop::Export, CaptureStage::Complete) => (Mark::Now, "Saving", None, None),
                 _ => waiting("Waiting"),
@@ -971,6 +1008,38 @@ mod tests {
     }
 
     #[test]
+    fn a_file_capture_waits_for_the_pull_history_in_words() {
+        let ctx = egui::Context::default();
+        let mut desktop = desktop(false);
+        let complete = |pull_history| CaptureSnapshot {
+            capture_session: 1,
+            stage: CaptureStage::Complete,
+            pull_history,
+            ..CaptureSnapshot::default()
+        };
+        desktop.start_test_run(&ctx, complete(Some(Status::Waiting)));
+        assert!(desktop.guidance().status.contains("Search History"));
+        assert_eq!(desktop.row(Stop::Export).status, "Waiting");
+        desktop.progress = complete(Some(Status::Fetching { pulls: 1240 }));
+        assert_eq!(desktop.guidance().next_step, "1,240 pulls so far.");
+        desktop.progress = complete(Some(Status::Failed));
+        assert!(desktop.guidance().next_step.contains("retry"));
+        for settled in [
+            None,
+            Some(Status::Done {
+                pulls: 1240,
+                new: 12,
+            }),
+        ] {
+            desktop.progress = complete(settled);
+            assert_eq!(desktop.guidance().status, "Finishing export");
+            assert_eq!(desktop.row(Stop::Export).status, "Saving");
+        }
+        desktop.request_stop();
+        desktop.poll_to_end(&ctx);
+    }
+
+    #[test]
     fn an_unheld_rank_shows_a_dash() {
         let counts = RarityCounts {
             s: 1412,
@@ -1088,6 +1157,7 @@ mod tests {
                 stage: CaptureStage::CollectingInventory,
                 sections: PerSection::default(),
                 live: Some(waiting),
+                pull_history: None,
             },
         );
         let disc_row = desktop.row(Stop::Section(Section::Discs));
@@ -1102,6 +1172,7 @@ mod tests {
                 standby_clients: 0,
                 ..live.clone()
             }),
+            pull_history: None,
         };
         assert!(desktop.guidance().next_step.contains("save a backup"));
         let export_row = desktop.row(Stop::Export);
@@ -1150,6 +1221,7 @@ mod tests {
                 stage: CaptureStage::Complete,
                 sections: PerSection::<usize>::default().map(Some),
                 live: Some(empty.clone()),
+                pull_history: None,
             },
         );
         let guidance = desktop.guidance();

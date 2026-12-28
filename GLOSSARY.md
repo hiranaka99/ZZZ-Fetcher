@@ -34,6 +34,14 @@ _Avoid_: Live capture, webhook
 The state of one game account's Drive Discs, W-Engines and Agents at a point in a **Capture session**, including progression and equipped gear. The game supplies the initial inventory during login.
 _Avoid_: Recording, export file
 
+**Account data**:
+What the game says about an account besides its gear and Agents: item counts, Bangboo, signal channels and the Inter-Knot level. Sent beside an **Inventory snapshot**, never as part of it.
+_Avoid_: Resources, profile, extras
+
+**Pull history**:
+The pulls HoYoverse still lists for an account, as shown under Search History in the game, plus older ones kept from the previous export. An opt-in part of **Account data**, requested from HoYoverse instead of read from game traffic.
+_Avoid_: Gacha log, wish history, signal records
+
 **Account link**:
 The player's choice of which Zenless Optimizer database slot receives **Live Import** updates for a particular game account across logins.
 _Avoid_: Connection, login

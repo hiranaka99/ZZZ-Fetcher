@@ -1,0 +1,214 @@
+{
+  "schemaVersion": 1,
+  "scenario": "10-account-data",
+  "description": "A tab asks for account data, which the server offers in its version. It then gets items, Bangboo, signal channels and the pull history next to the gear.",
+  "steps": [
+    {
+      "step": 1,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Build metadata in serverVersion says that this server has account data.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "hello",
+        "runId": "run-10000000-0000-4000-8000-000000000010",
+        "clientId": "client-1",
+        "serverName": "ZZZ-Fetcher",
+        "serverVersion": "1.9.0+account-data",
+        "gameVersion": "3.4",
+        "optimizerVersion": "1.15.0+zo"
+      }
+    },
+    {
+      "step": 2,
+      "direction": "client_to_server",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "The tab asks for account data. Without this, the server never sends it.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "account_data_request",
+        "runId": "run-10000000-0000-4000-8000-000000000010"
+      }
+    },
+    {
+      "step": 3,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "The tab gets the active lease.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "lease",
+        "runId": "run-10000000-0000-4000-8000-000000000010",
+        "role": "active",
+        "activeOrigin": "http://localhost:4200",
+        "activeClientId": "client-1"
+      }
+    },
+    {
+      "step": 4,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "The gear isn't complete yet.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "status",
+        "runId": "run-10000000-0000-4000-8000-000000000010",
+        "captureSession": 1,
+        "state": "capturing_initial_inventory",
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        }
+      }
+    },
+    {
+      "step": 5,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Account data doesn't wait for the gear. This one has every part.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "account_data",
+        "runId": "run-10000000-0000-4000-8000-000000000010",
+        "captureSession": 1,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "data": {
+          "version": 1,
+          "gameVersion": "3.4",
+          "updatedAt": 1766000000,
+          "interKnotLevel": 60,
+          "items": [
+            {
+              "id": 100,
+              "count": 16000
+            },
+            {
+              "id": 501,
+              "count": 240,
+              "recoveredAt": 1765999000
+            }
+          ],
+          "bangboo": [
+            {
+              "id": 54001,
+              "level": 60,
+              "promotion": 5,
+              "rank": 2,
+              "skills": [
+                {
+                  "type": 2,
+                  "level": 5
+                }
+              ],
+              "obtainedAt": 1730000000
+            }
+          ],
+          "channels": [
+            {
+              "id": 2001,
+              "type": 2,
+              "scheduleId": 2001050,
+              "startsAt": 1765900000,
+              "endsAt": 1767700000,
+              "cost": [
+                {
+                  "itemId": 111,
+                  "count": 1
+                }
+              ],
+              "featuredS": [
+                1431
+              ],
+              "featuredA": [
+                1011
+              ],
+              "pullsUntilS": 71,
+              "pullsUntilA": 4
+            }
+          ],
+          "agents": [
+            {
+              "id": 1011,
+              "obtainedAt": 1720000000
+            },
+            {
+              "id": 1021,
+              "obtainedAt": 1721000000
+            }
+          ],
+          "pullHistory": {
+            "channels": [
+              {
+                "type": 1,
+                "readAt": 1765990000
+              },
+              {
+                "type": 2,
+                "readAt": 1765990000
+              }
+            ],
+            "pulls": [
+              {
+                "id": "1765000000000000042",
+                "channelType": 2,
+                "itemId": 1011,
+                "rank": 3,
+                "time": 1765000000
+              },
+              {
+                "id": "1764000000000000007",
+                "channelType": 2,
+                "itemId": 12001,
+                "rank": 2,
+                "time": 1764000000
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": 6,
+      "direction": "server_to_client",
+      "tab": "tab-4200",
+      "origin": "http://localhost:4200",
+      "note": "Later messages only repeat the pull history when it changed. The client keeps the parts that are left out.",
+      "message": {
+        "protocolVersion": 1,
+        "type": "account_data",
+        "runId": "run-10000000-0000-4000-8000-000000000010",
+        "captureSession": 1,
+        "account": {
+          "status": "verified",
+          "id": "America:10000001",
+          "region": "America",
+          "uid": 10000001
+        },
+        "data": {
+          "version": 1,
+          "gameVersion": "3.4",
+          "updatedAt": 1766000030,
+          "interKnotLevel": 60,
+          "items": [
+            {
+              "id": 100,
+              "count": 14400
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

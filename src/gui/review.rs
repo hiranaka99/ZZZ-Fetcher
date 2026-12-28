@@ -188,6 +188,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     },
                     sections,
                     live: None,
+                    pull_history: None,
                 },
             );
             desktop.arrivals[Stop::Export.index()] = Some(Arrival {
@@ -254,6 +255,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     ..INVENTORY.map(Some)
                 },
                 live: None,
+                pull_history: None,
             };
             reached(&mut desktop, progress.clone());
             if state == "arriving"
@@ -287,6 +289,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     published_seq: 0,
                     has_backup_candidate: state == "unknown-items-playing",
                 }),
+                pull_history: None,
             };
             desktop.settings.options.live_import = true;
             desktop.run_live_import = true;
@@ -296,6 +299,19 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
             } else {
                 active(&mut desktop, progress);
             }
+        }
+        // The gear is in and the capture waits for the player.
+        "pull-history" => {
+            ran(&mut desktop, 9);
+            let progress = CaptureSnapshot {
+                capture_session: 1,
+                stage: CaptureStage::Complete,
+                sections: INVENTORY.map(Some),
+                live: None,
+                pull_history: Some(crate::pull_history::Status::Waiting),
+            };
+            reached(&mut desktop, progress.clone());
+            active(&mut desktop, progress);
         }
         "live" => {
             ran(&mut desktop, 9);
@@ -311,6 +327,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     published_seq: 3,
                     has_backup_candidate: true,
                 }),
+                pull_history: None,
             };
             desktop.settings.options.live_import = true;
             desktop.run_live_import = true;

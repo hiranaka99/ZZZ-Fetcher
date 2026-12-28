@@ -87,21 +87,21 @@ pub struct ExtractionError {
 }
 
 /// Protobuf scalar omission means zero; wrong wire types and overflow are errors.
-struct Fields<'a> {
+pub(crate) struct Fields<'a> {
     fields: &'a [UfsField],
     context: &'static str,
 }
 impl<'a> Fields<'a> {
-    fn new(fields: &'a [UfsField], context: &'static str) -> Self {
+    pub(crate) fn new(fields: &'a [UfsField], context: &'static str) -> Self {
         Self { fields, context }
     }
-    fn error(&self, detail: impl Into<String>) -> ExtractionError {
+    pub(crate) fn error(&self, detail: impl Into<String>) -> ExtractionError {
         ExtractionError {
             context: self.context,
             detail: detail.into(),
         }
     }
-    fn scalar(&self, number: u32) -> Result<u32, ExtractionError> {
+    pub(crate) fn scalar(&self, number: u32) -> Result<u32, ExtractionError> {
         match self.fields.iter().rev().find(|f| f.number == number) {
             None => Ok(0),
             Some(field) => field
@@ -117,14 +117,14 @@ impl<'a> Fields<'a> {
             _ => Err(self.error(format!("field {number}: expected boolean"))),
         }
     }
-    fn identity(&self, number: u32) -> Result<u32, ExtractionError> {
+    pub(crate) fn identity(&self, number: u32) -> Result<u32, ExtractionError> {
         let value = self.scalar(number)?;
         if value == 0 {
             return Err(self.error(format!("field {number}: missing nonzero identity")));
         }
         Ok(value)
     }
-    fn messages(&self, number: u32) -> Result<Vec<&'a [UfsField]>, ExtractionError> {
+    pub(crate) fn messages(&self, number: u32) -> Result<Vec<&'a [UfsField]>, ExtractionError> {
         self.fields
             .iter()
             .filter(|f| f.number == number)
@@ -134,7 +134,29 @@ impl<'a> Fields<'a> {
             })
             .collect()
     }
-    fn u32_list(&self, number: u32) -> Result<Vec<u32>, ExtractionError> {
+    /// A string; the game leaves out an empty one.
+    pub(crate) fn text(&self, number: u32) -> Result<&'a str, ExtractionError> {
+        match self.fields.iter().rev().find(|f| f.number == number) {
+            None => Ok(""),
+            Some(field) => field
+                .as_bytes()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .ok_or_else(|| self.error(format!("field {number}: expected text"))),
+        }
+    }
+    /// A Unix time in seconds; zero means the game sent none.
+    pub(crate) fn time(&self, number: u32) -> Result<Option<i64>, ExtractionError> {
+        let Some(field) = self.fields.iter().rev().find(|f| f.number == number) else {
+            return Ok(None);
+        };
+        let seconds = field
+            .as_varint()
+            .map(u64::cast_signed)
+            .filter(|seconds| *seconds >= 0)
+            .ok_or_else(|| self.error(format!("field {number}: expected a time")))?;
+        Ok((seconds != 0).then_some(seconds))
+    }
+    pub(crate) fn u32_list(&self, number: u32) -> Result<Vec<u32>, ExtractionError> {
         let mut out = Vec::new();
         for field in self.fields.iter().filter(|f| f.number == number) {
             match &field.value {

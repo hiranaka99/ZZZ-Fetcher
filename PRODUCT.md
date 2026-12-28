@@ -20,6 +20,10 @@ Double-click the executable and approve the Windows administrator prompt for Pkt
 
 File mode stops automatically once all sections arrive. A partial export includes a warning. Players can use **Settings → Upload** in Zenless Optimizer to import the JSON, including as a fallback when Live Import cannot verify the account.
 
+## Pull history
+
+Players opt in with **More settings → Save pull history** (saved) or `--pull-history`. It is the only feature that contacts a server. The setting says so, and nothing is requested until the player opens Search History in the game. A file capture then waits for the history, and Stop saves without it. Pulls already in the output file stay there and are not requested again. A failed request never costs the player their gear export. See [ADR 0006](docs/adr/0006-fetch-pull-history-with-the-game-access-key.md) and [ADR 0007](docs/adr/0007-keep-pulls-hoyoverse-has-forgotten.md).
+
 ## Live Import
 
 ### Starting a run
@@ -29,6 +33,8 @@ Players opt in with the saved desktop toggle or `--live-import` (optional `--liv
 ### Importing during play
 
 The player reviews the first import and links the verified account to a database slot. Live Import tracks progression, equipment changes and dismantling. The optimizer’s [Mirror game gear](https://github.com/hiranaka99/zzz-optimizer/blob/master/docs/live-import.md#link-once-and-mirror-game-gear) option is an exception to [ADR 0003](docs/adr/0003-preserve-local-work-during-live-import.md). With mirroring enabled, the optimizer can remove unmatched local gear at first import and on later updates.
+
+Optimizers that ask for it also get the account data and pull history of the JSON file, a few seconds after each change. See [ADR 0005](docs/adr/0005-export-account-data-beside-the-gear.md).
 
 Only one tab across all built-in and player-configured sites may apply updates at a time. Standby tabs show where Live Import is active. Players can still plan builds. Equipping a planned build and manually importing a file into the linked slot remain disabled until Live Import is turned off.
 

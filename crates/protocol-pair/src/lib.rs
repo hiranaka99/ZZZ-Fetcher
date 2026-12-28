@@ -7,6 +7,12 @@
 //! that they agree. The app and `cargo xtask update-assets` share this check,
 //! so an asset refresh is accepted exactly when the app can decode it.
 
+mod account_data;
+
+pub use account_data::{
+    AccountDataLayouts, BangbooLayout, ChannelsLayout, ChannelsResponse, ItemsLayout,
+    PlayerLevelLayout, RecoveryLayout, WebKeyLayout,
+};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -187,6 +193,7 @@ pub struct ProtocolPair {
     login: LoginLayout,
     inventory: InventoryResponses,
     player_sync: Option<PlayerSyncLayout>,
+    account_data: AccountDataLayouts,
 }
 
 impl ProtocolPair {
@@ -252,6 +259,7 @@ impl ProtocolPair {
         if let Some(sync) = player_sync {
             schemas.command("PlayerSyncScNotify", sync.cmd)?;
         }
+        let account_data = AccountDataLayouts::derive(&schemas, &inventory, player_sync);
 
         Ok(Self {
             schemas,
@@ -259,6 +267,7 @@ impl ProtocolPair {
             login,
             inventory,
             player_sync,
+            account_data,
         })
     }
 
@@ -300,6 +309,12 @@ impl ProtocolPair {
     #[must_use]
     pub fn player_sync(&self) -> Option<PlayerSyncLayout> {
         self.player_sync
+    }
+
+    /// Layouts of the account data other than gear, each part when identifiable.
+    #[must_use]
+    pub fn account_data(&self) -> &AccountDataLayouts {
+        &self.account_data
     }
 }
 
@@ -1137,6 +1152,72 @@ mod tests {
         let sync = derive_player_sync_layout(&pair.schemas, pair.inventory()).unwrap();
         assert_eq!(sync.removed_wengines_field, None);
         assert_eq!(sync.removed_discs_field, Some(8));
+    }
+
+    /// The bundled pair after `change` edits its message list.
+    fn bundled(change: impl FnOnce(&mut Value)) -> ProtocolPair {
+        let mut nap: Value =
+            serde_json::from_slice(include_bytes!("../../../assets/nap.json")).unwrap();
+        change(&mut nap);
+        ProtocolPair::parse(
+            include_bytes!("../../../assets/datamine.json"),
+            &serde_json::to_vec(&nap).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn bundled_pair_resolves_every_part_of_the_account_data() {
+        let pair = bundled(|_| {});
+        let data = pair.account_data();
+        let items = data.items.as_ref().unwrap();
+        assert_eq!((items.cmd, items.items_field), (7812, 5));
+        assert_eq!((items.sync_items_field, items.id, items.count), (15, 10, 9));
+        let recovery = items.recovery.as_ref().unwrap();
+        assert_eq!((recovery.field, recovery.recovered_at), (2, 14));
+        let bangboo = data.bangboo.unwrap();
+        assert_eq!((bangboo.cmd, bangboo.items_field), (9758, 3));
+        assert_eq!(bangboo.sync, Some((15, 8)));
+        assert_eq!((bangboo.id, bangboo.level, bangboo.rank), (11, 12, 8));
+        let channels = data.channels.as_ref().unwrap();
+        let commands: Vec<_> = channels.responses.iter().map(|r| r.cmd).collect();
+        assert_eq!(commands, [6836, 8017]);
+        assert_eq!(data.level.unwrap().cmd, 8907);
+        assert_eq!(data.agent_obtained_at, Some(6));
+        let web_key = data.web_key.unwrap();
+        assert_eq!((web_key.cmd, web_key.status_field), (7332, 14));
+        assert_eq!((web_key.app, web_key.key), (1, 12));
+    }
+
+    #[test]
+    fn a_schema_change_hides_only_the_account_data_it_touches() {
+        let whole = bundled(|_| {});
+        let whole = whole.account_data();
+
+        // A renamed counter can no longer be told apart from its neighbours.
+        let pair = bundled(|nap| {
+            let counter = fields(nap, "OEOGEMCJFMC")
+                .iter_mut()
+                .find(|f| f["number"] == 715)
+                .unwrap();
+            counter["name"] = json!("RENAMED");
+        });
+        assert_eq!(pair.account_data().channels, None);
+        assert_eq!(pair.account_data().items, whole.items);
+        assert_eq!(pair.account_data().bangboo, whole.bangboo);
+
+        // Items are found by shape alone, so new names don't matter to them.
+        let pair = bundled(|nap| {
+            for field in fields(nap, "CPKNCLHLNHJ") {
+                field["name"] = json!(format!("NEW{}", field["number"]));
+            }
+        });
+        assert_eq!(pair.account_data().items, whole.items);
+
+        // Without the request there is no telling the key from the page name.
+        let pair = bundled(|nap| fields(nap, "EDACIBBOPBI")[3]["name"] = json!("RENAMED"));
+        assert_eq!(pair.account_data().web_key, None);
+        assert_eq!(pair.account_data().channels, whole.channels);
     }
 
     #[test]

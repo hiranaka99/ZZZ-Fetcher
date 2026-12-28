@@ -13,7 +13,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
-const EXAMPLE_FILES: [&str; 9] = [
+const EXAMPLE_FILES: [&str; 10] = [
     "01-initial-connection.json",
     "02-late-connection.json",
     "03-equipment-swap-and-unequip.json",
@@ -23,6 +23,7 @@ const EXAMPLE_FILES: [&str; 9] = [
     "07-new-login-and-account-switch.json",
     "08-competing-tabs-and-handover.json",
     "09-invalid-messages.json",
+    "10-account-data.json",
 ];
 
 fn read_json(path: &Path) -> Result<Value> {
@@ -283,7 +284,7 @@ enum Tab {
 
 impl Tab {
     fn observe(&mut self, message: ServerMessage) -> Result {
-        use ServerMessage::{Delta, Lease, Snapshot, Status};
+        use ServerMessage::{AccountData, Delta, Lease, Snapshot, Status};
         *self = match (&*self, message) {
             (Self::AwaitingStatus, ref msg) if !matches!(msg, Status(_)) => {
                 return Err("expected status after active lease".into());
@@ -305,7 +306,7 @@ impl Tab {
                 LeaseRole::Active => Self::AwaitingStatus,
                 LeaseRole::Standby => Self::Standby,
             },
-            (Self::Standby, Snapshot(_) | Delta(_)) => {
+            (Self::Standby, Snapshot(_) | Delta(_) | AccountData(_)) => {
                 return Err("inventory sent to standby tab".into());
             }
             (Self::Standby, _) => return Ok(()),

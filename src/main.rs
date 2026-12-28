@@ -6,6 +6,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod account_data;
 mod assets;
 mod capture;
 mod crypto;
@@ -25,7 +26,9 @@ mod pipeline;
 mod platform;
 mod preferences;
 mod proto;
+mod pull_history;
 mod run;
+mod saved_pulls;
 #[cfg(test)]
 mod testutil;
 mod update_notice;
@@ -222,6 +225,8 @@ fn run_console(options: run::Options) -> ExitCode {
     // Tungstenite traces raw frames, which can include account identifiers.
     tracing_log::LogTracer::builder()
         .ignore_crate("tungstenite")
+        // So does the HTTP client, whose addresses hold the history access key.
+        .ignore_crate("ureq")
         .init()
         .expect("install log bridge");
     tracing::subscriber::set_global_default(logging::subscriber(

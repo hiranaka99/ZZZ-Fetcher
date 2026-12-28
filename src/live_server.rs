@@ -9,13 +9,14 @@ use crate::export::{
     InventoryDelta, ValidatedAgent, ValidatedDisc, ValidatedInventory, ValidatedWengine,
 };
 use crate::inventory::{LiveEvent, LiveHealth, OutOfDateReason as InternalOutOfDateReason};
+use live_import_contract::account_data::{ACCOUNT_DATA_FEATURE, AccountData};
 use live_import_contract::{
-    AccountIdentity, CLOSE_GOING_AWAY, CLOSE_INCOMPATIBLE_VERSION, CLOSE_UNSUPPORTED_DATA,
-    ClientMessage, ContractError, DeltaMessage, ENDPOINT_PATH, ErrorCode, ErrorMessage,
-    HelloMessage, LeaseMessage, LeaseRole, LiveAgent, LiveDisc, LiveWengine, OutOfDateReason,
-    PROTOCOL_VERSION, PongMessage, SectionDelta, ServerMessage, SessionState, SnapshotMessage,
-    StatusMessage, UnverifiableAccount, UnverifiableReason, VerifiedAccount, is_allowed_origin,
-    parse_and_validate_client_message, validate_server_message,
+    AccountDataMessage, AccountIdentity, CLOSE_GOING_AWAY, CLOSE_INCOMPATIBLE_VERSION,
+    CLOSE_UNSUPPORTED_DATA, ClientMessage, ContractError, DeltaMessage, ENDPOINT_PATH, ErrorCode,
+    ErrorMessage, HelloMessage, LeaseMessage, LeaseRole, LiveAgent, LiveDisc, LiveWengine,
+    OutOfDateReason, PROTOCOL_VERSION, PongMessage, SectionDelta, ServerMessage, SessionState,
+    SnapshotMessage, StatusMessage, UnverifiableAccount, UnverifiableReason, VerifiedAccount,
+    is_allowed_origin, parse_and_validate_client_message, validate_server_message,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, ErrorKind};
@@ -63,6 +64,8 @@ struct RegisteredClient {
     tx: mpsc::SyncSender<ClientOutbound>,
     stream: TcpStream,
     evicted: Arc<AtomicBool>,
+    /// It asked for account data, which older optimizers would reject.
+    wants_account_data: bool,
 }
 
 enum CoordinatorCmd {
@@ -720,6 +723,11 @@ fn prepare_publication(
     }
 }
 
+/// SemVer build metadata lists what this server offers beyond the first v1.
+fn server_version() -> String {
+    format!("{}+{ACCOUNT_DATA_FEATURE}", env!("CARGO_PKG_VERSION"))
+}
+
 fn waiting_for_login(run_id: &str) -> StatusMessage {
     StatusMessage {
         protocol_version: PROTOCOL_VERSION,
@@ -745,6 +753,8 @@ struct CoordinatorState {
     seq: u64,
     verified_account: Option<InternalVerified>,
     validated_inventory: Option<ValidatedInventory>,
+    /// With the capture session it belongs to.
+    account_data: Option<(u64, AccountData)>,
     current_status: StatusMessage,
     /// The latest out-of-date status came from items this version does not know.
     needs_update: bool,
@@ -769,6 +779,7 @@ impl CoordinatorState {
             seq: 0,
             verified_account: None,
             validated_inventory: None,
+            account_data: None,
             current_status,
             needs_update: false,
             cached_status,
@@ -891,6 +902,60 @@ impl CoordinatorState {
         })
     }
 
+    /// Everything known about the account now, if this client asked for it.
+    fn account_data_message(&self, client_id: &str) -> Option<ServerMessage> {
+        if !self.clients.get(client_id)?.wants_account_data {
+            return None;
+        }
+        let (capture_session, data) = self.account_data.as_ref()?;
+        (*capture_session == self.capture_session)
+            .then(|| self.wrap_account_data(data.clone()))
+            .flatten()
+    }
+
+    fn wrap_account_data(&self, data: AccountData) -> Option<ServerMessage> {
+        let account = self.verified_account.as_ref()?;
+        Some(ServerMessage::AccountData(AccountDataMessage {
+            protocol_version: PROTOCOL_VERSION,
+            run_id: self.run_id.clone(),
+            capture_session: self.capture_session,
+            account: AccountIdentity::Verified(to_contract_verified(account)),
+            data,
+        }))
+    }
+
+    /// Unlike gear, this can't leave the inventory out of date: each message
+    /// has the current state of its parts.
+    fn handle_account_data(&mut self, capture_session: u64, data: AccountData) {
+        if capture_session != self.capture_session || self.verified_account.is_none() {
+            return;
+        }
+        let previous = self.account_data.replace((capture_session, data));
+        let Some(client_id) = self.active_client_id.clone() else {
+            return;
+        };
+        if !self
+            .clients
+            .get(&client_id)
+            .is_some_and(|client| client.wants_account_data)
+        {
+            return;
+        }
+        let Some((_, data)) = &self.account_data else {
+            return;
+        };
+        let mut data = data.clone();
+        // The history is most of the message and seldom changes.
+        if previous.is_some_and(|(session, previous)| {
+            session == capture_session && previous.pull_history == data.pull_history
+        }) {
+            data.pull_history = None;
+        }
+        if let Some(message) = self.wrap_account_data(data) {
+            let _ = self.send_to_client(&client_id, &message);
+        }
+    }
+
     fn on_client_connected(
         &mut self,
         origin: String,
@@ -909,6 +974,7 @@ impl CoordinatorState {
                 tx,
                 stream,
                 evicted,
+                wants_account_data: false,
             },
         );
 
@@ -926,7 +992,7 @@ impl CoordinatorState {
             run_id: self.run_id.clone(),
             client_id: client_id.clone(),
             server_name: SERVER_NAME.to_owned(),
-            server_version: env!("CARGO_PKG_VERSION").to_owned(),
+            server_version: server_version(),
             game_version: assets::game_version().to_owned(),
             optimizer_version: assets::optimizer_version().to_owned(),
         });
@@ -958,6 +1024,9 @@ impl CoordinatorState {
             Some(self.lease(role)),
             Some(ServerMessage::Status(self.current_status.clone())),
             snapshot,
+            (role == LeaseRole::Active)
+                .then(|| self.account_data_message(client_id))
+                .flatten(),
         ];
         let payloads = messages
             .iter()
@@ -1096,6 +1165,16 @@ impl CoordinatorState {
                     self.send_non_fatal_error(client_id, ErrorCode::ResyncUnavailable, message);
                 }
             }
+            ClientMessage::AccountDataRequest(_) => {
+                if let Some(client) = self.clients.get_mut(client_id) {
+                    client.wants_account_data = true;
+                }
+                if self.active_client_id.as_deref() == Some(client_id)
+                    && let Some(message) = self.account_data_message(client_id)
+                {
+                    let _ = self.send_to_client(client_id, &message);
+                }
+            }
             ClientMessage::ReleaseLease(_) => {
                 if self.active_client_id.as_deref() != Some(client_id) {
                     self.send_non_fatal_error(
@@ -1131,6 +1210,10 @@ impl CoordinatorState {
                 capture_session,
                 delta,
             } => self.handle_delta(capture_session, delta),
+            LiveEvent::AccountData {
+                capture_session,
+                data,
+            } => self.handle_account_data(capture_session, *data),
         }
     }
 
@@ -1793,7 +1876,7 @@ mod tests {
         };
         assert_eq!(hello.run_id, "run-handshake");
         assert_eq!(hello.server_name, "ZZZ-Fetcher");
-        assert_eq!(hello.server_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(hello.server_version, server_version());
         assert_eq!(hello.game_version, crate::assets::game_version());
         assert_eq!(hello.optimizer_version, crate::assets::optimizer_version());
 
@@ -2709,6 +2792,144 @@ mod tests {
         assert_eq!(server.status().standby_clients, 1);
 
         close_cleanly(tab1);
+        server.shutdown();
+    }
+
+    #[test]
+    fn account_data_goes_to_the_active_tab_that_asked_for_it() {
+        use live_import_contract::account_data::{Item, Pull, PullHistory, ReadChannel};
+
+        let server = LiveServer::bind(0, "run-account-data".into()).unwrap();
+        let addr = server.local_addr;
+        let mut tracker = LiveTracker::default();
+        let data = |count, pulls: u64| AccountData {
+            version: 1,
+            game_version: "3.4".into(),
+            updated_at: 1_766_000_000,
+            inter_knot_level: None,
+            bangboo: None,
+            channels: None,
+            agents: None,
+            items: Some(vec![Item {
+                id: 100,
+                count,
+                recovered_at: None,
+            }]),
+            pull_history: Some(PullHistory {
+                channels: vec![ReadChannel {
+                    kind: 2,
+                    read_at: 1_766_000_000,
+                }],
+                pulls: (1..=pulls)
+                    .map(|id| Pull {
+                        id: id.to_string(),
+                        channel_type: 2,
+                        item_id: 1011,
+                        rank: 3,
+                        time: 1_765_000_000,
+                    })
+                    .collect(),
+            }),
+        };
+        let publish = |capture_session, data| {
+            server.publish(LiveEvent::AccountData {
+                capture_session,
+                data: Box::new(data),
+            });
+        };
+        let connect = || {
+            let mut ws = connect_client(addr, "/ws", Some("http://localhost:4200")).unwrap();
+            for _ in 0..3 {
+                recv_server_msg(&mut ws);
+            }
+            ws
+        };
+        let request = |ws: &mut WebSocket<TcpStream>| {
+            send_json(
+                ws,
+                json!({ "protocolVersion": 1, "type": "account_data_request" }),
+            );
+        };
+        // The item count, and the number of pulls if the history was sent.
+        let receive = |ws: &mut WebSocket<TcpStream>| {
+            let ServerMessage::AccountData(message) = recv_server_msg(ws) else {
+                panic!("expected account data");
+            };
+            assert_eq!(message.run_id, "run-account-data");
+            assert!(matches!(message.account, ContractAccount::Verified(_)));
+            (
+                message.capture_session,
+                message.data.items.unwrap()[0].count,
+                message.data.pull_history.map(|history| history.pulls.len()),
+            )
+        };
+        let quiet = Duration::from_millis(60);
+
+        // Older optimizers never ask and would close the connection on it.
+        let mut tab = connect();
+        tracker.on_login(1, verified_account("America", 10_000_001));
+        drain_tracker(&mut tracker, &server);
+        assert!(matches!(
+            recv_server_msg(&mut tab),
+            ServerMessage::Status(_)
+        ));
+        publish(1, data(5, 1));
+        assert_no_message_soon(&mut tab, quiet);
+
+        // It doesn't wait for the gear, and only repeats a changed history.
+        request(&mut tab);
+        assert_eq!(receive(&mut tab), (1, 5, Some(1)));
+        publish(1, data(6, 1));
+        assert_eq!(receive(&mut tab), (1, 6, None));
+        publish(1, data(6, 2));
+        assert_eq!(receive(&mut tab), (1, 6, Some(2)));
+
+        // A standby tab gets all of it once it takes over.
+        let mut standby = connect();
+        request(&mut standby);
+        publish(1, data(7, 2));
+        assert_eq!(receive(&mut tab), (1, 7, None));
+        assert_no_message_soon(&mut standby, quiet);
+        close_cleanly(tab);
+        assert!(matches!(
+            recv_server_msg(&mut standby),
+            ServerMessage::Lease(ref lease) if lease.role == LeaseRole::Active
+        ));
+        assert!(matches!(
+            recv_server_msg(&mut standby),
+            ServerMessage::Status(_)
+        ));
+        assert_eq!(receive(&mut standby), (1, 7, Some(2)));
+
+        // Nothing carries over to the next login.
+        tracker.on_login(2, verified_account("Europe", 1_500_000_001));
+        drain_tracker(&mut tracker, &server);
+        assert!(matches!(
+            recv_server_msg(&mut standby),
+            ServerMessage::Status(_)
+        ));
+        publish(1, data(8, 2));
+        request(&mut standby);
+        assert_no_message_soon(&mut standby, quiet);
+        publish(2, data(9, 2));
+        assert_eq!(receive(&mut standby), (2, 9, Some(2)));
+
+        // Nor does it reach an account that can't be verified.
+        tracker.on_login(
+            3,
+            InternalAccount::Unverifiable {
+                reason: crate::crypto::session::UnverifiableReason::MissingAccountUid,
+                message: "Login response omitted account UID".into(),
+            },
+        );
+        drain_tracker(&mut tracker, &server);
+        assert!(matches!(
+            recv_server_msg(&mut standby),
+            ServerMessage::Status(_)
+        ));
+        publish(3, data(10, 2));
+        assert_no_message_soon(&mut standby, quiet);
+        close_cleanly(standby);
         server.shutdown();
     }
 
