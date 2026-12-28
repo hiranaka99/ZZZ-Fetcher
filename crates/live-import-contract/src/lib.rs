@@ -1,4 +1,4 @@
-//! Shared Live Import v1 WebSocket contract for ZZZ-Fetcher and Zenless Optimizer.
+//! Shared Live Import v1 WebSocket contract for ZZZ-Fetcher and Zenless Companion.
 
 pub mod account_data;
 
@@ -31,7 +31,7 @@ pub fn is_allowed_origin(origin: &str) -> bool {
 }
 
 /// Normalizes a browser origin that the player allows in addition to
-/// [`ALLOWED_ORIGINS`], such as a self-hosted Zenless Optimizer.
+/// [`ALLOWED_ORIGINS`], such as a self-hosted Zenless Companion.
 ///
 /// Accepts `http://` or `https://`, an ASCII host name and an optional port,
 /// with surrounding whitespace and one trailing `/` tolerated. Returns the
@@ -642,7 +642,7 @@ fn validate_level_and_milestone(
     Ok(())
 }
 
-/// Validates a [`LiveDisc`] against the pinned Zenless Optimizer contract rules.
+/// Validates a [`LiveDisc`] against the pinned Zenless Companion contract rules.
 pub fn validate_disc(disc: &LiveDisc) -> Result<(), ContractError> {
     parse_prefixed_uid(&disc.id, "disc:")?;
     require_trimmed_non_empty("disc.setKey", &disc.set_key)?;
@@ -716,7 +716,7 @@ pub fn validate_disc(disc: &LiveDisc) -> Result<(), ContractError> {
     Ok(())
 }
 
-/// Validates a [`LiveWengine`] against the pinned Zenless Optimizer contract rules.
+/// Validates a [`LiveWengine`] against the pinned Zenless Companion contract rules.
 pub fn validate_wengine(wengine: &LiveWengine) -> Result<(), ContractError> {
     parse_prefixed_uid(&wengine.id, "wengine:")?;
     require_trimmed_non_empty("wengine.key", &wengine.key)?;
@@ -731,7 +731,7 @@ pub fn validate_wengine(wengine: &LiveWengine) -> Result<(), ContractError> {
     Ok(())
 }
 
-/// Validates a [`LiveAgent`] against the pinned Zenless Optimizer contract rules.
+/// Validates a [`LiveAgent`] against the pinned Zenless Companion contract rules.
 pub fn validate_agent(agent: &LiveAgent) -> Result<(), ContractError> {
     require_trimmed_non_empty("agent.id", &agent.id)?;
     require_trimmed_non_empty("agent.key", &agent.key)?;
@@ -1470,7 +1470,7 @@ mod tests {
             "https://frzyc.github.io",
             "http://hiranaka99.github.io",
             "https://hiranaka99.github.io:8443",
-            "https://hiranaka99.github.io/zzz-optimizer/",
+            "https://hiranaka99.github.io/zenless-companion/",
             "https://hiranaka99.github.io.example",
             "null",
         ] {

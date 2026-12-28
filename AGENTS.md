@@ -14,16 +14,16 @@ The five default triage labels, each named after its role (`needs-triage`, `need
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
-## Zenless Optimizer compatibility
+## Zenless Companion compatibility
 
-Fetcher's output is read by [zzz-optimizer](https://github.com/hiranaka99/zzz-optimizer), the same owner's web app. They are released separately, so players run any mix of old and new versions. Check the other repo before you change:
+Fetcher's output is read by [zenless-companion](https://github.com/hiranaka99/zenless-companion), the same owner's web app. They are released separately, so players run any mix of old and new versions. Check the other repo before you change:
 
 - the exported JSON, including `accountData` ([format](docs/reference.md#account-data-in-the-export))
 - Live Import: messages, allowed origins, port or protocol ([contract](docs/live-import-contract.md))
 - IDs, names or export rules in `assets/`, which come from a pinned optimizer commit ([refresh steps](assets/README.md))
 - text or docs that describe what the optimizer does
 
-**Where to look:** `C:\Coding\zzz-optimizer` is a checkout shared by other sessions. Don't edit it or switch its branch. Run `git fetch origin` there and read `origin/master`. If it is missing, use GitHub.
+**Where to look:** `C:\Coding\zenless-companion` is a checkout shared by other sessions. Don't edit it or switch its branch. Run `git fetch origin` there and read `origin/master`. If it is missing, use GitHub.
 
 - `libs/zzz/db/src/lib/liveImport/schema.ts` validates Live Import messages. `examples/` beside it holds copies of `contracts/live-import/v1/examples`.
 - `libs/zzz/db/src/Database` imports files and stores the data. `apps/zzz-frontend/src/app/liveImport*` is the client.

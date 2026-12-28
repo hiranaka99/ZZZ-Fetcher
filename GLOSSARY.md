@@ -1,6 +1,6 @@
 # ZZZ-Fetcher
 
-Captures Zenless Zone Zero game traffic, recovers the keys that protect it, and exports the account's inventory for zenless-optimizer.
+Captures Zenless Zone Zero game traffic, recovers the keys that protect it, and exports the account's inventory for Zenless Companion.
 
 ## Capture
 
@@ -27,7 +27,7 @@ _Avoid_: Capture file, dump
 ## Import
 
 **Live Import**:
-An optional mode that brings the starting inventory into Zenless Optimizer and keeps it current as the player makes changes in the game. It lasts until the **Run** ends and requires no file upload.
+An optional mode that brings the starting inventory into Zenless Companion and keeps it current as the player makes changes in the game. It lasts until the **Run** ends and requires no file upload.
 _Avoid_: Live capture, webhook
 
 **Inventory snapshot**:
@@ -43,7 +43,7 @@ The pulls HoYoverse still lists for an account, as shown under Search History in
 _Avoid_: Gacha log, wish history, signal records
 
 **Account link**:
-The player's choice of which Zenless Optimizer database slot receives **Live Import** updates for a particular game account across logins.
+The player's choice of which Zenless Companion database slot receives **Live Import** updates for a particular game account across logins.
 _Avoid_: Connection, login
 
 **Linked gear**:

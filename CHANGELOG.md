@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Zenless Optimizer is now
+  [Zenless Companion](https://hiranaka99.github.io/zenless-companion/). The app
+  and its guide use the new name and address. The saved file and Live Import are
+  unchanged, and earlier versions of the app work with the new site too.
+
 ## version 1.9.0
 
 - New **More settings → Save pull history** setting, off by default, or

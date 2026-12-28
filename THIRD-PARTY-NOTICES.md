@@ -12,10 +12,10 @@ from it. Pinned revisions are recorded in [`assets/lock.json`](assets/lock.json)
 - Used for: the protocol pair `assets/datamine.json` and `assets/nap.json`,
   and the static client RSA key in `src/crypto/rsa.rs`.
 
-## genshin-optimizer / zzz-optimizer
+## genshin-optimizer / zenless-companion
 
 - Sources: <https://github.com/frzyc/genshin-optimizer> and its fork
-  <https://github.com/hiranaka99/zzz-optimizer>
+  <https://github.com/hiranaka99/zenless-companion>
 - Copyright (c) 2020-present, frzyc
 - Used for: optimizer metadata derived from the fork,
   `assets/characterMap.json`, `assets/discIdMap.json`,

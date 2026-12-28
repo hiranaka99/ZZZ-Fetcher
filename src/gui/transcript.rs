@@ -26,7 +26,7 @@ pub(super) fn progress(previous: &CaptureSnapshot, current: &CaptureSnapshot) {
     {
         info!("Capture started. Log in to the game now.");
         if current.live.is_some() {
-            info!("Open Settings → Live Import in Zenless Optimizer.");
+            info!("Open Settings → Live Import in Zenless Companion.");
         }
     }
 
@@ -92,9 +92,9 @@ pub(super) fn progress(previous: &CaptureSnapshot, current: &CaptureSnapshot) {
         last.and_then(|s| s.active_origin.as_ref()),
         &live.active_origin,
     ) {
-        (None, Some(_)) => info!("Zenless Optimizer connected."),
-        (Some(_), None) => info!("Zenless Optimizer disconnected. Capture is still running."),
-        (Some(old), Some(new)) if old != new => info!("Zenless Optimizer switched to {new}."),
+        (None, Some(_)) => info!("Zenless Companion connected."),
+        (Some(_), None) => info!("Zenless Companion disconnected. Capture is still running."),
+        (Some(old), Some(new)) if old != new => info!("Zenless Companion switched to {new}."),
         _ => {}
     }
     if !new_login
