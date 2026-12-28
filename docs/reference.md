@@ -25,8 +25,7 @@ See the [quick start](../README.md#export-your-inventory) for desktop instructio
                          # also let this Zenless Optimizer site connect for
                          # this launch (repeatable). https://hiranaka99.github.io,
                          # http://localhost:4200 and http://localhost:4300
-                         # are built in. Sites saved under More settings →
-                         # Extra Zenless Optimizer sites apply to every launch.
+                         # are built in.
 --region Asia            # only accept this region's initial pad
                          # (Europe, America, Asia, TW,HK,MO)
                          # The login token response is required in every region.
@@ -93,7 +92,7 @@ buffered messages, inventory, and the completion grace period together.
 
 The app reports progress every five seconds in the live-output pane (or terminal
 in command-line mode) and appends plain-text output and errors to
-`zzz-fetcher.log` (override in More settings → Log and export details, or with
+`zzz-fetcher.log` (override in More settings → Troubleshooting, or with
 `--log FILE`). Progress distinguishes
 receiving game packets, reassembling messages, recovering the login and session
 keys, and collecting inventory.
@@ -106,7 +105,7 @@ non-inventory message. A gap that could include a login or inventory change
 pauses updates until a fresh complete inventory arrives.
 
 For an idle or failed capture, enable **Save diagnostic recording** in **More
-settings…** before starting. The desktop app keeps existing recordings and
+settings** before starting. The desktop app keeps existing recordings and
 chooses a free numbered filename, such as `zzz-capture-2.jsonl`. A recording-on
 note beside the capture controls offers **Turn off** without reopening settings.
 Choose a filename in an existing folder; folder-only destinations are rejected.
@@ -219,7 +218,7 @@ reading the export, and compares imported inventory fields for changes.
 cargo xtask preview-ui
 ```
 
-This builds the optional `ui-review` feature and writes 19 PNGs to
+This builds the optional `ui-review` feature and writes 22 PNGs to
 `.impeccable/review/usability` covering desktop, narrow, compact and 150% zoom
 states. Add `--offline` if Cargo dependencies are cached. Each preview uses
 a temporary settings folder and a 30-second timeout.

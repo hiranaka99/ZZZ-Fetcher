@@ -65,7 +65,7 @@ pub struct Options {
 
     /// Extra Zenless Optimizer site allowed to connect to Live Import for this
     /// launch, such as https://optimizer.example (repeatable, or separated by
-    /// commas). Adds to the sites saved under More settings.
+    /// commas).
     /// https://hiranaka99.github.io, http://localhost:4200 and
     /// http://localhost:4300 are always allowed.
     #[arg(

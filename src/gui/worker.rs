@@ -225,7 +225,8 @@ pub fn summary(error: &RunError, last: &CaptureSnapshot) -> String {
             "Couldn’t read the login. Start capture at the login screen, then log in.".into()
         }
         RunError::NothingCaptured if last.stage == crate::pipeline::CaptureStage::RecoveringKey => {
-            "No session key. Check Session key recovery in More settings, then retry.".into()
+            "No session key. Return to the login screen, start a new capture, then log in again."
+                .into()
         }
         RunError::NothingCaptured => "No items to export. No JSON file was saved.".into(),
         RunError::NoValidBackup(_) if last.capture_session == 0 => {
@@ -283,7 +284,7 @@ mod tests {
         assert!(summary(&RunError::NothingCaptured, &progress).contains("login screen"));
         progress.capture_session = 1;
         progress.stage = crate::pipeline::CaptureStage::RecoveringKey;
-        assert!(summary(&RunError::NothingCaptured, &progress).contains("Session key recovery"));
+        assert!(summary(&RunError::NothingCaptured, &progress).contains("No session key"));
         progress.stage = crate::pipeline::CaptureStage::Complete;
         assert!(summary(&RunError::NothingCaptured, &progress).contains("No items"));
     }

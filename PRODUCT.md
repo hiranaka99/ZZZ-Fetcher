@@ -24,7 +24,7 @@ File mode stops automatically once all sections arrive. A partial export include
 
 ### Starting a run
 
-Players opt in with the saved desktop toggle or `--live-import` (optional `--live-port`). The [hosted optimizer](https://hiranaka99.github.io/zzz-optimizer/) connects automatically when enabled. Both apps show connection status. Each [allowed site](docs/live-import-contract.md#1-endpoint-transport-and-origins) has its own browser storage and account links. Players can save sites in **Extra Zenless Optimizer sites** or add them for one launch with `--allow-origin`.
+Players opt in with the saved desktop toggle or `--live-import` (optional `--live-port`). The [hosted optimizer](https://hiranaka99.github.io/zzz-optimizer/) connects automatically when enabled. Both apps show connection status. Each [allowed site](docs/live-import-contract.md#1-endpoint-transport-and-origins) has its own browser storage and account links. Players can add sites for one launch with `--allow-origin`.
 
 ### Importing during play
 

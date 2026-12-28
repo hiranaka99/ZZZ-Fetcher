@@ -162,6 +162,7 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.interact_size.y = 30.0;
         style.spacing.icon_width = 16.0;
         style.spacing.icon_width_inner = 9.0;
+        style.spacing.icon_spacing = 7.0;
         style.visuals = visuals();
     });
 }

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **More settings** now opens a settings view that fills the window instead of
+  a small popup. **Back to capture** or Esc returns, and changes apply as you
+  make them. **Restore defaults** now also turns off **Start capture when the
+  app opens** and **Close ZZZ-Fetcher when the game closes**.
+- Removed **Extra Zenless Optimizer sites** from the settings. Sites saved by an
+  earlier version no longer connect. The hosted optimizer and `localhost:4200`
+  and `:4300` still do; for any other site, pass `--allow-origin` at each launch.
+- Removed **Session key recovery** from the settings. `--anchor` and
+  `--brute-window` still work from the command line, including with `--gui`.
+- Shorter on-screen text. Each instruction now appears once, and details about a
+  setting show when you hover over it. A capture time limit of 0 reads **No limit**.
+
 ## version 1.7.0
 
 - Agent Potential levels now sync from the game on 3.4, in Live Import and in

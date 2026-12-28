@@ -19,7 +19,7 @@ Terminology follows [`GLOSSARY.md`](../GLOSSARY.md):
   - `https://hiranaka99.github.io` for the [hosted optimizer](https://hiranaka99.github.io/zzz-optimizer/). The browser sends the same origin for every page on this host, regardless of path.
   - `http://localhost:4200`
   - `http://localhost:4300`
-  - Any extra origins the player configures in the saved Extra Zenless Optimizer sites setting or with `--allow-origin` (for example a self-hosted Zenless Optimizer). Fetcher normalizes each to the serialized form browsers send: lowercase `http`/`https`, host, non-default port only, no trailing slash, no path.
+  - Any extra origins the player adds with `--allow-origin` (for example a self-hosted Zenless Optimizer). Fetcher normalizes each to the serialized form browsers send: lowercase `http`/`https`, host, non-default port only, no trailing slash, no path.
   - Matching is **exact string equality** (scheme, host, and port; no trailing slash, no path, no wildcards). For example, `http://hiranaka99.github.io`, `https://localhost:4200` and `http://127.0.0.1:4200` are rejected unless configured.
   - Upgrade requests with a missing `Origin` header or any other `Origin` MUST be rejected during the HTTP handshake with **`HTTP/1.1 403 Forbidden`**, disclosing zero account or inventory data.
 - **Frame encoding**: UTF-8 JSON text frames only. Binary WebSocket frames are unsupported and MUST be closed with `1003` (`Unsupported Data`).

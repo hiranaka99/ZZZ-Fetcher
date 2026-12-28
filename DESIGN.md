@@ -160,11 +160,15 @@ components:
     backgroundColor: "{colors.ground}"
     textColor: "{colors.text}"
     typography: "{typography.log}"
-  settings-popup:
+  settings-bar:
     backgroundColor: "{colors.rail}"
     textColor: "{colors.text}"
-    rounded: "{rounded.popup}"
-    width: "360px"
+    typography: "{typography.heading}"
+    padding: "11px 20px"
+  settings-view:
+    backgroundColor: "{colors.ground}"
+    textColor: "{colors.text}"
+    padding: "18px 20px"
 ---
 
 # Design System: ZZZ-Fetcher
@@ -194,7 +198,7 @@ Don't:
 - Don't replace the real log with a styled stand-in, or wrap its lines.
 - Don't let an earlier export stand in for the result of the current run.
 - Don't add glow, gradients, shadows or light surfaces to the board or its surroundings.
-Components (12): Buttons, Navigation, The Board (signature), Walkthrough, Log, Settings popup, App icon, Primary action, Neutral button, Filename field, Header, The board
+Components (12): Buttons, Navigation, The Board (signature), Walkthrough, Log, Settings view, App icon, Primary action, Neutral button, Filename field, Header, The board
 Map: resources/app-icon.svg
 Map: resources/app-icon.png
 Map: resources/app-icon.ico

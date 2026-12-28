@@ -207,7 +207,7 @@ impl ConsoleLiveReporter {
     }
 }
 
-fn run_console(mut options: run::Options) -> ExitCode {
+fn run_console(options: run::Options) -> ExitCode {
     if let Err(error) = options.validate_destinations() {
         eprintln!("{error}");
         return ExitCode::FAILURE;
@@ -244,12 +244,6 @@ fn run_console(mut options: run::Options) -> ExitCode {
     }
     let mut reporter = ConsoleLiveReporter::default();
     if options.live_import {
-        let (saved, warning) = preferences::Preferences::load();
-        if let Some(warning) = warning {
-            tracing::warn!("{warning}");
-        }
-        options.allow_origins =
-            preferences::merge_origins(&options.allow_origins, &saved.extra_optimizer_sites);
         reporter.sites = live_import_contract::describe_origins(&options.allow_origins);
     }
     match run::run(&options, capture::LiveSource::open, &stop, |snapshot| {

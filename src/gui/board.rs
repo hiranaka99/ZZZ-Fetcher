@@ -87,7 +87,7 @@ pub struct Row {
     pub status: &'static str,
     pub(super) arrival: Option<super::Arrival>,
     pub count: Option<usize>,
-    /// What to do for this stage, or what arrived with it.
+    /// What arrived with this stage, or how to collect it if it is missing.
     pub detail: Option<String>,
 }
 
@@ -324,7 +324,7 @@ fn paint_row(ui: &egui::Ui, rect: Rect, row: &Row, columns: &Columns, metrics: M
         }
     }
 
-    // The line colour, then the stage name, then what to do or what arrived.
+    // The line colour, then the stage name, then what arrived.
     let bar_height = (metrics.font_size * 0.95).round();
     painter.rect_filled(
         Rect::from_center_size(pos2(columns.stage + 2.0, center_y), vec2(4.0, bar_height)),
@@ -353,20 +353,16 @@ fn paint_row(ui: &egui::Ui, rect: Rect, row: &Row, columns: &Columns, metrics: M
         let detail_left = name_left + name.size().x + 16.0;
         let room = columns.count_right - count_width - 14.0 - detail_left;
         if room >= 48.0 {
-            // An instruction is set in the board's own face, close to the
-            // stage name's size; what arrived stays a quiet annotation.
-            let (detail_font, color) = if row.mark == Mark::Now {
-                (board_font((metrics.font_size * 0.84).round()), TEXT)
-            } else {
-                (FontId::proportional(13.0), MUTED)
-            };
-            let mut job =
-                egui::text::LayoutJob::simple_singleline(detail.clone(), detail_font, color);
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                detail.clone(),
+                FontId::proportional(13.0),
+                MUTED,
+            );
             job.wrap = egui::text::TextWrapping::truncate_at_width(room);
             let galley = painter.layout_job(job);
             truncated = galley.elided;
             let origin = pos2(detail_left, center_y - galley.size().y * 0.5);
-            painter.galley(origin, galley, color);
+            painter.galley(origin, galley, MUTED);
         } else {
             truncated = true;
         }
