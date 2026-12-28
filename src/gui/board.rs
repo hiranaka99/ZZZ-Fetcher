@@ -1,10 +1,14 @@
-//! The departure board: one row per capture stage, painted from plain data.
+//! The board: one row per capture stage, painted from plain data. The steps
+//! are plain lines; the three inventory sections are set like lines on a
+//! poster, with the count leading.
+use super::kit::Icon;
 use super::theme::{
-    AMBER, ERROR, LINE, LINE_AGENTS, LINE_DISCS, LINE_WENGINES, MUTED, ROW_RULE, SUCCESS, TEXT,
-    WARNING, board_font, caps,
+    ACCENT, BORDER, ERROR, HEADING, MUTED, RANK_A, RANK_B, RANK_S, SUCCESS, TEXT, WARNING,
+    display_font, medium_font, semibold_font, text_font,
 };
+use crate::export::RarityCounts;
 use crate::inventory::Section;
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Rect, Stroke, pos2, text::LayoutJob, vec2};
 use std::sync::Arc;
 
 /// A stage of the capture, in the order it happens.
@@ -13,16 +17,19 @@ pub enum Stop {
     Login,
     SessionKey,
     Section(Section),
+    /// Only on the board when the player asked for the pull history.
+    Pulls,
     Export,
 }
 
 impl Stop {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Login,
         Self::SessionKey,
         Self::Section(Section::Discs),
         Self::Section(Section::Agents),
         Self::Section(Section::Wengines),
+        Self::Pulls,
         Self::Export,
     ];
 
@@ -38,18 +45,21 @@ impl Stop {
             Self::Login => "Login",
             Self::SessionKey => "Session key",
             Self::Section(section) => section.plural(),
+            Self::Pulls => "Pull history",
             Self::Export => "Export",
         }
     }
 
-    /// The colour that identifies this stage, always beside its name.
-    fn line(self) -> Color32 {
+    /// Whether the stage collects things to count, set in the large type.
+    fn counts(self) -> bool {
+        matches!(self, Self::Section(_) | Self::Pulls)
+    }
+
+    /// The words after the count.
+    fn counted(self) -> &'static str {
         match self {
-            Self::Login | Self::SessionKey => LINE,
-            Self::Section(Section::Discs) => LINE_DISCS,
-            Self::Section(Section::Agents) => LINE_AGENTS,
-            Self::Section(Section::Wengines) => LINE_WENGINES,
-            Self::Export => TEXT,
+            Self::Pulls => "Pulls",
+            _ => self.name(),
         }
     }
 }
@@ -69,15 +79,55 @@ pub enum Mark {
 }
 
 impl Mark {
-    fn color(self) -> Color32 {
+    fn icon(self) -> (Icon, Color32) {
         match self {
-            Self::Arrived => SUCCESS,
-            Self::Now => AMBER,
-            Self::Next => TEXT,
-            Self::Waiting => MUTED,
-            Self::Missing => WARNING,
-            Self::Failed => ERROR,
+            Self::Arrived => (Icon::CircleCheck, SUCCESS),
+            Self::Now => (Icon::CircleDot, HEADING),
+            Self::Next => (Icon::Circle, TEXT),
+            Self::Waiting => (Icon::Circle, MUTED),
+            Self::Missing => (Icon::TriangleAlert, WARNING),
+            Self::Failed => (Icon::CircleX, ERROR),
         }
+    }
+
+    pub fn paint(self, painter: &egui::Painter, center: egui::Pos2) {
+        let (icon, color) = self.icon();
+        icon.paint(painter, center, 16.0, color);
+    }
+}
+
+/// What arrived with a stage, or how to collect it if it is missing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Detail {
+    Ranks(RarityCounts),
+    Text(String),
+}
+
+impl Detail {
+    /// The parts of the text, each with its colour. A rank nobody holds shows
+    /// a dash, not a zero.
+    fn parts(&self) -> Vec<(String, Color32)> {
+        match self {
+            Self::Text(text) => vec![(text.clone(), MUTED)],
+            Self::Ranks(counts) => [
+                ("S", counts.s, RANK_S),
+                ("   A", counts.a, RANK_A),
+                ("   B", counts.b, RANK_B),
+            ]
+            .into_iter()
+            .flat_map(|(letter, count, color)| {
+                let count = match count {
+                    0 => " –".to_owned(),
+                    count => format!(" {}", grouped(count)),
+                };
+                [(letter.to_owned(), color), (count, MUTED)]
+            })
+            .collect(),
+        }
+    }
+
+    fn text(&self) -> String {
+        self.parts().into_iter().map(|(text, _)| text).collect()
     }
 }
 
@@ -87,8 +137,7 @@ pub struct Row {
     pub status: &'static str,
     pub(super) arrival: Option<super::Arrival>,
     pub count: Option<usize>,
-    /// What arrived with this stage, or how to collect it if it is missing.
-    pub detail: Option<String>,
+    pub detail: Option<Detail>,
 }
 
 impl Row {
@@ -104,21 +153,17 @@ impl Row {
         (1.0 - progress).powi(3)
     }
 
-    fn status_text(&self, with_time: bool) -> String {
-        match (with_time, self.arrival) {
-            (true, Some(arrival)) => format!("{} {}", self.status, arrival.at.format("%H:%M")),
-            _ => self.status.to_owned(),
-        }
-    }
-
     /// The row as one sentence, for screen readers and hover.
     fn spoken(&self) -> String {
-        let mut text = format!("{}: {}", self.stop.name(), self.status_text(true));
+        let mut text = format!("{}: {}", self.stop.name(), self.status);
+        if let Some(arrival) = self.arrival {
+            text.push_str(&format!(" {}", arrival.at.format("%H:%M")));
+        }
         if let Some(count) = self.count {
             text.push_str(&format!(", {}", grouped(count)));
         }
         if let Some(detail) = &self.detail {
-            text.push_str(&format!(". {detail}"));
+            text.push_str(&format!(". {}", detail.text()));
         }
         text
     }
@@ -185,92 +230,49 @@ impl Figures {
 /// How the board is set at the two window widths.
 #[derive(Clone, Copy)]
 pub struct Metrics {
-    row_height: f32,
-    font_size: f32,
-    status_width: f32,
-    /// Column headings and a Time column, when the width also allows it.
-    full: bool,
+    step_height: f32,
+    section_height: f32,
+    /// The size of a section's line.
+    display: f32,
+    /// The details start here, in one column.
+    detail_left: f32,
+    detail_size: f32,
 }
 
 impl Metrics {
     pub const WIDE: Self = Self {
-        row_height: 34.0,
-        font_size: 19.0,
-        status_width: 172.0,
-        full: true,
+        step_height: 36.0,
+        section_height: 50.0,
+        display: 30.0,
+        detail_left: 208.0,
+        detail_size: 14.0,
     };
     pub const COMPACT: Self = Self {
-        row_height: 25.0,
-        font_size: 16.0,
-        status_width: 146.0,
-        full: false,
+        step_height: 30.0,
+        section_height: 42.0,
+        display: 26.0,
+        detail_left: 140.0,
+        detail_size: 13.0,
     };
 }
 
-/// The dash in the Time column of a stage that has not arrived.
-const NO_TIME: Color32 = Color32::from_rgb(64, 68, 76);
-const TIME_WIDTH: f32 = 76.0;
-const COUNT_WIDTH: f32 = 84.0;
-const COLUMN_GAP: f32 = 20.0;
-/// The stage column keeps at least this much before the Time column appears.
-const STAGE_MIN_WIDTH: f32 = 330.0;
+/// The mark, the words and the time at the right edge of a row.
+const STATUS_WIDTH: f32 = 130.0;
 /// How long an arriving row stays lit.
 const SETTLE_SECONDS: f64 = 0.9;
-/// Amber over a row the moment it arrives, as a share of full strength.
-const ARRIVAL_WASH: f32 = 0.22;
 
-struct Columns {
-    time: Option<f32>,
-    stage: f32,
-    count_right: f32,
-    status: f32,
-}
-
-impl Columns {
-    fn new(rect: Rect, metrics: Metrics) -> Self {
-        let status = rect.right() - metrics.status_width;
-        let count_right = status - COLUMN_GAP;
-        let stage_width = count_right - COUNT_WIDTH - rect.left();
-        let time =
-            (metrics.full && stage_width - TIME_WIDTH >= STAGE_MIN_WIDTH).then_some(rect.left());
-        Self {
-            time,
-            stage: rect.left() + if time.is_some() { TIME_WIDTH } else { 0.0 },
-            count_right,
-            status,
-        }
-    }
-}
-
-/// Draw the board. A fresh arrival glows briefly and settles.
-pub fn show(ui: &mut egui::Ui, rows: &[Row; Stop::ALL.len()], metrics: Metrics) {
+/// Draw the board. A fresh arrival is lit briefly and settles.
+pub fn show(ui: &mut egui::Ui, rows: &[Row], metrics: Metrics) {
     let width = ui.available_width();
     ui.spacing_mut().item_spacing.y = 0.0;
-    let outer = Rect::from_min_size(ui.cursor().min, vec2(width, 0.0));
-    let columns = Columns::new(outer, metrics);
-    if metrics.full {
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), egui::Sense::hover());
-        let heading = |text: &str, x: f32, align: egui::Align2| {
-            let galley = egui::WidgetText::from(caps(text)).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                egui::TextStyle::Small,
-            );
-            let anchor = align.anchor_size(pos2(x, rect.top() + 2.0), galley.size());
-            ui.painter().galley(anchor.min, galley, MUTED);
-        };
-        if let Some(time) = columns.time {
-            heading("Time", time, egui::Align2::LEFT_TOP);
-        }
-        heading("Stage", columns.stage, egui::Align2::LEFT_TOP);
-        heading("Count", columns.count_right, egui::Align2::RIGHT_TOP);
-        heading("Status", columns.status, egui::Align2::LEFT_TOP);
-    }
     let now = ui.input(|input| input.time);
     for row in rows {
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(width, metrics.row_height), egui::Sense::hover());
+        let height = if row.stop.counts() {
+            metrics.section_height
+        } else {
+            metrics.step_height
+        };
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
         let spoken = row.spoken();
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, spoken.as_str()));
@@ -278,105 +280,86 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row; Stop::ALL.len()], metrics: Metrics) 
             continue;
         }
         let glow = row.glow(now);
-        // The only amber field on the plate: a row the moment it arrives.
         if glow > 0.0 {
             ui.ctx().request_repaint();
             ui.painter()
-                .rect_filled(rect, 0.0, AMBER.gamma_multiply(ARRIVAL_WASH * glow));
+                .rect_filled(rect, 0.0, ACCENT.gamma_multiply(glow));
         }
-        ui.painter()
-            .hline(rect.x_range(), rect.top(), Stroke::new(1.0, ROW_RULE));
-        let truncated = paint_row(ui, rect, row, &columns, metrics);
+        let rule = Stroke::new(1.0, BORDER);
+        ui.painter().hline(rect.x_range(), rect.top(), rule);
+        if row.stop == Stop::Export {
+            ui.painter().hline(rect.x_range(), rect.bottom(), rule);
+        }
+        let truncated = paint_row(ui.painter(), rect, row, metrics);
         if truncated && let Some(detail) = &row.detail {
-            response.on_hover_text(detail);
+            response.on_hover_text(detail.text());
         }
     }
 }
 
 /// Paint one row; returns whether its detail text had to be cut short.
-fn paint_row(ui: &egui::Ui, rect: Rect, row: &Row, columns: &Columns, metrics: Metrics) -> bool {
-    let painter = ui.painter();
-    let font = board_font(metrics.font_size);
+fn paint_row(painter: &egui::Painter, rect: Rect, row: &Row, metrics: Metrics) -> bool {
     let center_y = rect.center().y;
-    let text = |content: &str, font: FontId, color: Color32| {
-        painter.layout_no_wrap(content.to_owned(), font, color)
+    let place = |x: f32, galley: Arc<egui::Galley>| {
+        let origin = pos2(x, center_y - galley.size().y * 0.5);
+        painter.galley(origin, galley, TEXT);
     };
-    let left_centered =
-        |x: f32, galley: &Arc<egui::Galley>| pos2(x, center_y - galley.size().y * 0.5);
-
-    if let Some(time) = columns.time {
-        match row.arrival {
-            Some(arrival) => Figures::new(
-                painter,
-                &arrival.at.format("%H:%M").to_string(),
-                font.clone(),
-                AMBER,
-            )
-            .paint(painter, time, center_y),
-            None => {
-                let color = if row.mark == Mark::Now {
-                    AMBER
-                } else {
-                    NO_TIME
-                };
-                painter.hline(time..=time + 18.0, center_y, Stroke::new(1.5, color));
-            }
+    let line = |parts: Vec<(String, Color32)>, font: FontId| {
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        for (text, color) in parts {
+            job.append(&text, 0.0, egui::TextFormat::simple(font.clone(), color));
         }
-    }
-
-    // The line colour, then the stage name, then what arrived.
-    let bar_height = (metrics.font_size * 0.95).round();
-    painter.rect_filled(
-        Rect::from_center_size(pos2(columns.stage + 2.0, center_y), vec2(4.0, bar_height)),
-        1.0,
-        row.stop.line(),
-    );
-    let name_color = if row.mark == Mark::Waiting {
-        MUTED
-    } else {
-        TEXT
+        job
     };
-    let name = text(row.stop.name(), font.clone(), name_color);
-    let name_left = columns.stage + 16.0;
-    painter.galley(left_centered(name_left, &name), name.clone(), name_color);
 
-    let count = row
-        .count
-        .map(|count| Figures::new(painter, &grouped(count), font.clone(), AMBER));
-    let count_width = count.as_ref().map_or(0.0, |figures| figures.size.x);
-    if let Some(count) = &count {
-        count.paint(painter, columns.count_right - count_width, center_y);
-    }
+    let name = row.stop.name().to_owned();
+    let name = match row.count {
+        // What is known is bright, and the words around it are quiet.
+        Some(count) => line(
+            vec![
+                (grouped(count), HEADING),
+                (format!(" {}", row.stop.counted()), MUTED),
+            ],
+            display_font(metrics.display),
+        ),
+        None if row.stop.counts() => line(vec![(name, MUTED)], display_font(metrics.display)),
+        None if row.mark == Mark::Waiting => line(vec![(name, MUTED)], medium_font(15.0)),
+        None => line(vec![(name, HEADING)], semibold_font(15.0)),
+    };
+    let name = painter.layout_job(name);
+    let name_width = name.size().x;
+    place(rect.left(), name);
 
+    let status_left = rect.right() - STATUS_WIDTH;
     let mut truncated = false;
     if let Some(detail) = &row.detail {
-        let detail_left = name_left + name.size().x + 16.0;
-        let room = columns.count_right - count_width - 14.0 - detail_left;
+        let left = rect.left() + metrics.detail_left.max(name_width + 14.0);
+        let room = status_left - 14.0 - left;
         if room >= 48.0 {
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                detail.clone(),
-                FontId::proportional(13.0),
-                MUTED,
-            );
+            let mut job = line(detail.parts(), text_font(metrics.detail_size));
             job.wrap = egui::text::TextWrapping::truncate_at_width(room);
             let galley = painter.layout_job(job);
             truncated = galley.elided;
-            let origin = pos2(detail_left, center_y - galley.size().y * 0.5);
-            painter.galley(origin, galley, MUTED);
+            place(left, galley);
         } else {
             truncated = true;
         }
     }
 
-    let color = row.mark.color();
-    paint_mark(
-        painter,
-        pos2(columns.status + 7.0, center_y),
-        (metrics.font_size * 0.29).round(),
-        row.mark,
-    );
-    let status = text(&row.status_text(columns.time.is_none()), font, color);
-    painter.galley(left_centered(columns.status + 24.0, &status), status, color);
+    row.mark.paint(painter, pos2(status_left + 8.0, center_y));
+    let color = match row.mark {
+        Mark::Now => HEADING,
+        Mark::Waiting => MUTED,
+        _ => TEXT,
+    };
+    let status = line(vec![(row.status.to_owned(), color)], text_font(14.0));
+    place(status_left + 23.0, painter.layout_job(status));
+    if let Some(arrival) = row.arrival {
+        let time = arrival.at.format("%H:%M").to_string();
+        let time = Figures::new(painter, &time, text_font(14.0), MUTED);
+        time.paint(painter, rect.right() - time.size.x, center_y);
+    }
     truncated
 }
 
@@ -395,45 +378,6 @@ pub fn figures_label(
     let spoken = format!("{name}: {text}");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, spoken.as_str()));
     response
-}
-
-/// The state as a shape, so it never depends on colour or on a font's symbols.
-pub fn paint_mark(painter: &egui::Painter, center: Pos2, radius: f32, mark: Mark) {
-    let color = mark.color();
-    let outline = Stroke::new(1.6, color);
-    match mark {
-        Mark::Arrived => {
-            painter.circle_filled(center, radius, color);
-        }
-        Mark::Now => {
-            painter.circle_stroke(center, radius - 0.8, outline);
-            let half: Vec<Pos2> = (0..=16)
-                .map(|step| {
-                    let angle =
-                        std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (step as f32 / 16.0);
-                    center + (radius - 0.8) * vec2(angle.cos(), angle.sin())
-                })
-                .collect();
-            painter.add(egui::Shape::convex_polygon(half, color, Stroke::NONE));
-        }
-        Mark::Next | Mark::Waiting => {
-            painter.circle_stroke(center, radius - 0.8, outline);
-        }
-        Mark::Missing => {
-            painter.circle_stroke(center, radius - 0.8, outline);
-            painter.hline(
-                center.x - radius * 0.45..=center.x + radius * 0.45,
-                center.y,
-                outline,
-            );
-        }
-        Mark::Failed => {
-            let arm = radius * 0.85;
-            let stroke = Stroke::new(2.0, color);
-            painter.line_segment([center - vec2(arm, arm), center + vec2(arm, arm)], stroke);
-            painter.line_segment([center + vec2(-arm, arm), center + vec2(arm, -arm)], stroke);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -457,10 +401,11 @@ mod tests {
             Stop::Section(Section::Discs),
             Stop::Section(Section::Agents),
             Stop::Section(Section::Wengines),
+            Stop::Pulls,
             Stop::Export,
         ];
         assert_eq!(Stop::ALL, expected);
-        assert_eq!(expected.map(Stop::index), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(expected.map(Stop::index), [0, 1, 2, 3, 4, 5, 6]);
         assert_eq!(Stop::Section(Section::Wengines).name(), "W-Engines");
     }
 
@@ -492,11 +437,16 @@ mod tests {
             status: "Arrived",
             arrival: None,
             count: Some(1284),
-            detail: Some("S 412 · A 380 · B 492".into()),
+            detail: Some(Detail::Ranks(RarityCounts {
+                s: 1412,
+                a: 380,
+                b: 0,
+            })),
         };
+        // A rank nobody holds shows a dash.
         assert_eq!(
             row.spoken(),
-            "Drive Discs: Arrived, 1,284. S 412 · A 380 · B 492"
+            "Drive Discs: Arrived, 1,284. S 1,412   A 380   B –"
         );
     }
 }

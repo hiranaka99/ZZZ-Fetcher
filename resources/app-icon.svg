@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64">
   <title>ZZZ-Fetcher app icon</title>
-  <desc>Original geometric Z monogram in warm pale ink on a matte black plate inside a Service Line Blue drive-disc ring with a live amber station node, framed in square-shouldered graphite.</desc>
-  <rect x="2" y="2" width="60" height="60" rx="10" fill="#16181c" stroke="#3a3e46" stroke-width="1.5"/>
-  <circle cx="32" cy="32" r="18.6" fill="#050506"/>
-  <path d="M 51.47 39.87 A 21 21 0 1 1 51.47 24.13" fill="none" stroke="#2b6ee0" stroke-width="4.8" stroke-linecap="butt"/>
-  <circle cx="53" cy="32" r="3.1" fill="#ffb000"/>
-  <path d="M21 20H43V25L28.2 39H43V44H21V39L35.8 25H21Z" fill="#e9e6df"/>
+  <desc>Original geometric Z monogram in warm pale ink inside a brass drive-disc ring with a pale node, framed in the warm near-black of Zenless Companion.</desc>
+  <rect x="2" y="2" width="60" height="60" rx="10" fill="#20171b" stroke="#45363d" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="18.6" fill="#100c0e"/>
+  <path d="M 51.47 39.87 A 21 21 0 1 1 51.47 24.13" fill="none" stroke="#c39a6b" stroke-width="4.8" stroke-linecap="butt"/>
+  <circle cx="53" cy="32" r="3.1" fill="#f5ece5"/>
+  <path d="M21 20H43V25L28.2 39H43V44H21V39L35.8 25H21Z" fill="#f5ece5"/>
 </svg>

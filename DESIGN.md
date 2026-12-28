@@ -1,206 +1,118 @@
 ---
 name: ZZZ-Fetcher
-description: A night-metro departure board for a live inventory capture, native on Windows
+description: The desktop half of Zenless Companion. The same dark film poster, set around one capture.
 colors:
-  board: "#050506"
-  ground: "#0b0c0e"
-  rail: "#16181c"
-  field: "#0f1013"
-  rule: "#2a2d33"
-  row-rule: "#1b1d21"
-  text: "#e9e6df"
-  muted: "#9b978e"
-  no-time: "#40444c"
-  amber: "#ffb000"
-  success: "#3ddc84"
-  error: "#ff6259"
-  warning: "#ffcb6b"
-  line: "#2b6ee0"
-  line-hover: "#4080ee"
-  line-pressed: "#215bbe"
-  on-line: "#f6f8ff"
-  line-discs: "#a070f0"
-  line-agents: "#27b5c4"
-  line-wengines: "#e2589a"
-  link: "#84b0ff"
-  button: "#1c1f24"
-  button-hover: "#262a31"
-  button-pressed: "#1a3260"
-  border: "#3a3e46"
-  border-hover: "#767c88"
-  well: "#343840"
-  well-hover: "#424751"
+  background: "#141012"
+  card: "#20171b"
+  popover: "#2a2025"
+  strip: "#100c0e"
+  accent: "#35282e"
+  border: "#45363d"
+  input: "#7b6670"
+  control: "#332a2e"
+  control-hover: "#483b41"
+  heading: "#f5ece5"
+  foreground: "#eadfd8"
+  muted-foreground: "#bfafac"
+  primary: "#c39a6b"
+  primary-foreground: "#1c1317"
+  positive: "#9cb58a"
+  destructive: "#d9786c"
+  rank-s: "#e0a457"
+  rank-a: "#c08ad0"
+  rank-b: "#7fb0d2"
 typography:
-  title:
-    fontFamily: "Bahnschrift, Segoe UI Semibold, Segoe UI, sans-serif"
-    fontSize: "22px"
-    fontWeight: 700
-  headline:
-    fontFamily: "Bahnschrift, Segoe UI Semibold, Segoe UI, sans-serif"
-    fontSize: "20px"
-    fontWeight: 600
-  heading:
-    fontFamily: "Bahnschrift, Segoe UI Semibold, Segoe UI, sans-serif"
-    fontSize: "18px"
-    fontWeight: 600
-  board-row:
-    fontFamily: "Bahnschrift, Segoe UI, sans-serif"
-    fontSize: "19px"
+  display:
+    fontFamily: "League Gothic, sans-serif"
     fontWeight: 400
-  action:
-    fontFamily: "Bahnschrift, Segoe UI Semibold, Segoe UI, sans-serif"
-    fontSize: "15px"
-    fontWeight: 600
-    letterSpacing: "0.3px"
-  button:
-    fontFamily: "Bahnschrift, Segoe UI Semibold, Segoe UI, sans-serif"
-    fontSize: "14px"
-    fontWeight: 600
-  label:
-    fontFamily: "Bahnschrift, Segoe UI Semibold, Segoe UI, sans-serif"
-    fontSize: "13px"
-    fontWeight: 600
-    letterSpacing: "0.3px"
-  caps:
-    fontFamily: "Bahnschrift, Segoe UI Semibold, Segoe UI, sans-serif"
-    fontSize: "12px"
-    fontWeight: 600
-    letterSpacing: "1.4px"
-    fontVariation: "'wght' 600, 'wdth' 87.5"
   body:
-    fontFamily: "Segoe UI, sans-serif"
-    fontSize: "14px"
-    fontWeight: 400
-    lineHeight: "20px"
-    letterSpacing: "0.08px"
+    fontFamily: "Libre Franklin, Segoe UI, sans-serif"
+    fontSize: "15px"
+    lineHeight: "22px"
   helper:
-    fontFamily: "Segoe UI, sans-serif"
-    fontSize: "13px"
-    fontWeight: 400
-    lineHeight: "18px"
-    letterSpacing: "0.08px"
+    fontFamily: "Libre Franklin, Segoe UI, sans-serif"
+    fontSize: "14px"
+    lineHeight: "20px"
   log:
     fontFamily: "Consolas, monospace"
     fontSize: "13px"
-    fontWeight: 400
 rounded:
-  bar: "1px"
-  control: "3px"
-  popup: "4px"
-spacing:
-  item-x: "8px"
-  item-y: "7px"
-  control-x: "11px"
-  control-y: "6px"
-  group: "8px"
-  section: "12px"
-  block: "18px"
-  rail-inset: "18px"
-  header-inset: "20px"
-  plate-inset: "20px"
-  plate-inset-compact: "16px"
-  column-gap: "20px"
-components:
-  header:
-    backgroundColor: "{colors.rail}"
-    textColor: "{colors.text}"
-    typography: "{typography.title}"
-    height: "52px"
-    padding: "11px 20px"
-  setup-rail:
-    backgroundColor: "{colors.rail}"
-    textColor: "{colors.text}"
-    width: "272px"
-    padding: "18px"
-  button-primary:
-    backgroundColor: "{colors.line}"
-    textColor: "{colors.on-line}"
-    typography: "{typography.action}"
-    rounded: "{rounded.control}"
-    height: "44px"
-  button-primary-hover:
-    backgroundColor: "{colors.line-hover}"
-  button-primary-inline:
-    backgroundColor: "{colors.line}"
-    textColor: "{colors.on-line}"
-    typography: "{typography.button}"
-    rounded: "{rounded.control}"
-    padding: "6px 11px"
-    height: "30px"
-  button-primary-active:
-    backgroundColor: "{colors.line-pressed}"
-  button-secondary:
-    backgroundColor: "{colors.button}"
-    textColor: "{colors.text}"
-    typography: "{typography.button}"
-    rounded: "{rounded.control}"
-    padding: "6px 11px"
-    height: "30px"
-  button-secondary-hover:
-    backgroundColor: "{colors.button-hover}"
-  button-secondary-active:
-    backgroundColor: "{colors.button-pressed}"
-  field:
-    backgroundColor: "{colors.field}"
-    textColor: "{colors.text}"
-    typography: "{typography.body}"
-    rounded: "{rounded.control}"
-    height: "30px"
-  board-plate:
-    backgroundColor: "{colors.board}"
-    textColor: "{colors.text}"
-    padding: "14px 20px 12px"
-  board-row:
-    textColor: "{colors.text}"
-    typography: "{typography.board-row}"
-    height: "34px"
-  board-row-compact:
-    height: "25px"
-  log:
-    backgroundColor: "{colors.ground}"
-    textColor: "{colors.text}"
-    typography: "{typography.log}"
-  settings-bar:
-    backgroundColor: "{colors.rail}"
-    textColor: "{colors.text}"
-    typography: "{typography.heading}"
-    padding: "11px 20px"
-  settings-view:
-    backgroundColor: "{colors.ground}"
-    textColor: "{colors.text}"
-    padding: "18px 20px"
+  sm: "4px"
+  md: "6px"
+  lg: "8px"
 ---
 
 # Design System: ZZZ-Fetcher
 
-<!-- impeccable:design-map -->
-Name: ZZZ-Fetcher
-Colors: primary: line #2b6ee0; secondary: amber #ffb000; tertiary: success #3ddc84; neutral: board #050506; primary: line-hover #4080ee; primary: line-pressed #215bbe; primary: on-line #f6f8ff (+21 more in the sidecar)
-Fonts: Bahnschrift (title, headline, heading, board-row, action, button, label, caps); Segoe UI (body, helper); Consolas (log)
-Type sizes: title 22px, headline 20px, heading 18px, board-row 19px, action 15px, button 14px, label 13px, caps 12px, body 14px, helper 13px, log 13px
-Spacing: item-x 8px, item-y 7px, control-x 11px, control-y 6px, group 8px, section 12px, block 18px, rail-inset 18px, header-inset 20px, plate-inset 20px, plate-inset-compact 16px, column-gap 20px
-Radius: bar 1px, control 3px, popup 4px
-North Star: "Last Train Board"
-Rules:
-- The Live Amber Rule. Amber marks a figure that is live or a row that is being called, and nothing else.
-- The Two Yellows Rule. A caveat is written in the paler notice yellow and never sits beside amber in a headline.
-- The Mark And Words Rule. Every state is a drawn shape plus a word: filled disc for Arrived, half-filled ring for the stage being called, open ring for Next and Waiting, ring with a bar for Not received, cross for Failed.
-- The Line Colour Rule. A stage's colour is a 4-point bar directly left of its name.
-- The Three Voices Rule. Bahnschrift announces (the board, headings, labels, buttons), Segoe UI explains (prose and what the user types, picks or ticks), Consolas records (the log).
-- The Named Face Rule. Every button label names the semibold Bahnschrift instance itself.
-- (+2 more)
-Don't:
-- Don't use amber for anything that is not a live figure or the row being called.
-- Don't tint a waiting row; the only amber field is the wash of an arrival.
-- Don't set the notice yellow beside amber in a headline.
-- Don't let colour be the only sign of a warning, a failure or an arrival.
-- Don't use pixel or dot-matrix fonts, or animate rows as split flaps.
-- Don't replace the real log with a styled stand-in, or wrap its lines.
+## Overview
+
+**North Star: "The One-Sheet."** ZZZ-Fetcher looks like a page of [Zenless Companion](https://github.com/hiranaka99/zenless-companion), the site it feeds. Its [`DESIGN.md`](https://github.com/hiranaka99/zenless-companion/blob/master/apps/zzz-frontend/DESIGN.md) decides the look. This file says how that look is set in a native egui window, and what is particular to a capture. When Companion's tokens in `apps/zzz-frontend/src/styles.css` change, change `src/gui/theme.rs` with them.
+
+Sizes are egui points, which follow Windows scaling and the app's zoom. The code is in `src/gui`: `theme.rs` has the colours and fonts, `kit.rs` the controls, `board.rs` the board, and `view.rs` and `settings_view.rs` the pages.
+
+## Colors
+
+- **Dark only.** `background` for the page, `card` for a notice, `popover` for menus, `strip` for the band with the log.
+- **Brass (`primary`) is for actions, links and focus**, never for a state. One filled brass button per view: Start capture, or Open export folder once an export is saved. Stop capture is an outline button.
+- **State colours** are only for the icon: `positive` for arrived, `rank-s` for a warning, `destructive` for an error. The words beside it stay light.
+- **Rank colours** are for the letters S, A and B.
+- Text and controls get their colour from `theme.rs`, never from a raw value.
+
+## Typography
+
+- **League Gothic** is for headings, the run's status and the counts. Not below 24, and never for labels, buttons or running text.
+- **Two tones.** In a line of League Gothic the fact is bright and the words around it are quiet: "**912** Drive Discs", "**Export saved** in 2:41".
+- **Libre Franklin** is for everything else: 15 for body, 14 for helper text, buttons and fields, and nothing below 13. Weights are 400, 500, 600 and 700 of one variable font. A button has to name its weight with `action`, because egui sets button text in the body weight.
+- **Consolas** is for the log only.
+- League Gothic, Libre Franklin and the icons are part of the app, in `resources/fonts`. Segoe UI fills in glyphs that Libre Franklin lacks.
+- Figures that tick or stack are painted in cells of one width (`Figures`), because egui cannot ask a font for tabular figures. Counts are grouped in thousands.
+- Sentence case everywhere. No small label above a heading.
+
+## Layout
+
+- The window opens at 1120 × 760 and can shrink to 760 × 640. Margins are 32, and 16 below a width of 900, where text and rows are a step smaller too.
+- **Menu:** the product name, Capture, How it works, then the versions and Settings at the far end. The open page has the light plate. Everything but Capture waits while a capture runs.
+- **Capture page:** the setup on the left (304 wide, 236 compact), the board on the right, and the log in a strip along the end. The capture button is at the bottom of the setup and never scrolls away. The board takes the height it needs and the log gets the rest, at least 150. In a window too short for both, the board scrolls.
+- Rows with thin rules between them. Never a card in a card. A card is only for a notice.
+
+## Components
+
+- **Buttons** say what they do. Primary is filled, secondary has an outline, tertiary is ghost and only used in the menu and the log. Controls are 36 high.
+- **Switches**, not checkboxes, for every on/off setting: the name, the switch at the right edge and below it what the setting does.
+- **Icons** are from Lucide, the set Companion uses. To add one, add its glyph to `resources/fonts/LucideSubset.ttf`:
+  `pyftsubset lucide.ttf --unicodes=<all codepoints in kit.rs> --output-file=LucideSubset.ttf`
+- **Notices** are one message on a card, and the icon says how serious it is.
+- **Focus** is a brass ring around the control, 3 wide.
+
+### The board
+
+Six rows, always there, in capture order: Login, Session key, Drive Discs, Agents, W-Engines, Export. The steps are plain lines. The three inventory sections are set like lines on a poster, and so is Pull history, which comes before Export when the player turned it on.
+
+- Every state is an icon and a word: a check for Arrived and Saved, a dot in a ring for the stage the capture waits on, an open ring for Next, Upcoming and Waiting, a triangle for Not received, a cross for Not saved. The arrival time is at the right edge.
+- Details appear as soon as a row has arrived and follow the inventory during Live Import: the ranks of a section or of the pulls. A saved export adds its file name, or how to collect what is missing. A rank nobody holds shows a dash. Agents show how many are at Lv. 60, because the bundled data has no Agent rank.
+- A row that has just arrived is lit with `accent` for 0.9 seconds. It is the only movement besides the switches.
+- Status and guidance are always chosen together. The sentence under the status says each instruction once. After a failure, a notice with the reason takes its place.
+- Live Import adds the address, the connected site and the update number under the board, and a notice if the inventory is out of date or the account can't be verified.
+- Assistive technology reads each row as one sentence.
+
+### The log
+
+The real transcript, never a stand-in. Lines don't wrap. The time and INFO are quiet, warnings and errors have their colour. The view keeps the newest 2000 lines and says when some are hidden. Clear view never deletes files. An empty log is one line high.
+
+### Settings
+
+One column, at most 720 wide, with a rule and a heading for each part. Changes apply at once, so there is no Save. Esc goes back to Capture, unless it only ended a text edit. Restore defaults resets everything on the page except where files are saved.
+
+### App icon
+
+A geometric Z inside an open brass drive-disc ring with a pale node, on `card`. The source is `resources/app-icon.svg`. `cargo xtask generate-icon` exports the rest.
+
+## Do's and Don'ts
+
+- Do use the game's words: Agent, W-Engine, Drive Disc.
+- Do check a change with `cargo xtask preview-ui`.
+- Don't tell states apart by colour alone.
 - Don't let an earlier export stand in for the result of the current run.
-- Don't add glow, gradients, shadows or light surfaces to the board or its surroundings.
-Components (12): Buttons, Navigation, The Board (signature), Walkthrough, Log, Settings view, App icon, Primary action, Neutral button, Filename field, Header, The board
-Map: resources/app-icon.svg
-Map: resources/app-icon.png
-Map: resources/app-icon.ico
-Map: resources/app-icon.ico.json
-Full: .impeccable/design-full.md (read a section when you need its detail)
+- Don't show Agent art. Companion has it, but the owner doesn't want it in ZZZ-Fetcher.
+- Don't add glows, gradient text, glass effects or decorative icons.
+- Don't show a made-up number. If a fact is unknown, leave it out.

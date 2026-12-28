@@ -48,6 +48,16 @@ pub fn wengine_rarity(id: u32) -> Option<Rarity> {
     }
 }
 
+/// A pull's rank, as the history server numbers them.
+pub fn pull_rarity(rank: u32) -> Option<Rarity> {
+    match rank {
+        2 => Some(Rarity::B),
+        3 => Some(Rarity::A),
+        4 => Some(Rarity::S),
+        _ => None,
+    }
+}
+
 pub fn slot_from_game(value: u32) -> Result<Slot, String> {
     match value {
         1 => Ok(Slot::One),

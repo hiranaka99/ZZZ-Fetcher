@@ -1,5 +1,6 @@
 //! The capture form: what the user typed, and whether a run can start from it.
-use super::theme::{TEXT, action, helper_text, label_row};
+use super::kit;
+use super::theme::{CONTROL_HEIGHT, TEXT, action, helper_text, medium_font};
 use crate::destinations;
 use crate::preferences::Preferences;
 use crate::run::Options;
@@ -77,27 +78,10 @@ impl PathField {
     /// changed through Browse.
     pub fn edit_filename(&mut self, ui: &mut egui::Ui, label: &str, kind: Picker, cwd: &Path) {
         let width = ui.available_width();
-        let label_id = label_row(ui, label, |_| {});
+        let label_id = kit::label(ui, label);
         self.filename_field(ui, label_id, width, label, kind);
         let width = ui.available_width();
         self.folder_hint(ui, cwd, width);
-    }
-
-    /// The same field for a short strip: the folder sits beside the label
-    /// instead of taking a line of its own.
-    pub fn edit_filename_inline(
-        &mut self,
-        ui: &mut egui::Ui,
-        label: &str,
-        kind: Picker,
-        cwd: &Path,
-    ) {
-        let width = ui.available_width();
-        let label_id = label_row(ui, label, |ui| {
-            let room = ui.available_width();
-            self.folder_hint(ui, cwd, room);
-        });
-        self.filename_field(ui, label_id, width, label, kind);
     }
 
     fn filename_field(
@@ -111,8 +95,8 @@ impl PathField {
         let browse = with_browse_button(ui, width, |ui, width| {
             let response = ui
                 .add_sized(
-                    [width, 30.0],
-                    egui::TextEdit::singleline(&mut self.filename).desired_width(width),
+                    [width, CONTROL_HEIGHT],
+                    kit::text_field(&mut self.filename).desired_width(width),
                 )
                 .labelled_by(label_id)
                 .on_hover_text(&self.filename);
@@ -193,7 +177,7 @@ fn with_browse_button(
     ui.horizontal(|ui| {
         let button_width = ui
             .painter()
-            .layout_no_wrap(BROWSE.into(), super::theme::label_font(14.0), TEXT)
+            .layout_no_wrap(BROWSE.into(), medium_font(14.0), TEXT)
             .size()
             .x
             + ui.spacing().button_padding.x * 2.0;

@@ -10,6 +10,7 @@
 
 use crate::account_data::accepted;
 use crate::data::{ExtractionError, Fields};
+use crate::export::RarityCounts;
 use crate::pipeline::Pipeline;
 use crate::saved_pulls::SavedPulls;
 use crate::wire::Message;
@@ -152,6 +153,8 @@ pub struct Collector {
     server: Server,
     capture_session: u64,
     status: Status,
+    /// The ranks of the pulls counted in `Status::Done`.
+    ranks: Option<RarityCounts>,
     job: Option<Job>,
 }
 
@@ -180,12 +183,17 @@ impl Collector {
             server,
             capture_session: 0,
             status,
+            ranks: None,
             job: None,
         }
     }
 
     pub fn status(&self) -> Status {
         self.status
+    }
+
+    pub fn ranks(&self) -> Option<RarityCounts> {
+        self.ranks
     }
 
     /// Start on a key the pipeline has received and hand it the pulls that
@@ -198,6 +206,7 @@ impl Collector {
             // The pipeline dropped the previous login's pulls along with the rest.
             self.capture_session = pipeline.capture_session_number();
             self.job = None;
+            self.ranks = None;
             self.status = Status::Waiting;
         }
         if let Some(key) = pipeline.take_history_key()
@@ -251,6 +260,7 @@ impl Collector {
         match spawned {
             Ok(_) => {
                 tracing::info!("Search History opened; asking HoYoverse for the pull history");
+                self.ranks = None;
                 self.status = Status::Fetching { pulls: 0 };
                 self.job = Some(Job {
                     events,
@@ -289,6 +299,9 @@ impl Collector {
                         let saved = pipeline.saved_pulls().map(Arc::as_ref);
                         let channels = pipeline.account_data().pulls(saved);
                         let pulls = channels.values().map(|channel| channel.pulls.len()).sum();
+                        self.ranks = RarityCounts::of_pulls(
+                            channels.values().flat_map(|channel| &channel.pulls),
+                        );
                         Status::Done {
                             pulls,
                             new: saved.map_or(pulls, |saved| saved.count_new(&channels)),

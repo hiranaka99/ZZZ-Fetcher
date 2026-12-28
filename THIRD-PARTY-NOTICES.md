@@ -1,9 +1,9 @@
 # Third-party notices
 
-ZZZ-Fetcher bundles material from the projects below. Each is distributed under
-the MIT License; the full license text is reproduced once at the end of this
-file, and the copyright notice of each project applies to the material taken
-from it. Pinned revisions are recorded in [`assets/lock.json`](assets/lock.json).
+ZZZ-Fetcher bundles material from the projects below. Unless a section says
+otherwise, each is distributed under the MIT License; the full license text is
+reproduced once at the end of this file, and the copyright notice of each
+project applies to the material taken from it. Pinned revisions are recorded in [`assets/lock.json`](assets/lock.json).
 
 ## zzz_packet_capture
 
@@ -28,6 +28,16 @@ from it. Pinned revisions are recorded in [`assets/lock.json`](assets/lock.json)
 - Used for: the vendored crate in `vendor/pktmon`, which keeps its own
   [`LICENSE`](vendor/pktmon/LICENSE); local patches are listed in
   [`ZZZ-FETCHER-PATCHES.md`](vendor/pktmon/ZZZ-FETCHER-PATCHES.md).
+
+## Fonts and icons
+
+- League Gothic, <https://github.com/theleagueof/league-gothic>, and Libre
+  Franklin, <https://github.com/googlefonts/Libre-Franklin>, under the SIL Open
+  Font License 1.1: [League Gothic](resources/fonts/LeagueGothic-OFL.txt),
+  [Libre Franklin](resources/fonts/LibreFranklin-OFL.txt).
+- Lucide, <https://lucide.dev>, under the
+  [ISC License](resources/fonts/Lucide-LICENSE.txt). The app holds only the
+  icons it uses.
 
 ## MIT License
 

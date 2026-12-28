@@ -145,7 +145,7 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
             Err(e) => {
                 return Completion {
                     result: Err(format!(
-                        "Couldn’t open the log file. Choose a writable folder in More settings. {e}"
+                        "Couldn’t open the log file. Choose a writable folder in Settings. {e}"
                     )),
                     log_error: None,
                 };

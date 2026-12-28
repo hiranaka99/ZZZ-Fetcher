@@ -17,7 +17,7 @@ and save it in a folder you can write to. The app runs on its own without instal
 > read your inventory. If you’re already playing, return to the login screen first.
 
 1. **Open ZZZ-Fetcher.** Double-click the executable and approve the Windows prompt.
-   On first launch, select **Got it** after the walkthrough.
+   On first launch, read **How it works**, then select **Go to capture**.
 2. **Choose where to save.** Leave **Region** on **Auto-detect**. By default,
    the app saves `zzz_export.json` beside the executable. Use **Browse…** to change it.
 3. **Click Start capture.** Wait for **Ready for game login**, then log in to the game.
@@ -29,22 +29,22 @@ and save it in a folder you can write to. The app runs on its own without instal
    In [Zenless Companion](https://hiranaka99.github.io/zenless-companion/), go to
    **Settings → Upload** and select the JSON file.
 
-To skip step 3 next time, tick **More settings → Start capture when the app
-opens** and open the app with the game at its login screen. Tick **Close
+To skip step 3 next time, turn on **Start capture when the app opens** in the
+app’s **Settings** and open the app with the game at its login screen. Turn on **Close
 ZZZ-Fetcher when the game closes** too and the app stops, saves and closes once you quit the
 game. To also open it automatically with the game, see
 [Start and close with the game](docs/reference.md#start-and-close-with-the-game).
 
 ## Live Import (optional)
 
-Tick **Live Import** in the setup panel to stream your inventory to Zenless
+Turn on **Live Import** on the left to stream your inventory to Zenless
 Companion over `ws://127.0.0.1:23314/ws`. The app remembers your choice.
 The [hosted optimizer](https://hiranaka99.github.io/zenless-companion/) and local
 copies at `http://localhost:4200` and `http://localhost:4300` can connect
 without extra settings. For another site, open the app with
 `--gui --allow-origin https://optimizer.example`.
 
-1. **Leave the game at its login screen**, tick **Live Import**, and click **Start capture**.
+1. **Leave the game at its login screen**, turn on **Live Import**, and click **Start capture**.
 2. **Open [Zenless Companion](https://hiranaka99.github.io/zenless-companion/)**
    and enable Live Import (you can connect before or after logging into the game).
 3. **Log in to the game.** Drive Discs, Agents, and W-Engines arrive automatically
@@ -77,7 +77,7 @@ without extra settings. For another site, open the app with
 
 ## Pull history (optional)
 
-Tick **More settings → Save pull history** to add your pulls to the saved file.
+Turn on **Save pull history** in the app’s **Settings** to add your pulls to the saved file.
 It’s off by default, and the app remembers your choice.
 
 1. Start a capture and log in as usual.
@@ -114,7 +114,7 @@ continue the pulls in a file, the app first copies that file to
 | **Login** stays pending | Return to the login screen. Start a new capture and wait for the app’s login prompt before entering the game. |
 | **Login** arrived but **Session key** is pending | Return to the login screen, start a new capture, then log in again. If it keeps happening, open the app with `--gui --brute-window 60` to [widen the key search](docs/reference.md#command-line). |
 | A section says **Not received** | Return to the login screen, start a new capture, then log in again. Stopping early can save a partial export. |
-| The app can’t save a file | Choose an existing writable folder with **Browse…**. Check the **Log file** under **More settings → Troubleshooting** too. |
+| The app can’t save a file | Choose an existing writable folder with **Browse…**. Check the **Log file** in the app’s **Settings** too. |
 | Live Import says **Out of date** | Return to the login screen and log in again so a new capture session collects a fresh snapshot. |
 | Live Import **needs an app update** | The game has an Agent, W-Engine or Drive Disc set this version doesn't know, often right after a game patch. Install the [latest release](https://github.com/hiranaka99/ZZZ-Fetcher/releases/latest), then start a new capture and log in again. If you already have it, wait for the next release. Until then, turn off **Live Import** and run a standard file export, which skips unknown items. |
 | Fetcher is connected but gear hasn't updated | Check **Settings → Live Import** in the optimizer. Complete any pending review and select the linked database. Adding a separate copy leaves the old item in place. |

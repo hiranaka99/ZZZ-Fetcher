@@ -2,10 +2,11 @@
 use super::board::Stop;
 use super::theme::{MUTED, TEXT, WARNING};
 use super::worker::{self, Completion, Worker};
-use super::{Arrival, Desktop, MIN_WINDOW_SIZE, Run};
+use super::{Arrival, Desktop, MIN_WINDOW_SIZE, Page, Run};
 use crate::export::{Breakdown, RarityCounts, UnknownItem, UnknownItems};
 use crate::inventory::{LiveHealth, OutOfDateReason, PerSection, Section};
 use crate::pipeline::{CaptureSnapshot, CaptureStage, LiveSnapshot};
+use crate::pull_history::Status;
 use crate::run::{CaptureEnd, RunError, RunReport};
 use crate::update_notice;
 use chrono::{DateTime, Local, TimeZone as _};
@@ -41,6 +42,42 @@ pub fn capture_when_settled(ctx: &egui::Context) {
     }
 }
 
+/// Play the input named by `ZZZ_FETCHER_REVIEW_INPUT`: "x,y" clicks there, and
+/// "tab N" moves the keyboard focus N times.
+pub fn play_input(ctx: &egui::Context, input: &mut egui::RawInput) {
+    let Ok(wanted) = std::env::var("ZZZ_FETCHER_REVIEW_INPUT") else {
+        return;
+    };
+    let frame = ctx.cumulative_frame_nr();
+    if let Some(times) = wanted.strip_prefix("tab ") {
+        if times
+            .parse::<u64>()
+            .is_ok_and(|times| (2..2 + times).contains(&frame))
+        {
+            input.events.push(egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+    } else if let Some((x, y)) = wanted.split_once(',')
+        && let (Ok(x), Ok(y)) = (x.parse(), y.parse())
+    {
+        let pos = egui::pos2(x, y);
+        input.events.push(egui::Event::PointerMoved(pos));
+        if frame == 3 || frame == 4 {
+            input.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: frame == 3,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+    }
+}
+
 fn write_png(output: impl Write, image: &egui::ColorImage) -> Result<(), png::EncodingError> {
     let width = u32::try_from(image.width()).expect("preview width fits PNG");
     let height = u32::try_from(image.height()).expect("preview height fits PNG");
@@ -63,17 +100,22 @@ const INVENTORY: PerSection<usize> = PerSection {
     wengines: 118,
 };
 const BREAKDOWN: Breakdown = Breakdown {
-    discs: RarityCounts {
+    discs: Some(RarityCounts {
         s: 412,
         a: 380,
         b: 120,
-    },
+    }),
     wengines: Some(RarityCounts {
         s: 21,
         a: 64,
         b: 33,
     }),
     agents_at_max_level: 12,
+    pulls: Some(RarityCounts {
+        s: 26,
+        a: 173,
+        b: 1247,
+    }),
 };
 
 /// Events in the form the window's log really shows them.
@@ -103,7 +145,7 @@ fn arrival_minute(stop: Stop) -> u32 {
         Stop::Login | Stop::SessionKey => 2,
         Stop::Section(Section::Discs) => 3,
         Stop::Section(Section::Wengines) => 4,
-        Stop::Section(Section::Agents) | Stop::Export => 5,
+        Stop::Section(Section::Agents) | Stop::Pulls | Stop::Export => 5,
     }
 }
 
@@ -118,12 +160,15 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
     {
         ctx.set_zoom_factor(zoom);
     }
-    desktop.version_label.push_str(" · synthetic preview");
     // Previews never start a real capture.
     desktop.start_pending = false;
     // Previews never read or write the real first-run marker.
-    desktop.walkthrough_read = true;
-    desktop.walkthrough_open = state == "first-run";
+    desktop.guide_read = true;
+    desktop.page = if state == "first-run" {
+        Page::Guide
+    } else {
+        Page::Capture
+    };
     desktop.frozen_clock = Some(evening(5));
     let ran = |desktop: &mut Desktop, lines: usize| {
         desktop.run_number = 3;
@@ -188,7 +233,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     },
                     sections,
                     live: None,
-                    pull_history: None,
+                    ..CaptureSnapshot::default()
                 },
             );
             desktop.arrivals[Stop::Export.index()] = Some(Arrival {
@@ -205,10 +250,10 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                 out: desktop.cwd.join("example-export.json"),
                 exported,
                 breakdown: Breakdown {
-                    discs: RarityCounts {
-                        s: BREAKDOWN.discs.s + exported.discs - INVENTORY.discs,
-                        ..BREAKDOWN.discs
-                    },
+                    discs: BREAKDOWN.discs.map(|discs| RarityCounts {
+                        s: discs.s + exported.discs - INVENTORY.discs,
+                        ..discs
+                    }),
                     agents_at_max_level: if partial {
                         0
                     } else {
@@ -254,8 +299,9 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     agents: None,
                     ..INVENTORY.map(Some)
                 },
+                breakdown: BREAKDOWN,
                 live: None,
-                pull_history: None,
+                ..CaptureSnapshot::default()
             };
             reached(&mut desktop, progress.clone());
             if state == "arriving"
@@ -278,6 +324,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                 capture_session: 1,
                 stage: CaptureStage::Complete,
                 sections: INVENTORY.map(Some),
+                breakdown: BREAKDOWN,
                 live: Some(LiveSnapshot {
                     endpoint: "ws://127.0.0.1:23314/ws".into(),
                     health: LiveHealth::OutOfDate {
@@ -289,7 +336,7 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     published_seq: 0,
                     has_backup_candidate: state == "unknown-items-playing",
                 }),
-                pull_history: None,
+                ..CaptureSnapshot::default()
             };
             desktop.settings.options.live_import = true;
             desktop.run_live_import = true;
@@ -303,22 +350,36 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
         // The gear is in and the capture waits for the player.
         "pull-history" => {
             ran(&mut desktop, 9);
+            desktop.run_pull_history = true;
             let progress = CaptureSnapshot {
                 capture_session: 1,
                 stage: CaptureStage::Complete,
                 sections: INVENTORY.map(Some),
+                breakdown: BREAKDOWN,
                 live: None,
-                pull_history: Some(crate::pull_history::Status::Waiting),
+                pull_history: Some(Status::Waiting),
             };
             reached(&mut desktop, progress.clone());
             active(&mut desktop, progress);
         }
-        "live" => {
+        "live" | "live-waiting" => {
             ran(&mut desktop, 9);
+            let pull_history = if state == "live" {
+                desktop
+                    .log
+                    .push("21:05:41  INFO Received 1,446 pulls.".into(), TEXT);
+                Status::Done {
+                    pulls: 1446,
+                    new: 1446,
+                }
+            } else {
+                Status::Waiting
+            };
             let progress = CaptureSnapshot {
                 capture_session: 1,
                 stage: CaptureStage::Complete,
                 sections: INVENTORY.map(Some),
+                breakdown: BREAKDOWN,
                 live: Some(LiveSnapshot {
                     endpoint: "ws://127.0.0.1:23314/ws".into(),
                     health: LiveHealth::Live,
@@ -327,18 +388,19 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                     published_seq: 3,
                     has_backup_candidate: true,
                 }),
-                pull_history: None,
+                pull_history: Some(pull_history),
             };
             desktop.settings.options.live_import = true;
             desktop.run_live_import = true;
+            desktop.run_pull_history = true;
             reached(&mut desktop, progress.clone());
             active(&mut desktop, progress);
         }
-        "settings" => desktop.settings_open = true,
+        "settings" => desktop.page = Page::Settings,
         // Everything the view can add at once: a recording that cannot be
         // created, a warning, and the limits Live Import does not use.
         "settings-problems" => {
-            desktop.settings_open = true;
+            desktop.page = Page::Settings;
             desktop.settings.options.live_import = true;
             desktop.settings.record = true;
             desktop

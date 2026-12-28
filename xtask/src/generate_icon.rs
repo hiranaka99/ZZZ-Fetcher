@@ -6,7 +6,7 @@ use std::path::Path;
 
 const SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 const SOURCE_REL: &str = "resources/app-icon.svg";
-const PROVENANCE: &str = "Original ZZZ-Fetcher geometric Z monogram inside a Service Line Blue drive-disc ring with a live amber node on a matte black plate and graphite rail housing, authored as resources/app-icon.svg. No external artwork or font glyphs.";
+const PROVENANCE: &str = "Original ZZZ-Fetcher geometric Z monogram inside a brass drive-disc ring with a pale node, on the warm near-black of Zenless Companion, authored as resources/app-icon.svg. No external artwork or font glyphs.";
 
 #[derive(Serialize)]
 struct IconMetadata {
