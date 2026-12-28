@@ -1,5 +1,21 @@
 # Changelog
 
+## version 1.9.0
+
+- New **More settings → Save pull history** setting, off by default, or
+  `--pull-history` from the command line. Open **Search History** in the game
+  during a capture, and the app adds your pulls to the saved file. This is the
+  only feature that contacts a server: it asks HoYoverse for your pulls with the
+  temporary access key the game receives, which is never saved or logged.
+- Pulls already in the saved file stay there, also once HoYoverse no longer lists
+  them, and later captures only read the new ones. If replacing the file would
+  lose pulls, the app first copies it to `<name>-old-pulls.json`.
+- The saved file now also has account data: item and currency counts, Bangboo,
+  signal channels with the pulls left until a guaranteed rank, your Inter-Knot
+  level and when you obtained each Agent.
+- Live Import sends the account data and pull history to Zenless Optimizer
+  versions that ask for them. Older versions keep syncing gear as before.
+
 ## version 1.8.0
 
 - **More settings** now opens a settings view that fills the window instead of
