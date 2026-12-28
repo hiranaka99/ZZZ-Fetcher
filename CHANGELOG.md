@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- New look that matches the redesigned Zenless Companion: the same colours, type
+  and controls. **Capture**, **How it works** and **Settings** are now
+  pages in a menu at the top, and the log runs along the bottom of the window.
+- **More settings** is now **Settings**. Every on/off setting is a switch, and what
+  it does is written below it instead of shown on hover. **Live Import** is still
+  on the capture page.
+- The S, A and B ranks and the number of Agents at Lv. 60 now show during a capture,
+  not only after it. With Live Import they update as you play.
+- With **Save pull history** on, the board has a row for it: how many pulls arrived
+  and their ranks, or that the capture is waiting for you to open Search History.
+- The app icon has the new colours. The clock in the header is gone; each stage
+  still shows when it arrived.
 - Zenless Optimizer is now
   [Zenless Companion](https://hiranaka99.github.io/zenless-companion/). The app
   and its guide use the new name and address. The saved file and Live Import are

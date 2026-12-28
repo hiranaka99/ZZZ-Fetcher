@@ -1,4 +1,5 @@
 //! The transcript: a bounded, virtualized, horizontally scrollable log.
+use super::kit;
 use super::log_sink::LogEvent;
 use super::theme::{ERROR, LOG_FONT_SIZE, MUTED, TEXT, WARNING, action};
 use crate::pipeline::CaptureSnapshot;
@@ -175,15 +176,17 @@ impl LogView {
         self.jump_to_tail = true;
     }
 
-    /// Auto-scroll, clear and copy controls, added from the right edge inward
-    /// so they read Copy log, Clear view, Auto-scroll.
-    pub fn controls(&mut self, ui: &mut egui::Ui) {
-        let has_lines = !self.is_empty();
-        if ui.checkbox(&mut self.follow, "Auto-scroll").changed() && self.follow {
+    /// Whether the view stays at the newest line.
+    pub fn follow_switch(&mut self, ui: &mut egui::Ui) {
+        if kit::switch_inline(ui, &mut self.follow, "Auto-scroll").clicked() && self.follow {
             self.jump_to_tail = true;
         }
+    }
+
+    /// Clear and copy, added from the right edge inward.
+    pub fn actions(&mut self, ui: &mut egui::Ui) {
         if ui
-            .add_enabled(has_lines, egui::Button::new(action("Clear view")))
+            .button(action("Clear view"))
             .on_hover_text("Clears the displayed lines. Your log file and exports are kept.")
             .clicked()
         {
@@ -194,7 +197,7 @@ impl LogView {
             };
         }
         if ui
-            .add_enabled(has_lines, egui::Button::new(action("Copy log")))
+            .button(action("Copy log"))
             .on_hover_text(
                 "Copy the messages in this view. The log file also includes technical details.",
             )

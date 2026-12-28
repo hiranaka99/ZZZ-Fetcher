@@ -18,6 +18,8 @@ struct PreviewCase {
     state: &'static str,
     size: &'static str,
     zoom: &'static str,
+    /// What the preview clicks or focuses before the picture; see `play_input`.
+    input: &'static str,
 }
 
 const fn desktop(name: &'static str, state: &'static str) -> PreviewCase {
@@ -26,6 +28,7 @@ const fn desktop(name: &'static str, state: &'static str) -> PreviewCase {
         state,
         size: "1120x760",
         zoom: "1",
+        input: "",
     }
 }
 
@@ -35,6 +38,7 @@ const fn compact(name: &'static str, state: &'static str) -> PreviewCase {
         state,
         size: "760x640",
         zoom: "1",
+        input: "",
     }
 }
 
@@ -48,10 +52,8 @@ const CASES: &[PreviewCase] = &[
     desktop("desktop-partial", "partial"),
     desktop("desktop-error", "error"),
     PreviewCase {
-        name: "narrow-capturing",
-        state: "capturing",
         size: "920x680",
-        zoom: "1",
+        ..desktop("narrow-capturing", "capturing")
     },
     compact("compact-first-run", "first-run"),
     compact("compact-idle", "idle"),
@@ -62,11 +64,20 @@ const CASES: &[PreviewCase] = &[
     compact("compact-settings-problems", "settings-problems"),
     compact("compact-error", "error"),
     desktop("desktop-live", "live"),
+    compact("compact-live", "live-waiting"),
     desktop("desktop-pull-history", "pull-history"),
     compact("compact-pull-history", "pull-history"),
     desktop("desktop-unknown-items", "unknown-items"),
     compact("compact-unknown-items", "unknown-items-playing"),
     compact("compact-unknown-items-stopped", "unknown-items-stopped"),
+    PreviewCase {
+        input: "150,120",
+        ..desktop("desktop-region-menu", "idle")
+    },
+    PreviewCase {
+        input: "tab 4",
+        ..desktop("desktop-focus", "settings")
+    },
     PreviewCase {
         zoom: "1.5",
         ..desktop("desktop-zoom", "long-path")
@@ -131,6 +142,7 @@ fn render(
         .env("ZZZ_FETCHER_REVIEW_STATE", case.state)
         .env("ZZZ_FETCHER_REVIEW_SIZE", case.size)
         .env("ZZZ_FETCHER_REVIEW_ZOOM", case.zoom)
+        .env("ZZZ_FETCHER_REVIEW_INPUT", case.input)
         .spawn()?;
     let started = Instant::now();
     loop {

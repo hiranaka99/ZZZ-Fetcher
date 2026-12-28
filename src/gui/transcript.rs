@@ -157,7 +157,7 @@ mod tests {
                 wengines: Some(0),
             },
             live: None,
-            pull_history: None,
+            ..CaptureSnapshot::default()
         };
         let (file, window) = logs(|| {
             progress(&CaptureSnapshot::default(), &waiting);

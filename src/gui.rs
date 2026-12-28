@@ -3,6 +3,7 @@
 mod board;
 mod first_run;
 mod game_watch;
+mod kit;
 mod log_sink;
 mod log_view;
 mod settings;
@@ -40,15 +41,13 @@ use log_view::LogView;
 use settings::{Settings, Validation, absolute_from};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use theme::{ERROR, GROUND, MUTED, RAIL};
+use theme::{BACKGROUND, ERROR, MUTED};
 use worker::{Completion, Worker};
 
 const MIN_WINDOW_SIZE: [f32; 2] = [760.0, 640.0];
 const DEFAULT_WINDOW_SIZE: [f32; 2] = [1120.0, 760.0];
-/// Below this width the setup rail becomes a strip above the board.
+/// Below this width everything is set a step smaller.
 const COMPACT_BELOW: f32 = 900.0;
-const HEADER_HEIGHT: f32 = 52.0;
-const RAIL_WIDTH: f32 = 272.0;
 
 pub fn launch(mut options: Options) -> Result<(), String> {
     let cwd =
@@ -113,20 +112,30 @@ struct Arrival {
     lit: Option<f64>,
 }
 
+/// What the window shows under its menu. A running capture never gives way:
+/// the menu waits until it has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Capture,
+    /// How a capture works; opens by itself until it has been read once.
+    Guide,
+    Settings,
+}
+
 struct Desktop {
     settings: Settings,
     /// Whether a capture could start from `settings`; refreshed once per frame.
     validation: Validation,
-    /// The settings view takes the capture's place; a running capture never
-    /// gives way to it.
-    settings_open: bool,
-    /// A text field in the settings view had the focus on the last frame.
-    settings_typing: bool,
+    page: Page,
+    /// A text field had the focus on the last frame.
+    typing: bool,
     cwd: PathBuf,
     version_label: String,
     run: Run,
     run_number: usize,
     run_live_import: bool,
+    /// Whether the latest run was asked for the pull history.
+    run_pull_history: bool,
     /// Where Zenless Companion may connect from during the active run.
     run_sites: String,
     /// The active run's latest progress and clock; the clock stays on screen
@@ -135,10 +144,10 @@ struct Desktop {
     elapsed: Duration,
     /// When each stage of the latest run arrived, in board order.
     arrivals: [Option<Arrival>; Stop::ALL.len()],
-    /// The walkthrough takes the board's place until it is dismissed.
-    walkthrough_open: bool,
-    /// The dismissal is already on disk and need not be written again.
-    walkthrough_read: bool,
+    /// Reading the guide is already on disk and need not be written again.
+    guide_read: bool,
+    /// How much room the board took on the last frame; the log gets the rest.
+    board_height: f32,
     /// A fixed time for renderer previews; the wall clock otherwise.
     frozen_clock: Option<DateTime<Local>>,
     log: LogView,
@@ -156,15 +165,19 @@ impl Desktop {
     fn new(options: Options, cwd: PathBuf, preferences: Preferences) -> Self {
         let settings = Settings::new(options).with_preferences(preferences);
         let start_pending = settings.start_on_launch;
-        let walkthrough_read = first_run::read();
+        let guide_read = first_run::read();
         let run_live_import = settings.options.live_import;
         Self {
             arrivals: Default::default(),
-            walkthrough_open: !walkthrough_read,
-            walkthrough_read,
+            guide_read,
+            board_height: 0.0,
             frozen_clock: None,
-            settings_open: false,
-            settings_typing: false,
+            page: if guide_read {
+                Page::Capture
+            } else {
+                Page::Guide
+            },
+            typing: false,
             settings,
             validation: Validation::default(),
             cwd,
@@ -176,6 +189,7 @@ impl Desktop {
             run: Run::Idle,
             run_number: 0,
             run_live_import,
+            run_pull_history: false,
             run_sites: String::new(),
             progress: CaptureSnapshot::default(),
             elapsed: Duration::ZERO,
@@ -196,13 +210,13 @@ impl Desktop {
         self.frozen_clock.unwrap_or_else(Local::now)
     }
 
-    /// Close the walkthrough and remember, once, that it has been read.
-    fn dismiss_walkthrough(&mut self) {
-        self.walkthrough_open = false;
-        if !self.walkthrough_read {
-            self.walkthrough_read = true;
+    /// Go to `page`, and remember once that the guide has been read.
+    fn open(&mut self, page: Page) {
+        if self.page == Page::Guide && page != Page::Guide && !self.guide_read {
+            self.guide_read = true;
             first_run::remember();
         }
+        self.page = page;
     }
 
     /// Stamp `stop` with the current time the first time it is seen arrived.
@@ -228,13 +242,13 @@ impl Desktop {
         // The previous result goes; the transcript stays. File existence is
         // never treated as proof that this run wrote a successful export.
         self.notice = None;
-        self.settings_open = false;
-        self.dismiss_walkthrough();
+        self.open(Page::Capture);
         self.progress = CaptureSnapshot::default();
         self.arrivals = Default::default();
         self.elapsed = Duration::ZERO;
         self.run_number += 1;
         self.run_live_import = options.live_import;
+        self.run_pull_history = options.pull_history;
         self.run_sites = live_import_contract::describe_origins(&options.allow_origins);
         self.log_path = Some(options.log.clone());
         self.log.push(
@@ -327,6 +341,9 @@ impl Desktop {
                 for stop in Stop::ALL {
                     if view::reached(&self.progress, stop) {
                         self.arrive(stop, time);
+                    } else {
+                        // The pull history can be read again in the same login.
+                        self.arrivals[stop.index()] = None;
                     }
                 }
                 if ended {
@@ -379,6 +396,7 @@ impl eframe::App for Desktop {
         if self.frozen_clock.is_some() {
             // Capture frame 12 at the same point in the arrival animation on slow renderers.
             input.time = Some(ctx.cumulative_frame_nr() as f64 / 60.0);
+            review::play_input(ctx, input);
         }
     }
 
@@ -395,42 +413,35 @@ impl eframe::App for Desktop {
 impl Desktop {
     fn show(&mut self, ui: &mut egui::Ui) {
         let compact = ui.available_width() < COMPACT_BELOW;
-        egui::Panel::top("product_header")
+        let margin = view::margin(compact);
+        egui::Panel::top("menu")
             .resizable(false)
-            .exact_size(HEADER_HEIGHT)
-            .frame(egui::Frame::NONE.fill(RAIL).inner_margin(egui::Margin {
-                left: 20,
-                right: 20,
-                top: 11,
-                bottom: 11,
-            }))
-            .show(ui, |ui| self.header(ui));
-        if self.settings_open && !self.busy() {
-            self.settings_view(ui, compact);
-            return;
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(BACKGROUND)
+                    .inner_margin(egui::Margin::symmetric(
+                        margin,
+                        if compact { 12 } else { 16 },
+                    )),
+            )
+            .show(ui, |ui| self.menu(ui));
+        if self.busy() {
+            self.page = Page::Capture;
         }
-        if compact {
-            // As tall as its content, so the recording note and larger text
-            // scales never push a control out of reach.
-            egui::Panel::top("capture_strip")
-                .resizable(false)
-                .frame(egui::Frame::NONE.fill(RAIL).inner_margin(egui::Margin {
-                    left: 16,
-                    right: 16,
-                    top: 8,
-                    bottom: 12,
-                }))
-                .show(ui, |ui| self.strip(ui));
-        } else {
-            egui::Panel::left("setup_rail")
-                .resizable(false)
-                .exact_size(RAIL_WIDTH)
-                .frame(egui::Frame::NONE.fill(RAIL).inner_margin(18))
-                .show(ui, |ui| self.rail(ui));
+        // Escape goes back, unless it only ended a text edit: egui has already
+        // taken the focus away by the time the key is seen, so the previous
+        // frame says whether the player was typing.
+        if !self.typing && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.open(Page::Capture);
         }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(GROUND))
-            .show(ui, |ui| self.work_area(ui, compact));
+        match self.page {
+            Page::Capture => self.capture_view(ui, compact),
+            Page::Guide => self.guide_view(ui, compact),
+            Page::Settings => self.settings_view(ui, compact),
+        }
+        self.typing = ui.ctx().text_edit_focused();
+        kit::focus_ring(ui.ctx());
     }
 }
 
@@ -483,7 +494,7 @@ mod tests {
             ctx: &egui::Context,
             initial: CaptureSnapshot,
         ) -> (Arc<Mutex<CaptureSnapshot>>, Flag) {
-            self.dismiss_walkthrough();
+            self.open(Page::Capture);
             let (ready, initialized) = mpsc::channel();
             let cleaned = Flag::default();
             let done = cleaned.clone();
@@ -531,10 +542,8 @@ mod tests {
                 let (_, help) = tree
                     .nodes
                     .iter()
-                    .find(|(_, node)| {
-                        node.role() == egui::Role::Link && node.label() == Some("How it works")
-                    })
-                    .expect("walkthrough link");
+                    .find(|(_, node)| node.label() == Some("How it works"))
+                    .expect("guide in the menu");
                 assert_eq!(help.is_disabled(), disabled);
                 assert!(
                     tree.nodes
@@ -544,6 +553,8 @@ mod tests {
                 );
             };
             let mut desktop = desktop(false);
+            desktop.page = Page::Guide;
+            desktop.guide_read = true;
             check(&mut desktop, false, "How a capture works");
             desktop.start_test_run(&ctx, CaptureSnapshot::default());
             check(&mut desktop, true, "Login: Starting");
@@ -576,7 +587,7 @@ mod tests {
                     wengines: Some(1),
                 },
                 live: live.clone(),
-                pull_history: None,
+                ..CaptureSnapshot::default()
             };
             let (progress, _) = desktop.start_test_run(&ctx, first);
             let discs = Stop::Section(Section::Discs).index();
@@ -595,7 +606,7 @@ mod tests {
                     has_backup_candidate: false,
                     ..live
                 }),
-                pull_history: None,
+                ..CaptureSnapshot::default()
             };
             desktop.poll(&ctx);
             assert_eq!(desktop.arrivals[login].unwrap().at, second_login);

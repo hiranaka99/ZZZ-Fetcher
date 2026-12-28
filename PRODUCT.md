@@ -16,13 +16,13 @@ Capture game traffic, recover the session key and deliver the inventory to Zenle
 
 ## Operating Context
 
-Double-click the executable and approve the Windows administrator prompt for PktMon. Start capture before game login, either manually or with the saved **Start capture when the app opens** setting. The walkthrough, capture board and console guide players through login and show inventory progress. All three sections arrive during login without opening inventory screens.
+Double-click the executable and approve the Windows administrator prompt for PktMon. Start capture before game login, either manually or with the saved **Start capture when the app opens** setting. The How it works page, the capture board and the log guide players through login and show inventory progress. All three sections arrive during login without opening inventory screens.
 
 File mode stops automatically once all sections arrive. A partial export includes a warning. Players can use **Settings → Upload** in Zenless Companion to import the JSON, including as a fallback when Live Import cannot verify the account.
 
 ## Pull history
 
-Players opt in with **More settings → Save pull history** (saved) or `--pull-history`. It is the only feature that contacts a server. The setting says so, and nothing is requested until the player opens Search History in the game. A file capture then waits for the history, and Stop saves without it. Pulls already in the output file stay there and are not requested again. A failed request never costs the player their gear export. See [ADR 0006](docs/adr/0006-fetch-pull-history-with-the-game-access-key.md) and [ADR 0007](docs/adr/0007-keep-pulls-hoyoverse-has-forgotten.md).
+Players opt in with **Settings → Save pull history** (saved) or `--pull-history`. It is the only feature that contacts a server. The setting says so, and nothing is requested until the player opens Search History in the game. A file capture then waits for the history, and Stop saves without it. Pulls already in the output file stay there and are not requested again. A failed request never costs the player their gear export. See [ADR 0006](docs/adr/0006-fetch-pull-history-with-the-game-access-key.md) and [ADR 0007](docs/adr/0007-keep-pulls-hoyoverse-has-forgotten.md).
 
 ## Live Import
 
@@ -58,7 +58,7 @@ See the decisions on [local delivery](docs/adr/0001-local-live-import.md), [acco
 
 ## Brand Commitments
 
-Use the visible name ZZZ-Fetcher and accurate game and optimizer terminology. Preserve the [original Z-in-drive-disc icon and fully dark interface](DESIGN.md), native Windows controls and legible diagnostic output.
+Use the visible name ZZZ-Fetcher and accurate game and optimizer terminology. The interface [matches Zenless Companion](DESIGN.md) and is fully dark. Keep the original Z-in-drive-disc icon, native file dialogs and window frame, and legible diagnostic output.
 
 ## Evidence on Hand
 

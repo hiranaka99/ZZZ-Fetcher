@@ -3,6 +3,7 @@ mod contract;
 use crate::assets::{IdMaps, Specialty};
 use crate::data::{AgentInfo, DiscInfo, WeaponInfo};
 use crate::inventory::{Inventory, PerSection, Section};
+use crate::pull_history::Pull;
 pub use contract::{MAX_LEVEL, Rarity, Slot, Stat};
 use contract::{Skill, bounded, disc_stats, level_and_promotion};
 use serde::Serialize;
@@ -85,32 +86,26 @@ impl Zood {
 
     /// What the exported items are made of, for the desktop summary.
     pub fn breakdown(&self) -> Breakdown {
-        let mut discs = RarityCounts::default();
-        for disc in &self.discs {
-            discs.add(disc.rarity);
-        }
-        // One W-Engine of unknown rank would make the split disagree with the
-        // exported total, so the split is then left out altogether.
-        let wengines =
-            self.wengines
-                .iter()
-                .try_fold(RarityCounts::default(), |mut counts, engine| {
-                    counts.add(engine.rarity?);
-                    Some(counts)
-                });
+        let history = self
+            .account_data
+            .as_ref()
+            .and_then(|data| data.pull_history.as_ref());
         Breakdown {
-            discs,
-            wengines,
-            agents_at_max_level: self
-                .characters
-                .iter()
-                .filter(|agent| u32::from(agent.level) == contract::MAX_LEVEL)
-                .count(),
+            discs: RarityCounts::of(self.discs.iter().map(|disc| Some(disc.rarity))),
+            wengines: RarityCounts::of(self.wengines.iter().map(|engine| engine.rarity)),
+            agents_at_max_level: at_max_level(
+                self.characters.iter().map(|agent| u32::from(agent.level)),
+            ),
+            pulls: history.and_then(|history| RarityCounts::of_pulls(&history.pulls)),
         }
     }
 }
 
-/// How many exported items hold each rank.
+fn at_max_level(levels: impl Iterator<Item = u32>) -> usize {
+    levels.filter(|level| *level == contract::MAX_LEVEL).count()
+}
+
+/// How many items hold each rank.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RarityCounts {
     pub s: usize,
@@ -119,23 +114,63 @@ pub struct RarityCounts {
 }
 
 impl RarityCounts {
-    fn add(&mut self, rarity: Rarity) {
-        match rarity {
-            Rarity::S => self.s += 1,
-            Rarity::A => self.a += 1,
-            Rarity::B => self.b += 1,
-        }
+    /// One item of unknown rank would make the split disagree with the total
+    /// beside it, so the split is then left out altogether.
+    fn of(ranks: impl IntoIterator<Item = Option<Rarity>>) -> Option<Self> {
+        ranks
+            .into_iter()
+            .try_fold(Self::default(), |mut counts, rank| {
+                match rank? {
+                    Rarity::S => counts.s += 1,
+                    Rarity::A => counts.a += 1,
+                    Rarity::B => counts.b += 1,
+                }
+                Some(counts)
+            })
+    }
+
+    pub fn of_pulls<'a>(pulls: impl IntoIterator<Item = &'a Pull>) -> Option<Self> {
+        Self::of(
+            pulls
+                .into_iter()
+                .map(|pull| contract::pull_rarity(pull.rank)),
+        )
+    }
+
+    pub fn total(self) -> usize {
+        self.s + self.a + self.b
     }
 }
 
-/// A read-only summary of a saved export. The bundled game data carries no
-/// agent rank, so agents report how many reached the level cap instead.
+/// A read-only summary for the desktop board, of a saved export or of what a
+/// running capture has so far. The bundled game data carries no agent rank, so
+/// agents report how many reached the level cap instead.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Breakdown {
-    pub discs: RarityCounts,
-    /// `None` when a W-Engine's rank could not be read from its id.
+    /// `None` when a rank could not be read; the same for the other splits.
+    pub discs: Option<RarityCounts>,
     pub wengines: Option<RarityCounts>,
     pub agents_at_max_level: usize,
+    /// Also `None` while no complete pull history is known.
+    pub pulls: Option<RarityCounts>,
+}
+
+impl Breakdown {
+    /// Of everything received, including items an export would skip, so that
+    /// the splits add up to the counts shown during a capture.
+    pub fn of_inventory(inventory: &Inventory) -> Self {
+        let discs = inventory.discs.iter().flat_map(BTreeMap::values);
+        let wengines = inventory.wengines.iter().flat_map(BTreeMap::values);
+        let agents = inventory.agents.iter().flat_map(BTreeMap::values);
+        Self {
+            discs: RarityCounts::of(
+                discs.map(|disc| contract::rarity_from_game(disc.rarity()).ok()),
+            ),
+            wengines: RarityCounts::of(wengines.map(|engine| contract::wengine_rarity(engine.id))),
+            agents_at_max_level: at_max_level(agents.map(|agent| agent.level)),
+            pulls: None,
+        }
+    }
 }
 
 /// Items left out of the export, and why (unknown ids, bad stats...).
@@ -907,11 +942,30 @@ mod tests {
         assert_eq!(
             zood.breakdown(),
             Breakdown {
-                discs: one(1, 0, 0),
+                discs: Some(one(1, 0, 0)),
                 wengines: Some(one(1, 1, 1)),
                 agents_at_max_level: 1,
+                pulls: None,
             }
         );
+        // The board reads the same during the capture as after the export.
+        assert_eq!(Breakdown::of_inventory(&inventory), zood.breakdown());
+        assert_eq!(
+            Breakdown::of_inventory(&Inventory::default()).agents_at_max_level,
+            0
+        );
+        let pull = |rank: u32| Pull {
+            id: rank.to_string(),
+            channel_type: 2,
+            item_id: 1011,
+            rank,
+            time: 0,
+        };
+        assert_eq!(
+            RarityCounts::of_pulls(&[pull(2), pull(2), pull(3), pull(4)]),
+            Some(one(1, 1, 2))
+        );
+        assert_eq!(RarityCounts::of_pulls(&[pull(4), pull(9)]), None);
         // The rank is for the window only; the optimizer never sees it.
         let json = serde_json::to_value(&zood).unwrap();
         assert!(json["wengines"][0].get("rarity").is_none());

@@ -1,27 +1,25 @@
-//! What the window shows: the header, the setup rail, the board and the log,
-//! all drawn from the current `Run`.
-use super::board::{self, Figures, Mark, Metrics, Row, Stop};
+//! What the window shows: the menu, the capture with its setup, board and log,
+//! and the guide, all drawn from the current `Run`.
+use super::board::{self, Detail, Mark, Metrics, Row, Stop};
+use super::kit::{self, Icon, Tone};
 use super::settings::Picker;
 use super::theme::{
-    self, AMBER, ERROR, LINE, MUTED, RULE, SUCCESS, TEXT, WARNING, board_font, body_text, caps,
-    helper_text, label_font, title_font,
+    self, BACKGROUND, HEADING, MUTED, STRIP, WARNING, body_text, bold_font, display, display_font,
+    helper_text, semibold_font,
 };
-use super::{Desktop, Run};
-use crate::export::{MAX_LEVEL, RarityCounts};
+use super::{Desktop, Page, Run};
+use crate::export::{Breakdown, MAX_LEVEL, RarityCounts};
 use crate::inventory::{LiveHealth, Section};
 use crate::pipeline::{CaptureSnapshot, CaptureStage, LiveSnapshot};
 use crate::pull_history::Status;
 use crate::run::RunReport;
 use crate::update_notice::{self, RELEASES_URL};
-use chrono::Timelike as _;
-use eframe::egui::{self, Color32, RichText, vec2};
+use eframe::egui::{self, RichText, vec2};
 use std::borrow::Cow;
-use std::time::Duration;
 
 /// The status line and the instruction under it, always chosen together.
 struct Guidance {
     status: &'static str,
-    color: Color32,
     /// Empty when a message elsewhere says what is wrong: after a failure, or
     /// while the form blocks a capture.
     next_step: Cow<'static, str>,
@@ -38,29 +36,27 @@ pub(super) fn reached(progress: &CaptureSnapshot, stop: Stop) -> bool {
         ),
         Stop::SessionKey => matches!(progress.stage, CollectingInventory | Complete),
         Stop::Section(section) => progress.sections[section].is_some(),
+        Stop::Pulls => matches!(progress.pull_history, Some(Status::Done { .. })),
         Stop::Export => false,
     }
 }
 
-/// "S 412 · A 380 · B –": a rank nobody holds shows a dash, not a zero.
-fn ranks(counts: RarityCounts) -> String {
-    let rank = |letter: &str, count: usize| match count {
-        0 => format!("{letter} –"),
-        count => format!("{letter} {}", board::grouped(count)),
-    };
-    [
-        rank("S", counts.s),
-        rank("A", counts.a),
-        rank("B", counts.b),
-    ]
-    .join("  ·  ")
+/// The space at the sides of every page.
+pub(super) fn margin(compact: bool) -> i8 {
+    if compact { 16 } else { 32 }
 }
 
-/// Height kept for the log under the board: its controls, a few lines and
-/// the footer.
-const LOG_RESERVE: f32 = 150.0;
-/// The same for a log with nothing in it yet.
-const EMPTY_LOG_RESERVE: f32 = 130.0;
+/// The size of a page's name.
+pub(super) fn page_heading(compact: bool) -> f32 {
+    if compact { 38.0 } else { 46.0 }
+}
+
+/// Height kept for a log with lines in it, whatever the board needs.
+const LOG_MIN_HEIGHT: f32 = 150.0;
+/// The strip of a log with nothing in it yet.
+const EMPTY_LOG_HEIGHT: f32 = 64.0;
+/// The setup beside the board needs at least this much.
+const SETUP_MIN_HEIGHT: f32 = 372.0;
 
 /// The three things a first capture has to get right, in order.
 const STEPS: [(&str, &str); 3] = [
@@ -94,16 +90,14 @@ impl Desktop {
         {
             return Guidance {
                 status: "Live Import needs an app update",
-                color: TEXT,
                 next_step: update_notice::guidance(items).into(),
             };
         }
-        let (status, color, next_step) = match &self.run {
+        let (status, next_step) = match &self.run {
             Run::Active(worker) if worker.stopping() => {
                 if self.run_live_import {
                     (
                         "Stopping Live Import",
-                        TEXT,
                         if self.has_backup_candidate() {
                             "Saving your backup."
                         } else {
@@ -111,68 +105,51 @@ impl Desktop {
                         },
                     )
                 } else {
-                    (
-                        "Stopping safely",
-                        TEXT,
-                        "Saving the inventory received so far.",
-                    )
+                    ("Stopping safely", "Saving the inventory received so far.")
                 }
             }
             Run::Active(_) => match self.progress.live.as_ref() {
                 Some(live) => match &live.health {
                     LiveHealth::WaitingForLogin => {
-                        ("Waiting for game login", TEXT, "Log into the game now.")
+                        ("Waiting for game login", "Log into the game now.")
                     }
-                    LiveHealth::RecoveringKey => {
-                        ("Reading game login", TEXT, "Keep the game open.")
-                    }
+                    LiveHealth::RecoveringKey => ("Reading game login", "Keep the game open."),
                     LiveHealth::CollectingInventory => (
                         "Collecting initial inventory",
-                        TEXT,
                         "You don't need to open any inventory screens.",
                     ),
                     LiveHealth::Live if live.active_origin.is_some() => (
                         "Zenless Companion connected",
-                        SUCCESS,
                         "Link your database once in Zenless Companion → Settings → Live Import, then check for the Live status there.",
                     ),
                     LiveHealth::Live if live.has_backup_candidate => (
                         "Live Import ready",
-                        SUCCESS,
                         "Open Zenless Companion to sync, or stop the capture to save a backup.",
                     ),
                     LiveHealth::Live => (
                         "Live Import ready",
-                        SUCCESS,
                         "Open Zenless Companion to sync. The inventory is empty, so there is nothing to back up.",
                     ),
                     LiveHealth::OutOfDate { .. } => (
                         "Live Import out of date",
-                        TEXT,
                         "Log into the game again to resume syncing.",
                     ),
                     LiveHealth::UnverifiableAccount => (
                         "Account could not be verified",
-                        TEXT,
                         "Turn off Live Import and run a standard JSON export.",
                     ),
                 },
                 None if self.run_live_import => {
-                    ("Starting Live Import", TEXT, "Stay on the login screen.")
+                    ("Starting Live Import", "Stay on the login screen.")
                 }
                 None => match self.progress.stage {
-                    CaptureStage::Starting => {
-                        ("Starting capture", TEXT, "Stay on the login screen.")
-                    }
+                    CaptureStage::Starting => ("Starting capture", "Stay on the login screen."),
                     CaptureStage::WaitingForTraffic | CaptureStage::WaitingForLogin => {
-                        ("Ready for game login", TEXT, "Log into the game now.")
+                        ("Ready for game login", "Log into the game now.")
                     }
-                    CaptureStage::RecoveringKey => {
-                        ("Reading game login", TEXT, "Keep the game open.")
-                    }
+                    CaptureStage::RecoveringKey => ("Reading game login", "Keep the game open."),
                     CaptureStage::CollectingInventory => (
                         "Collecting inventory",
-                        TEXT,
                         "You don't need to open any inventory screens. Capture stops when everything arrives.",
                     ),
                     CaptureStage::Complete if self.history_pending() => {
@@ -180,59 +157,52 @@ impl Desktop {
                     }
                     CaptureStage::Complete => (
                         "Finishing export",
-                        SUCCESS,
                         "Everything arrived. Saving your export.",
                     ),
                 },
             },
             Run::Failed(_) => {
                 if self.run_live_import {
-                    ("Live Import backup not saved", ERROR, "")
+                    ("Live Import backup not saved", "")
                 } else {
-                    ("Capture could not finish", ERROR, "")
+                    ("Capture could not finish", "")
                 }
             }
             Run::Saved(report) => {
-                // Amber beside the elapsed figure is the live colour, so a
-                // caveat reads in words here; the notes under the board and
-                // the affected row carry the warning mark.
                 if report.live_import {
-                    let (status, color) = if has_notes(report) {
-                        ("Backup saved with notes", TEXT)
+                    let status = if has_notes(report) {
+                        "Backup saved with notes"
                     } else {
-                        ("Live Import backup saved", SUCCESS)
+                        "Live Import backup saved"
                     };
                     (
                         status,
-                        color,
                         "If you need it, import the JSON in Zenless Companion → Settings → Upload.",
                     )
                 } else {
-                    let (status, color) = if !report.complete {
-                        ("Partial export saved", TEXT)
+                    let status = if !report.complete {
+                        "Partial export saved"
                     } else if has_notes(report) {
-                        ("Export saved with notes", TEXT)
+                        "Export saved with notes"
                     } else {
-                        ("Export saved", SUCCESS)
+                        "Export saved"
                     };
                     (
                         status,
-                        color,
                         "Import the JSON in Zenless Companion → Settings → Upload.",
                     )
                 }
             }
             Run::Idle => {
-                let (status, color) = if self.validation.blocking.is_some() {
-                    ("Check capture settings", TEXT)
+                let status = if self.validation.blocking.is_some() {
+                    "Check capture settings"
                 } else if self.settings.options.live_import {
-                    ("Ready for Live Import", TEXT)
+                    "Ready for Live Import"
                 } else {
-                    ("Ready to capture", TEXT)
+                    "Ready to capture"
                 };
                 (
                     status,
-                    color,
                     if self.validation.blocking.is_some() {
                         ""
                     } else if self.settings.options.live_import {
@@ -245,7 +215,6 @@ impl Desktop {
         };
         Guidance {
             status,
-            color,
             next_step: next_step.into(),
         }
     }
@@ -275,23 +244,79 @@ impl Desktop {
         };
         Guidance {
             status,
-            color: TEXT,
             next_step: next_step.into(),
         }
     }
 
     /// The board, one row per stage, as the current run stands.
-    fn rows(&self) -> [Row; Stop::ALL.len()] {
-        Stop::ALL.map(|stop| self.row(stop))
+    fn rows(&self) -> Vec<Row> {
+        let pulls = match self.run {
+            Run::Idle => self.settings.options.pull_history,
+            _ => self.run_pull_history,
+        };
+        Stop::ALL
+            .into_iter()
+            .filter(|stop| *stop != Stop::Pulls || pulls)
+            .map(|stop| self.row(stop))
+            .collect()
+    }
+
+    /// The pull history while a capture runs and it has not all arrived.
+    fn pulls_pending(&self) -> (Mark, &'static str, Option<usize>, Option<Detail>) {
+        // In a file capture the instruction under the status says it.
+        let ask = |text: &str| self.run_live_import.then(|| Detail::Text(text.to_owned()));
+        match self.progress.pull_history {
+            Some(Status::Unsupported) => (Mark::Missing, "Not available", None, None),
+            Some(Status::Fetching { pulls }) => {
+                (Mark::Now, "Receiving", (pulls > 0).then_some(pulls), None)
+            }
+            Some(Status::Failed) => (
+                Mark::Missing,
+                "Incomplete",
+                None,
+                ask("Open Search History again"),
+            ),
+            _ if self.progress.stage == CaptureStage::Complete => (
+                Mark::Now,
+                "Waiting for you",
+                None,
+                ask("Open Search History"),
+            ),
+            _ => (Mark::Waiting, "Waiting", None, None),
+        }
+    }
+
+    /// The pull history in a saved file that did not get all of it now. The
+    /// file still has what earlier captures put there.
+    fn pulls_not_read(&self, breakdown: &Breakdown) -> (Mark, &'static str, Option<Detail>) {
+        let kept = breakdown.pulls.map_or(0, RarityCounts::total);
+        let (mark, status) = match self.progress.pull_history {
+            Some(Status::Unsupported) => (Mark::Missing, "Not available"),
+            Some(Status::Fetching { .. } | Status::Failed) => (Mark::Missing, "Incomplete"),
+            _ => (Mark::Waiting, "Not received"),
+        };
+        let detail =
+            (kept > 0).then(|| Detail::Text(format!("{} in the file", board::grouped(kept))));
+        (mark, status, detail)
     }
 
     fn row(&self, stop: Stop) -> Row {
         let reached = reached(&self.progress, stop);
         let received = match stop {
             Stop::Section(section) => self.progress.sections[section],
+            Stop::Pulls => match self.progress.pull_history {
+                Some(Status::Done { pulls, .. }) => Some(pulls),
+                _ => None,
+            },
             _ => None,
         };
-        let arrived = (Mark::Arrived, "Arrived", received, None);
+        let made_of = |breakdown| received.and_then(|count| detail(breakdown, stop, count));
+        let arrived = (
+            Mark::Arrived,
+            "Arrived",
+            received,
+            made_of(&self.progress.breakdown),
+        );
         let waiting = |status| (Mark::Waiting, status, None, None);
         let (mark, status, count, detail) = match &self.run {
             Run::Idle => match stop {
@@ -305,6 +330,7 @@ impl Desktop {
                 }
                 _ => waiting("Waiting"),
             },
+            Run::Active(_) if stop == Stop::Pulls => self.pulls_pending(),
             Run::Active(_) => match (stop, self.progress.stage) {
                 (Stop::Login, CaptureStage::Starting) => waiting("Starting"),
                 (Stop::Login, CaptureStage::WaitingForTraffic | CaptureStage::WaitingForLogin) => {
@@ -342,20 +368,35 @@ impl Desktop {
                     report
                         .out
                         .file_name()
-                        .map(|name| name.to_string_lossy().into_owned()),
+                        .map(|name| Detail::Text(name.to_string_lossy().into_owned())),
                 ),
                 Stop::Section(_) if !reached => (
                     Mark::Missing,
                     "Not received",
                     None,
-                    Some("Capture again from the login screen to collect it".to_owned()),
+                    Some(Detail::Text(
+                        "Capture again from the login screen to collect it".to_owned(),
+                    )),
                 ),
-                Stop::Section(section) => (
+                Stop::Section(section) => {
+                    let count = report.exported[section];
+                    (
+                        Mark::Arrived,
+                        "Arrived",
+                        Some(count),
+                        detail(&report.breakdown, stop, count),
+                    )
+                }
+                Stop::Pulls if reached => (
                     Mark::Arrived,
                     "Arrived",
-                    Some(report.exported[section]),
-                    exported_detail(report, section),
+                    received,
+                    made_of(&report.breakdown),
                 ),
+                Stop::Pulls => {
+                    let (mark, status, detail) = self.pulls_not_read(&report.breakdown);
+                    (mark, status, None, detail)
+                }
                 // An export exists, so the login was read and its key recovered.
                 Stop::Login | Stop::SessionKey => (Mark::Arrived, "Arrived", None, None),
             },
@@ -370,53 +411,83 @@ impl Desktop {
         }
     }
 
-    pub(super) fn header(&self, ui: &mut egui::Ui) {
-        let now = self.now();
-        // The clock shows minutes; wake up when the next one starts.
-        ui.ctx()
-            .request_repaint_after(Duration::from_secs(u64::from(60 - now.second().min(59))));
-        egui::Sides::new().height(30.0).shrink_left().show(
+    /// The product name and the pages, with Settings at the far end.
+    pub(super) fn menu(&mut self, ui: &mut egui::Ui) {
+        let free = !self.busy() && !self.close_pending;
+        let current = self.page;
+        ui.spacing_mut().interact_size.y = 32.0;
+        let (left, right) = egui::Sides::new().height(32.0).show(
             ui,
             |ui| {
-                let (strip, _) = ui.allocate_exact_size(vec2(6.0, 26.0), egui::Sense::hover());
-                ui.painter().rect_filled(strip, 1.0, LINE);
-                ui.add_space(4.0);
-                ui.label(RichText::new(crate::APP_NAME).font(title_font(22.0)));
-                ui.add_space(4.0);
-                ui.add(egui::Label::new(helper_text(&self.version_label)).truncate())
-                    .on_hover_text("Game version targeted by the bundled protocol assets; the installed client version is not detected.");
+                ui.label(
+                    RichText::new(crate::APP_NAME)
+                        .font(bold_font(17.0))
+                        .color(HEADING),
+                );
+                ui.add_space(12.0);
+                let mut opened = None;
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (page, label) in [(Page::Capture, "Capture"), (Page::Guide, "How it works")] {
+                    // Capture stays lit while it is the only page there is.
+                    ui.add_enabled_ui(free || page == Page::Capture, |ui| {
+                        if kit::menu_entry(ui, None, label, current == page)
+                            .on_disabled_hover_text("Available after capture ends.")
+                            .clicked()
+                        {
+                            opened = Some(page);
+                        }
+                    });
+                }
+                opened
             },
             |ui| {
-                board::figures_label(
-                    ui,
-                    &now.format("%H:%M").to_string(),
-                    title_font(22.0),
-                    AMBER,
-                    "Local time",
-                )
-                .on_hover_text("Local time. Arrival times on the board use the same clock.");
+                let mut opened = None;
+                ui.add_enabled_ui(free, |ui| {
+                    if kit::menu_entry(
+                        ui,
+                        Some(Icon::Settings),
+                        "Settings",
+                        current == Page::Settings,
+                    )
+                    .on_disabled_hover_text("Available after capture ends.")
+                    .clicked()
+                    {
+                        opened = Some(Page::Settings);
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(helper_text(&self.version_label))
+                    .on_hover_text("Game version targeted by the bundled protocol assets; the installed client version is not detected.");
+                opened
             },
         );
+        if let Some(page) = left.or(right) {
+            self.open(page);
+        }
     }
 
     fn region_field(&mut self, ui: &mut egui::Ui) {
-        let label = theme::label_row(ui, "Region", |_| {});
+        let label = kit::label(ui, "Region");
         let region = &mut self.settings.options.region;
-        egui::ComboBox::from_id_salt("region")
-            .selected_text(region.as_deref().unwrap_or("Auto-detect"))
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                ui.selectable_value(region, None, "Auto-detect");
-                for name in crate::run::regions() {
-                    ui.selectable_value(region, Some(name.into()), name);
-                }
-            })
-            .response
-            .labelled_by(label)
-            .on_hover_text("Auto-detect selects your region from the game login.");
+        let shown = region.clone();
+        kit::select(
+            "region",
+            ui.available_width(),
+            shown.as_deref().unwrap_or("Auto-detect"),
+        )
+        .show_ui(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            kit::select_entry(ui, region, None, "Auto-detect");
+            for name in crate::run::regions() {
+                kit::select_entry(ui, region, Some(name.into()), name);
+            }
+        })
+        .response
+        .labelled_by(label)
+        .on_hover_text("Auto-detect selects your region from the game login.");
     }
 
-    fn capture_button(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
+    fn capture_button(&mut self, ui: &mut egui::Ui) {
         let ready = self.validation.blocking.is_none() && !self.close_pending;
         let (label, enabled) = match &self.run {
             Run::Active(worker) if worker.stopping() => ("Stopping…", false),
@@ -425,23 +496,19 @@ impl Desktop {
             Run::Failed(_) | Run::Saved(_) => ("Start new capture", ready),
         };
         let busy = self.busy();
-        let size = vec2(size.x.max(80.0), size.y);
-        let button = egui::Button::new(
-            RichText::new(label)
-                .font(label_font(15.0))
-                .extra_letter_spacing(0.3),
-        )
-        .min_size(size);
+        let size = vec2(ui.available_width(), 46.0);
+        let button =
+            egui::Button::new(RichText::new(label).font(semibold_font(15.0))).min_size(size);
         let add = |ui: &mut egui::Ui| {
             ui.add_enabled_ui(enabled, |ui| ui.add_sized(size, button))
                 .inner
         };
-        // Blue marks the next step: starting a capture, or, once an export
+        // Brass marks the next step: starting a capture, or, once an export
         // is saved, opening its folder. Stopping is the neutral control.
         let response = if busy || matches!(self.run, Run::Saved(_)) {
             add(ui)
         } else {
-            theme::primary(ui, add)
+            kit::primary(ui, add)
         };
         if let Some(problem) = &self.validation.blocking {
             response.clone().on_disabled_hover_text(problem);
@@ -455,66 +522,35 @@ impl Desktop {
         }
     }
 
-    fn settings_button(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
-        let editable = !self.busy() && !self.close_pending;
-        if ui
-            .add_enabled_ui(editable, |ui| {
-                ui.add_sized(size, egui::Button::new(theme::action("More settings")))
-            })
-            .inner
-            .on_disabled_hover_text("Available after capture ends.")
-            .clicked()
-        {
-            self.settings_open = true;
-        }
-    }
-
-    fn live_import_switch(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.settings.options.live_import, "Live Import")
-            .on_hover_text("Keep Zenless Companion updated until you stop the capture.");
-    }
-
     fn recording_note(&mut self, ui: &mut egui::Ui) {
         if self.settings.record && !self.busy() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(helper_text("Diagnostic recording is on."));
-                if ui.link("Turn off").clicked() {
+                if kit::link(ui, "Turn off").clicked() {
                     self.settings.record = false;
                 }
             });
         }
     }
 
-    /// Why a capture cannot start, beside the fields and the start action.
+    /// Why a capture cannot start, right above the start action.
     fn blocking_problem(&mut self, ui: &mut egui::Ui) {
         if let Some(problem) = &self.validation.blocking {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(helper_text(problem).color(ERROR));
-                // Offered only when the fix is in that view; an export
-                // problem is fixed in the field right here.
-                if self.validation.in_settings && ui.link("Review settings").clicked() {
-                    self.settings_open = true;
-                }
+            ui.horizontal_top(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(16.0, 20.0), egui::Sense::hover());
+                Icon::CircleAlert.paint(ui.painter(), rect.center(), 16.0, theme::ERROR);
+                ui.add(egui::Label::new(helper_text(problem).color(theme::TEXT)).wrap());
             });
-            ui.add_space(2.0);
+            // Offered only when the fix is on that page; an export problem is
+            // fixed in the field right here.
+            if self.validation.in_settings && kit::link(ui, "Review settings").clicked() {
+                self.open(Page::Settings);
+            }
         }
     }
 
-    fn walkthrough_link(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .add_enabled(
-                !self.busy() && !self.close_pending,
-                egui::Link::new("How it works"),
-            )
-            .on_disabled_hover_text("Available after capture ends.")
-            .clicked()
-        {
-            self.walkthrough_open = true;
-        }
-    }
-
-    /// The setup rail beside the board.
-    pub(super) fn rail(&mut self, ui: &mut egui::Ui) {
+    /// What a capture needs to know, with its start and stop below.
+    fn setup(&mut self, ui: &mut egui::Ui) {
         let editable = !self.busy() && !self.close_pending;
         egui::Panel::bottom("capture_actions")
             .resizable(false)
@@ -524,11 +560,9 @@ impl Desktop {
                 ..egui::Margin::ZERO
             }))
             .show(ui, |ui| {
-                self.blocking_problem(ui);
-                self.capture_button(ui, vec2(ui.available_width(), 44.0));
-                ui.add_space(2.0);
-                self.settings_button(ui, vec2(ui.available_width(), 32.0));
                 self.recording_note(ui);
+                self.blocking_problem(ui);
+                self.capture_button(ui);
             });
         egui::ScrollArea::vertical()
             .id_salt("setup_scroll")
@@ -541,155 +575,139 @@ impl Desktop {
                     self.settings
                         .out
                         .edit_filename(ui, "Export file", Picker::Export, &self.cwd);
+                    ui.add_space(16.0);
+                    kit::rule(ui, ui.cursor().min.y);
                     ui.add_space(12.0);
-                    self.live_import_switch(ui);
+                    kit::switch_row(
+                        ui,
+                        &mut self.settings.options.live_import,
+                        "Live Import",
+                        "Syncs Zenless Companion until you stop.",
+                    );
                 });
-                ui.add_space(4.0);
-                self.walkthrough_link(ui);
             });
     }
 
-    /// The same setup as a short strip above the board, for narrow windows.
-    pub(super) fn strip(&mut self, ui: &mut egui::Ui) {
-        let editable = !self.busy() && !self.close_pending;
-        ui.add_enabled_ui(editable, |ui| {
-            ui.columns(2, |columns| {
-                self.region_field(&mut columns[0]);
-                self.settings.out.edit_filename_inline(
-                    &mut columns[1],
-                    "Export file",
-                    Picker::Export,
-                    &self.cwd,
-                );
-            });
-            self.live_import_switch(ui);
-        });
-        self.blocking_problem(ui);
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            let beside = 116.0 + 96.0 + ui.spacing().item_spacing.x * 2.0;
-            self.capture_button(ui, vec2(ui.available_width() - beside, 36.0));
-            self.settings_button(ui, vec2(116.0, 36.0));
-            self.walkthrough_link(ui);
-        });
-        self.recording_note(ui);
-    }
-
-    /// The board plate above the log.
-    pub(super) fn work_area(&mut self, ui: &mut egui::Ui, compact: bool) {
-        let side = if compact { 16 } else { 20 };
-        // In a very short window the board scrolls, so the log and its footer
-        // always keep their place below it. An empty log needs less.
-        let reserve = if self.log.is_empty() {
-            EMPTY_LOG_RESERVE
+    /// The setup on the left, the board on the right and the log below both.
+    pub(super) fn capture_view(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let margin = margin(compact);
+        let available = ui.available_height();
+        let log_height = if self.log.is_empty() {
+            EMPTY_LOG_HEIGHT
         } else {
-            LOG_RESERVE
+            (available - self.board_height.max(SETUP_MIN_HEIGHT)).max(LOG_MIN_HEIGHT)
         };
-        let (top, bottom) = if compact { (10, 8) } else { (14, 12) };
-        let limit = (ui.available_height() - reserve - f32::from(top + bottom)).max(96.0);
-        egui::Panel::top("board_plate")
+        egui::Panel::bottom("log")
             .resizable(false)
+            .show_separator_line(false)
+            .exact_size(log_height)
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::BOARD)
+                    .fill(STRIP)
+                    .inner_margin(egui::Margin::symmetric(margin, 12)),
+            )
+            .show(ui, |ui| self.log_strip(ui));
+
+        let (width, gap) = if compact { (236.0, 24) } else { (304.0, 40) };
+        egui::Panel::left("setup")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(width + f32::from(margin))
+            .frame(
+                egui::Frame::NONE
+                    .fill(BACKGROUND)
                     .inner_margin(egui::Margin {
-                        left: side,
-                        right: side,
-                        top,
-                        bottom,
+                        left: margin,
+                        right: 0,
+                        top: 10,
+                        bottom: 20,
+                    }),
+            )
+            .show(ui, |ui| self.setup(ui));
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(BACKGROUND)
+                    .inner_margin(egui::Margin {
+                        left: gap,
+                        right: margin,
+                        top: 0,
+                        bottom: 0,
                     }),
             )
             .show(ui, |ui| {
                 // A solid bar: when the board has to scroll, that is visible.
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                egui::ScrollArea::vertical()
+                let output = egui::ScrollArea::vertical()
                     .id_salt("board_scroll")
-                    // A panel offers only its previous height; without this
-                    // floor the board could never grow to its full size.
-                    .min_scrolled_height(limit)
-                    .max_height(limit)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        if self.walkthrough_open && !self.busy() {
-                            self.walkthrough(ui, compact);
-                        } else {
-                            self.board(ui, compact);
-                        }
-                    });
+                    .auto_shrink([false, false])
+                    .min_scrolled_height(0.0)
+                    .show(ui, |ui| self.board(ui, compact));
+                let height = output.content_size.y;
+                if (height - self.board_height).abs() > 0.5 {
+                    self.board_height = height;
+                    ui.ctx().request_repaint();
+                }
             });
-        egui::Frame::NONE
-            .inner_margin(egui::Margin {
-                left: side,
-                right: side,
-                top: 10,
-                bottom: 12,
-            })
-            .show(ui, |ui| self.log_area(ui));
     }
 
     /// Where the run stands, what to do next, and every stage's own row.
     fn board(&mut self, ui: &mut egui::Ui, compact: bool) {
         let guidance = self.guidance();
         let mut opened = None;
-        egui::Sides::new().height(28.0).shrink_left().show(
-            ui,
-            |ui| {
-                ui.label(
-                    RichText::new(guidance.status)
-                        .font(label_font(if compact { 18.0 } else { 20.0 }))
-                        .color(guidance.color),
-                );
-                if !matches!(self.run, Run::Idle) {
-                    let seconds = self.elapsed.as_secs();
-                    ui.add_space(4.0);
-                    board::figures_label(
-                        ui,
-                        &format!("{}:{:02}", seconds / 60, seconds % 60),
-                        label_font(if compact { 18.0 } else { 20.0 }),
-                        AMBER,
-                        "Capture time",
-                    )
-                    .on_hover_text("How long this capture ran.");
+        let size = if compact { 36.0 } else { 44.0 };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(display(guidance.status, size));
+            let words = match self.run {
+                Run::Idle | Run::Active(_) => "",
+                Run::Saved(_) => "in",
+                Run::Failed(_) => "after",
+            };
+            if !words.is_empty() {
+                ui.label(display(words, size).color(MUTED));
+            }
+            if !matches!(self.run, Run::Idle) {
+                let seconds = self.elapsed.as_secs();
+                board::figures_label(
+                    ui,
+                    &format!("{}:{:02}", seconds / 60, seconds % 60),
+                    display_font(size),
+                    MUTED,
+                    "Capture time",
+                )
+                .on_hover_text("How long this capture ran.");
+            }
+        });
+        if !guidance.next_step.is_empty() {
+            ui.add(egui::Label::new(body_text(guidance.next_step)).wrap());
+        }
+        if let Run::Saved(report) = &self.run {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if kit::primary(ui, |ui| {
+                    ui.add(kit::icon_button(Icon::FolderOpen, "Open export folder"))
+                })
+                .clicked()
+                {
+                    opened = crate::platform::open_folder(&report.out).err();
                 }
-            },
-            |ui| match &self.run {
-                Run::Saved(report) => {
-                    if theme::primary(ui, |ui| ui.button(theme::action("Open export folder")))
-                        .clicked()
-                    {
-                        opened = crate::platform::open_folder(&report.out).err();
-                    }
-                    if ui
-                        .button(theme::action("Copy path"))
-                        .on_hover_text(report.out.display().to_string())
-                        .clicked()
-                    {
-                        ui.ctx().copy_text(report.out.display().to_string());
-                    }
+                if ui
+                    .add(kit::icon_button(Icon::Copy, "Copy path"))
+                    .on_hover_text(report.out.display().to_string())
+                    .clicked()
+                {
+                    ui.ctx().copy_text(report.out.display().to_string());
                 }
-                _ if self.run_number > 0 => {
-                    ui.label(helper_text(format!("Capture {}", self.run_number)));
-                }
-                _ => {}
-            },
-        );
-        // The sentence is the next thing to do while a capture runs and
-        // once an export is waiting to be imported.
-        let has_step = !guidance.next_step.is_empty();
-        let step = if self.busy() || matches!(self.run, Run::Saved(_)) {
-            body_text(guidance.next_step)
-        } else {
-            helper_text(guidance.next_step)
-        };
-        if has_step {
-            ui.add(egui::Label::new(step).wrap());
+            });
         }
         if let Run::Failed(error) = &self.run {
-            ui.add(egui::Label::new(body_text(error).color(ERROR)).wrap());
+            ui.add_space(2.0);
+            kit::notice(ui, Tone::Error, error);
         }
         if self.offers_update()
-            && ui
-                .link("Get the latest version")
+            && kit::link(ui, "Get the latest version")
                 .on_hover_text(RELEASES_URL)
                 .clicked()
         {
@@ -699,9 +717,10 @@ impl Desktop {
             self.notice = Some(error);
         }
         if let Some(notice) = &self.notice {
-            ui.add(egui::Label::new(helper_text(notice).color(WARNING)).wrap());
+            ui.add_space(2.0);
+            kit::notice(ui, Tone::Warning, notice);
         }
-        ui.add_space(if compact { 4.0 } else { 8.0 });
+        ui.add_space(if compact { 10.0 } else { 14.0 });
         let metrics = if compact {
             Metrics::COMPACT
         } else {
@@ -711,23 +730,23 @@ impl Desktop {
         if matches!(self.run, Run::Active(_))
             && let Some(live) = self.progress.live.as_ref()
         {
-            ui.add_space(6.0);
-            for (index, (mark, color, text)) in live_status_lines(live).into_iter().enumerate() {
-                let line = board_note(ui, mark, color, text);
+            ui.add_space(8.0);
+            for (index, (mark, text)) in live_status_lines(live).into_iter().enumerate() {
                 if index == 0 {
-                    line.on_hover_text(format!("Allowed sites: {}", self.run_sites));
+                    connection_line(ui, mark, text)
+                        .on_hover_text(format!("Allowed sites: {}", self.run_sites));
+                } else {
+                    kit::notice(ui, Tone::Warning, text);
                 }
             }
         }
         if let Run::Saved(report) = &self.run {
-            let notes = saved_notes(report);
-            if !notes.is_empty() {
-                ui.add_space(6.0);
-            }
-            for note in notes {
-                board_note(ui, Mark::Missing, WARNING, note);
+            for note in saved_notes(report) {
+                ui.add_space(8.0);
+                kit::notice(ui, Tone::Warning, note);
             }
         }
+        ui.add_space(16.0);
     }
 
     /// Whether to link to the newest version. After a failed run, only when
@@ -744,145 +763,137 @@ impl Desktop {
         })
     }
 
-    /// The first-run explanation, set in the board's own rows.
-    fn walkthrough(&mut self, ui: &mut egui::Ui, compact: bool) {
-        ui.label(
-            RichText::new("How a capture works").font(label_font(if compact {
-                18.0
-            } else {
-                20.0
-            })),
-        );
-        ui.add_space(if compact { 4.0 } else { 8.0 });
-        let title_size = if compact { 16.0 } else { 19.0 };
-        for (index, (title, text)) in STEPS.into_iter().enumerate() {
-            let top = ui.cursor().min.y;
-            ui.painter().hline(
-                ui.max_rect().x_range(),
-                top,
-                egui::Stroke::new(1.0, theme::ROW_RULE),
-            );
-            ui.add_space(if compact { 5.0 } else { 8.0 });
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let (cell, _) =
-                    ui.allocate_exact_size(vec2(40.0, title_size + 6.0), egui::Sense::hover());
-                Figures::new(
-                    ui.painter(),
-                    &(index + 1).to_string(),
-                    board_font(title_size),
-                    MUTED,
-                )
-                .paint(ui.painter(), cell.left(), cell.center().y);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(title).font(board_font(title_size)));
-                    ui.add(egui::Label::new(helper_text(text)).wrap());
-                });
+    /// The first-run explanation, beside the Agent.
+    pub(super) fn guide_view(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let margin = margin(compact);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(BACKGROUND)
+                    .inner_margin(egui::Margin {
+                        left: margin,
+                        right: margin,
+                        top: 0,
+                        bottom: 0,
+                    }),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("guide_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width().min(720.0));
+                        self.guide(ui, compact);
+                    });
             });
-            ui.add_space(if compact { 4.0 } else { 7.0 });
-        }
-        ui.add_space(4.0);
-        if ui
-            .add_sized([96.0, 32.0], egui::Button::new(theme::action("Got it")))
-            .on_hover_text("Reopen this from How it works when capture is idle.")
-            .clicked()
-        {
-            self.dismiss_walkthrough();
-        }
     }
 
-    fn log_area(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("log_header")
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                bottom: 8,
-                ..egui::Margin::ZERO
-            }))
-            .show(ui, |ui| {
-                egui::Sides::new().height(30.0).show(
-                    ui,
-                    |ui| {
-                        ui.label(caps("Log"));
-                    },
-                    |ui| self.log.controls(ui),
+    fn guide(&mut self, ui: &mut egui::Ui, compact: bool) {
+        ui.add_space(if compact { 4.0 } else { 16.0 });
+        ui.label(display("How a capture works", page_heading(compact)));
+        ui.add_space(if compact { 6.0 } else { 14.0 });
+        let space = if compact { 12.0 } else { 18.0 };
+        for (index, (title, text)) in STEPS.into_iter().enumerate() {
+            kit::rule(ui, ui.cursor().min.y);
+            ui.add_space(space);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (cell, _) = ui.allocate_exact_size(vec2(44.0, 40.0), egui::Sense::hover());
+                ui.painter().text(
+                    cell.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    index + 1,
+                    display_font(40.0),
+                    MUTED,
                 );
-                ui.add_space(2.0);
-                let rule = ui.cursor().min.y;
-                ui.painter()
-                    .hline(ui.max_rect().x_range(), rule, egui::Stroke::new(1.0, RULE));
-            });
-        egui::Panel::bottom("log_footer")
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                top: 8,
-                ..egui::Margin::ZERO
-            }))
-            .show(ui, |ui| {
-                let rule = ui.max_rect().top() - 8.0;
-                ui.painter()
-                    .hline(ui.max_rect().x_range(), rule, egui::Stroke::new(1.0, RULE));
-                ui.add_space(2.0);
-                let path = self
-                    .log_path
-                    .clone()
-                    .unwrap_or_else(|| self.settings.log.resolved(&self.cwd));
-                let shown = path.display().to_string();
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(theme::action("Log folder"))
-                        .on_hover_text(&shown)
-                        .clicked()
-                        && let Err(error) = crate::platform::open_folder(&path)
-                    {
-                        self.notice = Some(error);
-                    }
-                    ui.add(egui::Label::new(helper_text(&shown)).truncate())
-                        .on_hover_text(&shown);
-                });
-                if let Some(note) = self.log.overflow_note() {
-                    ui.label(helper_text(note).color(WARNING));
-                }
-            });
-        if self.log.is_empty() {
-            ui.add_space(6.0);
-            ui.scope(|ui| {
-                // Never drawn over the footer, however short the window.
-                ui.set_clip_rect(ui.available_rect_before_wrap().intersect(ui.clip_rect()));
-                ui.set_max_width(560.0);
-                // The line is shown whole or not at all.
-                if ui.available_height() >= 22.0 {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     ui.label(
-                        body_text(if self.busy() {
-                            "Waiting for the next capture update…"
-                        } else {
-                            "Capture progress and warnings will appear here."
-                        })
-                        .color(MUTED),
+                        RichText::new(title)
+                            .font(semibold_font(17.0))
+                            .color(HEADING),
                     );
-                }
+                    ui.add(egui::Label::new(body_text(text).color(MUTED)).wrap());
+                });
             });
-        } else {
+            ui.add_space(space);
+        }
+        kit::rule(ui, ui.cursor().min.y);
+        ui.add_space(space + 6.0);
+        let button = egui::Button::new(theme::action("Go to capture")).min_size(vec2(0.0, 40.0));
+        if kit::primary(ui, |ui| ui.add(button)).clicked() {
+            self.open(Page::Capture);
+        }
+        ui.add_space(16.0);
+    }
+
+    /// The log in the band along the end of the window.
+    fn log_strip(&mut self, ui: &mut egui::Ui) {
+        let path = self
+            .log_path
+            .clone()
+            .unwrap_or_else(|| self.settings.log.resolved(&self.cwd));
+        let empty = self.log.is_empty();
+        let busy = self.busy();
+        let note = self.log.overflow_note();
+        let mut open_folder = false;
+        egui::Sides::new().height(36.0).shrink_left().show(
+            ui,
+            |ui| {
+                ui.label(display("Log", 26.0));
+                ui.add_space(6.0);
+                if empty {
+                    let text = if busy {
+                        "Waiting for the next capture update…"
+                    } else {
+                        "Capture progress and warnings will appear here."
+                    };
+                    ui.add(egui::Label::new(helper_text(text)).truncate());
+                } else if let Some(note) = note {
+                    ui.add(egui::Label::new(helper_text(&note).color(WARNING)).truncate())
+                        .on_hover_text(note);
+                }
+            },
+            |ui| {
+                if !empty {
+                    self.log.follow_switch(ui);
+                    ui.add_space(4.0);
+                }
+                kit::ghost(ui, |ui| {
+                    open_folder = ui
+                        .button(theme::action("Log folder"))
+                        .on_hover_text(path.display().to_string())
+                        .clicked();
+                    if !empty {
+                        self.log.actions(ui);
+                    }
+                });
+            },
+        );
+        if open_folder && let Err(error) = crate::platform::open_folder(&path) {
+            self.notice = Some(error);
+        }
+        if !empty {
+            ui.add_space(4.0);
             self.log.show(ui);
         }
     }
 }
 
-fn board_note(ui: &mut egui::Ui, mark: Mark, color: Color32, text: String) -> egui::Response {
+/// Which copy of Zenless Companion the capture is talking to.
+fn connection_line(ui: &mut egui::Ui, mark: Mark, text: String) -> egui::Response {
     ui.horizontal_top(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 18.0), egui::Sense::hover());
-        board::paint_mark(ui.painter(), rect.center(), 5.0, mark);
-        ui.add(egui::Label::new(helper_text(text).color(color)).wrap())
+        let (rect, _) = ui.allocate_exact_size(vec2(16.0, 20.0), egui::Sense::hover());
+        mark.paint(ui.painter(), rect.center());
+        ui.add(egui::Label::new(helper_text(text)).wrap())
     })
     .inner
 }
 
 /// Live Import connection and health shown on the board while active. The
 /// second line appears only when the inventory cannot be kept in sync.
-fn live_status_lines(live: &LiveSnapshot) -> Vec<(Mark, Color32, String)> {
-    let (mark, color, mut text) = if let Some(origin) = &live.active_origin {
+fn live_status_lines(live: &LiveSnapshot) -> Vec<(Mark, String)> {
+    let (mark, mut text) = if let Some(origin) = &live.active_origin {
         let text = if live.standby_clients > 0 {
             format!(
                 "Live Import {} · Connected to {origin} ({} standby)",
@@ -891,11 +902,10 @@ fn live_status_lines(live: &LiveSnapshot) -> Vec<(Mark, Color32, String)> {
         } else {
             format!("Live Import {} · Connected to {origin}", live.endpoint)
         };
-        (Mark::Arrived, TEXT, text)
+        (Mark::Arrived, text)
     } else {
         (
             Mark::Next,
-            MUTED,
             format!(
                 "Live Import {} · Waiting for Zenless Companion",
                 live.endpoint
@@ -905,7 +915,7 @@ fn live_status_lines(live: &LiveSnapshot) -> Vec<(Mark, Color32, String)> {
     if live.published_seq > 0 {
         text.push_str(&format!(" · Update {}", live.published_seq));
     }
-    let connection = (mark, color, text);
+    let connection = (mark, text);
     let health = match &live.health {
         LiveHealth::OutOfDate { reason, detail, .. } => {
             let cause = live
@@ -919,13 +929,11 @@ fn live_status_lines(live: &LiveSnapshot) -> Vec<(Mark, Color32, String)> {
             };
             (
                 Mark::Missing,
-                WARNING,
                 format!("Out of date ({}): {cause}.{backup}", reason.label()),
             )
         }
         LiveHealth::UnverifiableAccount => (
             Mark::Missing,
-            WARNING,
             "No live sync or backup for this login.".to_owned(),
         ),
         LiveHealth::WaitingForLogin
@@ -941,20 +949,25 @@ fn has_notes(report: &RunReport) -> bool {
     report.skipped > 0 || report.failure().is_some()
 }
 
-/// What an exported section is made of, beside its count on the board.
-fn exported_detail(report: &RunReport, section: Section) -> Option<String> {
-    if report.exported[section] == 0 {
+/// What the `count` items of a stage are made of.
+fn detail(breakdown: &Breakdown, stop: Stop, count: usize) -> Option<Detail> {
+    if count == 0 {
         return None;
     }
-    match section {
-        Section::Discs => Some(ranks(report.breakdown.discs)),
-        Section::Wengines => report.breakdown.wengines.map(ranks),
+    let ranks = match stop {
+        Stop::Section(Section::Discs) => breakdown.discs,
+        Stop::Section(Section::Wengines) => breakdown.wengines,
+        Stop::Pulls => breakdown.pulls,
         // The bundled game data has no agent rank; the level cap is exported.
-        Section::Agents => Some(format!(
-            "{} at Lv {MAX_LEVEL}",
-            board::grouped(report.breakdown.agents_at_max_level)
-        )),
-    }
+        Stop::Section(Section::Agents) => {
+            return Some(Detail::Text(format!(
+                "{} at Lv. {MAX_LEVEL}",
+                board::grouped(breakdown.agents_at_max_level)
+            )));
+        }
+        Stop::Login | Stop::SessionKey | Stop::Export => None,
+    };
+    ranks.map(Detail::Ranks)
 }
 
 /// The caveats of a saved export, each as one sentence.
@@ -1040,13 +1053,81 @@ mod tests {
     }
 
     #[test]
-    fn an_unheld_rank_shows_a_dash() {
-        let counts = RarityCounts {
-            s: 1412,
-            a: 380,
-            b: 0,
+    fn a_running_capture_shows_what_arrived_and_how_the_pull_history_stands() {
+        let ctx = egui::Context::default();
+        let mut desktop = desktop(true);
+        assert_eq!(desktop.rows().len(), Stop::ALL.len() - 1);
+        desktop.settings.options.pull_history = true;
+        assert_eq!(desktop.rows().len(), Stop::ALL.len());
+
+        let ranks = |s, a, b| Some(RarityCounts { s, a, b });
+        let at = |status, pulls| CaptureSnapshot {
+            capture_session: 1,
+            stage: CaptureStage::Complete,
+            sections: PerSection {
+                discs: Some(301),
+                agents: Some(45),
+                wengines: Some(170),
+            },
+            breakdown: Breakdown {
+                discs: ranks(301, 0, 0),
+                wengines: ranks(23, 147, 0),
+                agents_at_max_level: 30,
+                pulls,
+            },
+            pull_history: Some(status),
+            ..CaptureSnapshot::default()
         };
-        assert_eq!(ranks(counts), "S 1,412  ·  A 380  ·  B –");
+        desktop.run_live_import = true;
+        desktop.run_pull_history = true;
+        let (progress, _) = desktop.start_test_run(&ctx, at(Status::Waiting, None));
+        let detail = |desktop: &Desktop, stop| desktop.row(stop).detail;
+        assert_eq!(
+            detail(&desktop, Stop::Section(Section::Wengines)),
+            ranks(23, 147, 0).map(Detail::Ranks)
+        );
+        assert_eq!(
+            detail(&desktop, Stop::Section(Section::Agents)),
+            Some(Detail::Text("30 at Lv. 60".into()))
+        );
+        let row = desktop.row(Stop::Pulls);
+        assert_eq!((row.mark, row.status), (Mark::Now, "Waiting for you"));
+        assert!(row.detail.is_some());
+
+        desktop.progress = at(Status::Fetching { pulls: 240 }, None);
+        let row = desktop.row(Stop::Pulls);
+        assert_eq!((row.status, row.count), ("Receiving", Some(240)));
+        desktop.progress = at(Status::Failed, None);
+        assert_eq!(desktop.row(Stop::Pulls).status, "Incomplete");
+
+        let done = Status::Done {
+            pulls: 1446,
+            new: 6,
+        };
+        *progress.lock().unwrap() = at(done, ranks(26, 173, 1247));
+        desktop.poll(&ctx);
+        let row = desktop.row(Stop::Pulls);
+        assert_eq!((row.status, row.count), ("Arrived", Some(1446)));
+        assert_eq!(row.detail, ranks(26, 173, 1247).map(Detail::Ranks));
+        assert!(row.arrival.is_some());
+
+        // Search History was opened again: the row starts over.
+        *progress.lock().unwrap() = at(Status::Fetching { pulls: 0 }, None);
+        desktop.poll(&ctx);
+        let row = desktop.row(Stop::Pulls);
+        assert_eq!((row.status, row.count), ("Receiving", None));
+        assert!(row.arrival.is_none());
+
+        // Pulls from an earlier capture are named, never passed off as new.
+        desktop.progress = at(Status::Waiting, None);
+        let (mark, status, detail) = desktop.pulls_not_read(&Breakdown {
+            pulls: ranks(26, 173, 1247),
+            ..Breakdown::default()
+        });
+        assert_eq!((mark, status), (Mark::Waiting, "Not received"));
+        assert_eq!(detail, Some(Detail::Text("1,446 in the file".into())));
+        desktop.request_stop();
+        desktop.poll_to_end(&ctx);
     }
 
     #[test]
@@ -1079,8 +1160,8 @@ mod tests {
             has_backup_candidate: false,
         };
         let lines = live_status_lines(&waiting);
-        assert!(lines[0].2.contains("ws://127.0.0.1:23314/ws"));
-        assert!(lines[0].2.contains("Waiting for Zenless Companion"));
+        assert!(lines[0].1.contains("ws://127.0.0.1:23314/ws"));
+        assert!(lines[0].1.contains("Waiting for Zenless Companion"));
         assert_eq!(lines.len(), 1);
 
         // Live streaming with connected browser + standby
@@ -1093,9 +1174,9 @@ mod tests {
             has_backup_candidate: true,
         };
         let live_lines = live_status_lines(&live);
-        assert!(live_lines[0].2.contains("http://localhost:4300"));
-        assert!(live_lines[0].2.contains("2 standby"));
-        assert!(live_lines[0].2.ends_with("Update 3"));
+        assert!(live_lines[0].1.contains("http://localhost:4300"));
+        assert!(live_lines[0].1.contains("2 standby"));
+        assert!(live_lines[0].1.ends_with("Update 3"));
         assert_eq!(live_lines.len(), 1);
 
         // OutOfDate names the cause; the guidance says to log in again
@@ -1108,14 +1189,14 @@ mod tests {
         };
         let stale_lines = live_status_lines(&stale);
         assert_eq!(stale_lines[1].0, Mark::Missing);
-        assert!(stale_lines[1].2.contains("missed reads"));
+        assert!(stale_lines[1].1.contains("missed reads"));
 
         // Unknown items point to an app update instead
         let outdated = LiveSnapshot {
             health: crate::testutil::unknown_agent_health(9999),
             ..live.clone()
         };
-        let (mark, _, text) = &live_status_lines(&outdated)[1];
+        let (mark, text) = &live_status_lines(&outdated)[1];
         assert_eq!(*mark, Mark::Missing);
         assert!(text.starts_with("Out of date (unknown game items): Agent 9999. "));
         assert!(text.contains("will still be saved on Stop"));
@@ -1128,7 +1209,7 @@ mod tests {
             ..live.clone()
         };
         let unv_lines = live_status_lines(&unverifiable);
-        assert!(unv_lines[1].2.contains("No live sync or backup"));
+        assert!(unv_lines[1].1.contains("No live sync or backup"));
 
         // Clean Stop in Live Import mode is not flagged as a partial-capture caveat
         let report = RunReport {
@@ -1157,7 +1238,7 @@ mod tests {
                 stage: CaptureStage::CollectingInventory,
                 sections: PerSection::default(),
                 live: Some(waiting),
-                pull_history: None,
+                ..CaptureSnapshot::default()
             },
         );
         let disc_row = desktop.row(Stop::Section(Section::Discs));
@@ -1172,7 +1253,7 @@ mod tests {
                 standby_clients: 0,
                 ..live.clone()
             }),
-            pull_history: None,
+            ..CaptureSnapshot::default()
         };
         assert!(desktop.guidance().next_step.contains("save a backup"));
         let export_row = desktop.row(Stop::Export);
@@ -1221,7 +1302,7 @@ mod tests {
                 stage: CaptureStage::Complete,
                 sections: PerSection::<usize>::default().map(Some),
                 live: Some(empty.clone()),
-                pull_history: None,
+                ..CaptureSnapshot::default()
             },
         );
         let guidance = desktop.guidance();

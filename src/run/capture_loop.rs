@@ -113,6 +113,7 @@ fn snapshot(
 ) -> CaptureSnapshot {
     let mut snap = pipeline.snapshot();
     snap.pull_history = history.map(Collector::status);
+    snap.breakdown.pulls = history.and_then(Collector::ranks);
     if let (Some(server), Some(tracker)) = (live_server, pipeline.live_tracker()) {
         let status = server.status();
         snap.live = Some(LiveSnapshot {
@@ -273,6 +274,7 @@ mod tests {
             auto_stop: true,
         };
         let mut statuses = Vec::new();
+        let mut ranks = None;
         let mut complete_snapshots = 0;
         let end = capture(
             &mut pipeline,
@@ -292,12 +294,14 @@ mod tests {
                     input.send(key).unwrap();
                 }
                 statuses.push(snapshot.pull_history.unwrap());
+                ranks = snapshot.breakdown.pulls;
             },
         );
         use crate::pull_history::Status;
         assert!(matches!(end, CaptureEnd::Completed), "{end:?}");
         assert_eq!(statuses[0], Status::Waiting);
         assert_eq!(statuses.last(), Some(&Status::Done { pulls: 3, new: 3 }));
+        assert_eq!(ranks.map(|ranks| (ranks.a, ranks.total())), Some((3, 3)));
         let export = pipeline.export_account_data().unwrap();
         assert_eq!(export.pull_history.unwrap().pulls.len(), 3);
     }

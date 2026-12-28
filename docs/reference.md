@@ -40,12 +40,12 @@ See the [quick start](../README.md#export-your-inventory) for desktop instructio
 
 ### Start and close with the game
 
-Tick **More settings → Close ZZZ-Fetcher when the game closes** and the window closes,
+Turn on **Settings → Close ZZZ-Fetcher when the game closes** and the window closes,
 through the same stop and save as the close button, once Zenless Zone Zero
 has run and exited. ZZZ-Fetcher can't start itself when the game starts, but a
 small script can. This one runs at Windows sign-in and opens the app each time
 `ZenlessZoneZero.exe` starts. With **Start capture when the app opens** also
-ticked, the capture is already waiting when the game reaches its login screen.
+on, the capture is already waiting when the game reaches its login screen.
 
 ```powershell
 # zzz-fetcher-with-game.ps1: adjust the path, then start it at sign-in, e.g.
@@ -94,7 +94,7 @@ buffered messages, inventory, and the completion grace period together.
 
 The app reports progress every five seconds in the live-output pane (or terminal
 in command-line mode) and appends plain-text output and errors to
-`zzz-fetcher.log` (override in More settings → Troubleshooting, or with
+`zzz-fetcher.log` (override in Settings → Troubleshooting, or with
 `--log FILE`). Progress distinguishes
 receiving game packets, reassembling messages, recovering the login and session
 keys, and collecting inventory.
@@ -304,9 +304,9 @@ reading the export, and compares imported inventory fields for changes.
 cargo xtask preview-ui
 ```
 
-This builds the optional `ui-review` feature and writes 22 PNGs to
+This builds the optional `ui-review` feature and writes 27 PNGs to
 `.impeccable/review/usability` covering desktop, narrow, compact and 150% zoom
-states. Add `--offline` if Cargo dependencies are cached. Each preview uses
+states, an open menu and the keyboard focus. Add `--offline` if Cargo dependencies are cached. Each preview uses
 a temporary settings folder and a 30-second timeout.
 The native renderer uses synthetic status, inventory and log lines without
 starting a game capture. Screenshots can show local folder paths.

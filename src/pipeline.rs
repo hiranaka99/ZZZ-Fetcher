@@ -5,6 +5,7 @@ mod capture_session;
 
 use crate::account_data::{self, AccountData};
 use crate::assets::{IdMaps, embedded_pair};
+use crate::export::Breakdown;
 use crate::frame::Direction;
 use crate::inventory::{
     Inventory, InventoryEvent, LiveEvent, LiveHealth, LiveTracker, PerSection, Section,
@@ -49,6 +50,8 @@ pub struct CaptureSnapshot {
     pub stage: CaptureStage,
     /// Item count per section; `None` until that section's response arrives.
     pub sections: PerSection<Option<usize>>,
+    /// What the items and pulls received so far are made of.
+    pub breakdown: Breakdown,
     pub live: Option<LiveSnapshot>,
     /// `None` unless the player asked for the pull history.
     pub pull_history: Option<pull_history::Status>,
@@ -349,6 +352,7 @@ impl Pipeline {
             capture_session: self.capture_session_number(),
             stage: self.stage(),
             sections: self.inventory.coverage(),
+            breakdown: Breakdown::of_inventory(&self.inventory),
             live: None,
             pull_history: None,
         }
