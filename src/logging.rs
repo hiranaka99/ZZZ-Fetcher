@@ -8,6 +8,10 @@ use tracing_subscriber::prelude::*;
 /// Detailed result events that the desktop summarizes from the run outcome.
 pub const CAPTURE_RESULT: &str = "capture_result";
 
+/// What the player changed in the game during Live Import. The desktop shows
+/// these events as they are.
+pub const INVENTORY_CHANGE: &str = "inventory_change";
+
 /// Open the diagnostic log for appending, creating it if needed.
 pub fn open_log(path: &Path) -> io::Result<File> {
     std::fs::OpenOptions::new()

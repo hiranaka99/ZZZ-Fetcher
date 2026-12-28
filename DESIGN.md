@@ -99,6 +99,8 @@ Six rows, always there, in capture order: Login, Session key, Drive Discs, Agent
 
 The real transcript, never a stand-in. Lines don't wrap. The time and INFO are quiet, warnings and errors have their colour. The view keeps the newest 2000 lines and says when some are hidden. Clear view never deletes files. An empty log is one line high.
 
+During Live Import it also lists what the player changes in the game, one line for each thing: "Hugo: Lv. 1 → 10". More than three new or removed items share a line with their number and ranks. Names are the English ones from the game. Lock and discard marks are left out.
+
 ### Settings
 
 One column, at most 720 wide, with a rule and a heading for each part. Changes apply at once, so there is no Save. Esc goes back to Capture, unless it only ended a text edit. Restore defaults resets everything on the page except where files are saved.

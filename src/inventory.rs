@@ -1,4 +1,5 @@
 //! Validated inventory responses and capture coverage.
+mod changes;
 mod tracker;
 
 use crate::data::{AgentInfo, DiscInfo, SyncUpdate, WeaponInfo};

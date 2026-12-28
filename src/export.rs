@@ -116,7 +116,7 @@ pub struct RarityCounts {
 impl RarityCounts {
     /// One item of unknown rank would make the split disagree with the total
     /// beside it, so the split is then left out altogether.
-    fn of(ranks: impl IntoIterator<Item = Option<Rarity>>) -> Option<Self> {
+    pub fn of(ranks: impl IntoIterator<Item = Option<Rarity>>) -> Option<Self> {
         ranks
             .into_iter()
             .try_fold(Self::default(), |mut counts, rank| {

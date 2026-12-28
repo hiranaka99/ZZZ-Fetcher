@@ -8,10 +8,11 @@ use crate::pipeline::{CaptureSnapshot, CaptureStage};
 use crate::pull_history::Status;
 use tracing::{Level, Metadata, info, warn};
 
-/// Show progress, warnings and errors. The worker summarizes the raw result
+/// Show progress, changes in the game, warnings and errors. The worker summarizes the raw result
 /// separately so a failure only appears once, with the same advice as the board.
 pub(super) fn visible(event: &Metadata<'_>) -> bool {
     event.target() == module_path!()
+        || event.name() == crate::logging::INVENTORY_CHANGE
         || (*event.level() <= Level::WARN && event.name() != crate::logging::CAPTURE_RESULT)
 }
 
@@ -171,12 +172,14 @@ mod tests {
                     ..full.clone()
                 },
             );
+            info!(name: logging::INVENTORY_CHANGE, "Hugo: Lv. 1 → 10");
             warn!("item skipped");
             tracing::error!(name: logging::CAPTURE_RESULT, "raw failure");
         });
         assert!(!window.contains("Search History") && !window.contains("pulls"));
         assert!(file.contains("diagnostic counters") && file.contains("raw failure"));
         assert!(!window.contains("diagnostic counters") && !window.contains("raw failure"));
+        assert!(window.contains("INFO Hugo: Lv. 1 → 10"));
         assert!(window.contains("WARN item skipped"));
         assert_eq!(window.matches("Log in to the game now").count(), 1);
         assert_eq!(window.matches("New login received").count(), 1);

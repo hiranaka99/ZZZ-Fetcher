@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With Live Import, the log shows what you change in the game while you play, such
+  as **Hugo: Lv. 1 → 10**: levels, promotions, skills, Mindscapes, new and removed
+  gear, and who equipped what.
 - New look that matches the redesigned Zenless Companion: the same colours, type
   and controls. **Capture**, **How it works** and **Settings** are now
   pages in a menu at the top, and the log runs along the bottom of the window.
