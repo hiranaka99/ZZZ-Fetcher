@@ -1,5 +1,6 @@
 //! A job on its own thread, observed by the UI without ever blocking a frame.
 use super::log_sink::{FileLog, LogEvent, UiLog};
+use super::transcript;
 use crate::pipeline::CaptureSnapshot;
 use crate::run::{self, Options, RunError, RunReport};
 use eframe::egui;
@@ -8,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 const LOG_CHANNEL_SIZE: usize = 512;
 /// Longest a single frame spends moving log events into the transcript.
@@ -142,7 +144,9 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
             Ok(file) => FileLog::new(file),
             Err(e) => {
                 return Completion {
-                    result: Err(format!("Cannot open log {}: {e}", options.log.display())),
+                    result: Err(format!(
+                        "Couldn’t open the log file. Choose a writable folder in More settings. {e}"
+                    )),
                     log_error: None,
                 };
             }
@@ -152,7 +156,7 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
         let subscriber = crate::logging::timed(
             file.clone(),
             crate::logging::Clock::Utc,
-            log,
+            log.with_filter(transcript::visible),
             crate::logging::Clock::LocalTime,
         );
         let result = tracing::subscriber::with_default(subscriber, || {
@@ -167,6 +171,7 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
                 options.log.display(),
                 options.out.display()
             );
+            let mut last = CaptureSnapshot::default();
             // Caught here, while the subscriber is installed, so that a panic
             // reaches the log file and not only the window.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -175,7 +180,11 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
                     crate::capture::LiveSource::open,
                     &stop,
                     |snapshot| {
-                        *progress.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
+                        if snapshot != last {
+                            transcript::progress(&last, &snapshot);
+                            *progress.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.clone();
+                            last = snapshot;
+                        }
                     },
                 )
             }));
@@ -192,12 +201,12 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
                     Ok(report)
                 }
                 Ok(Err(error)) => {
-                    tracing::error!("Capture {run_number} failed: {error}");
-                    Err(summary(&error))
+                    tracing::error!(name: crate::logging::CAPTURE_RESULT, "Capture {run_number} failed: {error}");
+                    Err(summary(&error, &last))
                 }
                 Err(panic) => {
                     let message = panic_message(panic);
-                    tracing::error!("Capture {run_number} failed: {message}");
+                    tracing::error!(name: crate::logging::CAPTURE_RESULT, "Capture {run_number} failed: {message}");
                     Err(message)
                 }
             }
@@ -209,12 +218,28 @@ pub fn capture(options: Options, run_number: usize) -> impl FnOnce(Job) -> Compl
     }
 }
 
-/// What the status line says about a failed run. The transcript and the log
-/// file carry the full error.
-pub fn summary(error: &RunError) -> String {
+/// The board and transcript share one explanation. The file keeps the full error.
+pub fn summary(error: &RunError, last: &CaptureSnapshot) -> String {
     match error {
-        RunError::NothingCaptured => {
-            "No inventory was received. Start a new capture before logging into the game.".into()
+        RunError::NothingCaptured if last.capture_session == 0 => {
+            "Couldn’t read the login. Start capture at the login screen, then log in.".into()
+        }
+        RunError::NothingCaptured if last.stage == crate::pipeline::CaptureStage::RecoveringKey => {
+            "No session key. Check Session key recovery in More settings, then retry.".into()
+        }
+        RunError::NothingCaptured => "No items to export. No JSON file was saved.".into(),
+        RunError::NoValidBackup(_) if last.capture_session == 0 => {
+            "No login received. Start capture before logging in to save a backup.".into()
+        }
+        RunError::Save { source, .. } => {
+            format!("Couldn’t save the JSON file. Choose a writable folder and try again. {source}")
+        }
+        RunError::Recording { source, .. } => {
+            format!("Couldn’t start recording. Choose a new file or turn off recording. {source}")
+        }
+        RunError::Start(error) => format!("Couldn’t start capture. {error}"),
+        RunError::Interrupted(error) => {
+            format!("Capture stopped before any inventory arrived. {error}")
         }
         other => other.to_string(),
     }
@@ -250,6 +275,17 @@ mod tests {
             worker.poll(|event| seen.push(event.text)).0
         });
         seen
+    }
+
+    #[test]
+    fn failed_export_advice_depends_on_how_far_login_got() {
+        let mut progress = CaptureSnapshot::default();
+        assert!(summary(&RunError::NothingCaptured, &progress).contains("login screen"));
+        progress.capture_session = 1;
+        progress.stage = crate::pipeline::CaptureStage::RecoveringKey;
+        assert!(summary(&RunError::NothingCaptured, &progress).contains("Session key recovery"));
+        progress.stage = crate::pipeline::CaptureStage::Complete;
+        assert!(summary(&RunError::NothingCaptured, &progress).contains("No items"));
     }
 
     #[test]

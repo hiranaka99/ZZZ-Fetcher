@@ -289,6 +289,7 @@ pub fn run<S: DatagramSource + 'static>(
     match pipeline.region() {
         Some(region) => tracing::info!("region: {region}"),
         None => tracing::warn!(
+            name: crate::logging::CAPTURE_RESULT,
             "no login handshake could be decoded; check capture order and protocol compatibility"
         ),
     }
@@ -422,7 +423,10 @@ fn export(
     }
     let complete = pipeline.complete();
     if !complete {
-        tracing::warn!("partial capture: at least one inventory response was not received");
+        tracing::warn!(
+            name: crate::logging::CAPTURE_RESULT,
+            "partial capture: at least one inventory response was not received"
+        );
     }
     if let CaptureEnd::Failed(error) = &end {
         tracing::error!("capture stopped early: {error}; saving the inventory received so far");

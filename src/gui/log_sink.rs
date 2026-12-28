@@ -74,9 +74,7 @@ impl Drop for EventWriter {
         }
         let mut text = String::from_utf8_lossy(&self.bytes).into_owned();
         if self.truncated {
-            text.push_str(
-                "\nWARN Log event shortened in the view; full text is in the log file.\n",
-            );
+            text.push_str("\nWARN Message shortened. See the log file for the full text.\n");
         }
         match self.sink.sender.try_send(LogEvent {
             text,

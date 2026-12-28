@@ -1,6 +1,8 @@
 //! The transcript: a bounded, virtualized, horizontally scrollable log.
 use super::log_sink::LogEvent;
 use super::theme::{ERROR, LOG_FONT_SIZE, MUTED, TEXT, WARNING, action};
+use crate::pipeline::CaptureSnapshot;
+use crate::run::{CaptureEnd, RunReport};
 use eframe::egui::{self, Color32, FontId};
 use std::collections::VecDeque;
 use tracing::Level;
@@ -14,8 +16,8 @@ pub fn clock_time(at: chrono::DateTime<chrono::Local>) -> String {
     at.format("%H:%M:%S").to_string()
 }
 
-/// Length of a leading `HH:MM:SS ` time, which is drawn dimmer than the event.
-fn time_prefix(text: &str) -> usize {
+/// Keep routine timestamps and INFO labels quieter than the message.
+fn muted_prefix(text: &str) -> usize {
     let bytes = text.as_bytes();
     let timed = bytes.len() > 8
         && bytes[8] == b' '
@@ -26,7 +28,13 @@ fn time_prefix(text: &str) -> usize {
                 byte.is_ascii_digit()
             }
         });
-    if timed { 8 } else { 0 }
+    if !timed {
+        0
+    } else if text[8..].starts_with("  INFO ") {
+        8 + "  INFO ".len()
+    } else {
+        8
+    }
 }
 
 struct Line {
@@ -97,13 +105,63 @@ impl LogView {
         }
     }
 
+    /// Append the outcome after draining the worker queue, even if it filled up.
+    pub(super) fn saved(&mut self, time: &str, report: &RunReport, snapshot: &CaptureSnapshot) {
+        if matches!(report.end, CaptureEnd::TimedOut) {
+            self.push(
+                format!("{time}  WARN Capture reached the time limit."),
+                WARNING,
+            );
+        }
+        let kind = if report.live_import {
+            self.push(format!("{time}  INFO Included {}.", report.exported), TEXT);
+            "Live Import backup"
+        } else if report.complete {
+            "Export"
+        } else {
+            let missing: Vec<_> = snapshot
+                .sections
+                .iter()
+                .filter_map(|(section, count)| count.is_none().then_some(section.plural()))
+                .collect();
+            self.push(
+                format!(
+                    "{time}  WARN Missing {}. Start a new capture before logging in again.",
+                    missing.join(" and ")
+                ),
+                WARNING,
+            );
+            "Partial export"
+        };
+        let name = report
+            .out
+            .file_name()
+            .unwrap_or(report.out.as_os_str())
+            .to_string_lossy();
+        self.push(format!("{time}  INFO {kind} saved: {name}"), TEXT);
+        // Keep the last warning beside the filename in compact windows.
+        if !report.live_import
+            && report.complete
+            && report.skipped == 0
+            && matches!(report.end, CaptureEnd::Completed)
+        {
+            self.push(
+                format!(
+                    "{time}  INFO Import the JSON in Zenless Optimizer under Settings → Upload."
+                ),
+                TEXT,
+            );
+        }
+    }
+
     /// Record events the worker could not queue; they exist only in the log file.
     pub fn note_dropped(&mut self, dropped: usize) {
         if dropped != 0 {
             self.dropped += dropped;
+            let messages = if dropped == 1 { "message" } else { "messages" };
             self.push(
                 format!(
-                    "{}  WARN {dropped} log events skipped in this view because it could not keep up; the log file retains them.",
+                    "{}  WARN Skipped {dropped} {messages} here. See the log file for details.",
                     clock_time(chrono::Local::now())
                 ),
                 WARNING,
@@ -137,6 +195,9 @@ impl LogView {
         }
         if ui
             .add_enabled(has_lines, egui::Button::new(action("Copy log")))
+            .on_hover_text(
+                "Copy the messages in this view. The log file also includes technical details.",
+            )
             .clicked()
         {
             let mut text = String::new();
@@ -150,14 +211,18 @@ impl LogView {
 
     /// Says how much of the session is not on screen, if anything is missing.
     pub fn overflow_note(&self) -> Option<String> {
-        (self.trimmed > 0 || self.dropped > 0).then(|| {
-            format!(
-                "{} lines shown · {} older lines hidden · {} events skipped in view. Full output is in the log file.",
-                self.lines.len(),
-                self.trimmed,
-                self.dropped
-            )
-        })
+        let mut notes = Vec::new();
+        match self.trimmed {
+            0 => {}
+            1 => notes.push("1 older line hidden".to_owned()),
+            count => notes.push(format!("{count} older lines hidden")),
+        }
+        match self.dropped {
+            0 => {}
+            1 => notes.push("1 message skipped".to_owned()),
+            count => notes.push(format!("{count} messages skipped")),
+        }
+        (!notes.is_empty()).then(|| format!("{}. See the log file for details.", notes.join(" · ")))
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
@@ -187,17 +252,23 @@ impl LogView {
         scroll.show_rows(ui, row_height, self.lines.len(), |ui, rows| {
             ui.set_min_width(width);
             for line in self.lines.range(rows) {
-                let (rect, _) = ui.allocate_exact_size(
+                let (rect, response) = ui.allocate_exact_size(
                     egui::vec2(width.max(ui.available_width()), row_height),
                     egui::Sense::hover(),
                 );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, line.text.as_str())
+                });
+                if line.width > ui.clip_rect().width() {
+                    response.on_hover_text(line.text.as_str());
+                }
                 // Refresh only visible text through egui's layout cache:
                 // moving across DPI scales or atlas resets stays correct.
                 let font = FontId::monospace(LOG_FONT_SIZE);
                 let mut job = egui::text::LayoutJob::default();
                 job.wrap.max_width = f32::INFINITY;
-                let (time, event) = line.text.split_at(time_prefix(&line.text));
-                for (part, color) in [(time, MUTED), (event, line.color)] {
+                let (prefix, event) = line.text.split_at(muted_prefix(&line.text));
+                for (part, color) in [(prefix, MUTED), (event, line.color)] {
                     job.append(part, 0.0, egui::TextFormat::simple(font.clone(), color));
                 }
                 let galley = ui.painter().layout_job(job);
@@ -245,16 +316,43 @@ mod tests {
         log.note_dropped(4);
         let note = log.overflow_note().unwrap();
         assert!(note.contains("3 older lines hidden"), "{note}");
-        assert!(note.contains("4 events skipped"), "{note}");
+        assert!(note.contains("4 messages skipped"), "{note}");
     }
 
     #[test]
-    fn only_a_leading_clock_time_is_dimmed() {
-        assert_eq!(time_prefix("21:03:12  INFO Drive Discs received: 912"), 8);
-        assert_eq!(time_prefix("21:03:12"), 0);
-        assert_eq!(time_prefix("Capture 3 · 2026-11-25 21:01:52"), 0);
-        assert_eq!(time_prefix("2026-11-25T20:03:12Z  INFO late"), 0);
-        assert_eq!(time_prefix("é1:03:12  INFO not a time"), 0);
+    fn timestamps_and_info_are_dimmed_but_warnings_stand_out() {
+        assert_eq!(muted_prefix("21:03:12  INFO Received 912 Drive Discs."), 15);
+        assert_eq!(muted_prefix("21:03:12  WARN Missing Agents."), 8);
+        assert_eq!(muted_prefix("21:03:12 ERROR No items to export."), 8);
+        assert_eq!(muted_prefix("21:03:12"), 0);
+        assert_eq!(muted_prefix("Capture 3 · 2026-11-25 21:01:52"), 0);
+        assert_eq!(muted_prefix("2026-11-25T20:03:12Z  INFO late"), 0);
+        assert_eq!(muted_prefix("é1:03:12  INFO not a time"), 0);
+    }
+
+    #[test]
+    fn partial_export_distinguishes_empty_sections_from_missing_ones() {
+        let mut log = LogView::default();
+        let mut snapshot = CaptureSnapshot::default();
+        snapshot.sections.agents = Some(0);
+        snapshot.sections.discs = Some(5);
+        let report = RunReport {
+            out: std::path::PathBuf::from("a long folder name").join("gear.json"),
+            exported: snapshot.sections.map(Option::unwrap_or_default),
+            breakdown: Default::default(),
+            skipped: 0,
+            complete: false,
+            live_import: false,
+            end: CaptureEnd::TimedOut,
+        };
+        log.saved("21:05:07", &report, &snapshot);
+        assert!(log.lines[0].text.contains("time limit"));
+        assert!(log.lines[1].text.contains("Missing W-Engines."));
+        assert_eq!(log.lines[1].color, WARNING);
+        assert_eq!(
+            log.lines.back().unwrap().text,
+            "21:05:07  INFO Partial export saved: gear.json"
+        );
     }
 
     #[test]

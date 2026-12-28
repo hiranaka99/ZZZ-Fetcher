@@ -5,6 +5,9 @@ use std::path::Path;
 use tracing_subscriber::fmt::{self, MakeWriter};
 use tracing_subscriber::prelude::*;
 
+/// Detailed result events that the desktop summarizes from the run outcome.
+pub const CAPTURE_RESULT: &str = "capture_result";
+
 /// Open the diagnostic log for appending, creating it if needed.
 pub fn open_log(path: &Path) -> io::Result<File> {
     std::fs::OpenOptions::new()

@@ -1021,16 +1021,16 @@ impl Desktop {
                 if room >= 22.0 {
                     ui.label(
                         body_text(if self.busy() {
-                            "Waiting for session output…"
+                            "Waiting for the next capture update…"
                         } else {
-                            "Your capture log will appear here."
+                            "Capture progress and warnings will appear here."
                         })
                         .color(MUTED),
                     );
                 }
                 if room >= 50.0 {
                     ui.label(helper_text(
-                        "Progress and warnings are also saved automatically to the log file.",
+                        "Choose Log folder to find the full diagnostic log.",
                     ));
                 }
             });
