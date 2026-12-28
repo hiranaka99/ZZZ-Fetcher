@@ -13,35 +13,35 @@
       "sha256": "359bffe84c9336c05e9670f4f3ce91b8a55c5b276d93ab3a4912c326118bc5f8"
     },
     "characterIds": {
-      "url": "https://raw.githubusercontent.com/hiranaka99/zzz-optimizer/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/dm/src/dm/character/characterIdMap.json",
+      "url": "https://raw.githubusercontent.com/hiranaka99/zenless-companion/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/dm/src/dm/character/characterIdMap.json",
       "sha256": "25bc67f03bcbaa65296b4d0c200fa324d0ae2651be944ac482c18581d12188fd"
     },
     "discIds": {
-      "url": "https://raw.githubusercontent.com/hiranaka99/zzz-optimizer/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/dm/src/dm/disc/discIdMap.json",
+      "url": "https://raw.githubusercontent.com/hiranaka99/zenless-companion/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/dm/src/dm/disc/discIdMap.json",
       "sha256": "391425222e51c093f46ca24a24d120555659fcbb0da4ee847193c2e6ceb438c5"
     },
     "wengineIds": {
-      "url": "https://raw.githubusercontent.com/hiranaka99/zzz-optimizer/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/dm/src/dm/wengine/wengineIdMap.json",
+      "url": "https://raw.githubusercontent.com/hiranaka99/zenless-companion/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/dm/src/dm/wengine/wengineIdMap.json",
       "sha256": "3f0e382d585fd1d52d0e4ffc1775626018b060b835328d3020b7f30974ec3719"
     },
     "characterStats": {
-      "url": "https://raw.githubusercontent.com/hiranaka99/zzz-optimizer/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/stats/Data/Characters/{key}.json",
+      "url": "https://raw.githubusercontent.com/hiranaka99/zenless-companion/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/stats/Data/Characters/{key}.json",
       "sha256": "4ede48fcd1c14122ed9fef32254e18516df7a5c4e59d9dce0518a6c8f802d9ba"
     },
     "discRules": {
-      "url": "https://raw.githubusercontent.com/hiranaka99/zzz-optimizer/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/consts/src/disc.ts",
+      "url": "https://raw.githubusercontent.com/hiranaka99/zenless-companion/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/consts/src/disc.ts",
       "sha256": "06ece3a9c2ee60f8003e861900b6c981b7ba4d6bad7d8059a17de3228bc36a55"
     },
     "characterRules": {
-      "url": "https://raw.githubusercontent.com/hiranaka99/zzz-optimizer/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/consts/src/character.ts",
+      "url": "https://raw.githubusercontent.com/hiranaka99/zenless-companion/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/consts/src/character.ts",
       "sha256": "1a6a3b81be3afc199875d86713144a85f9878a8c53553f40efc5f3a33cdf1ad3"
     },
     "commonRules": {
-      "url": "https://raw.githubusercontent.com/hiranaka99/zzz-optimizer/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/consts/src/common.ts",
+      "url": "https://raw.githubusercontent.com/hiranaka99/zenless-companion/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/consts/src/common.ts",
       "sha256": "98678d169c5f111b993b2994818f19831f8052de2f05a180970713d427ce68d1"
     },
     "wengineRules": {
-      "url": "https://raw.githubusercontent.com/hiranaka99/zzz-optimizer/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/schema/src/wengine.ts",
+      "url": "https://raw.githubusercontent.com/hiranaka99/zenless-companion/d08dbef5abcfab742f4030602ae56bf1ad8a0319/libs/zzz/schema/src/wengine.ts",
       "sha256": "b0df13bae4fc8bd0460c0ee90a7008064d35d26ff94042eced565cbce42c965f"
     }
   },

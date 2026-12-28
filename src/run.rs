@@ -57,7 +57,7 @@ pub struct Options {
     #[arg(long, value_name = "NAME", default_value = env!("CARGO_PKG_NAME"))]
     pub source: String,
 
-    /// Stream live inventory updates to Zenless Optimizer over loopback WebSocket until stopped.
+    /// Stream live inventory updates to Zenless Companion over loopback WebSocket until stopped.
     #[arg(long)]
     pub live_import: bool,
 
@@ -71,7 +71,7 @@ pub struct Options {
     #[arg(long)]
     pub pull_history: bool,
 
-    /// Extra Zenless Optimizer site allowed to connect to Live Import for this
+    /// Extra Zenless Companion site allowed to connect to Live Import for this
     /// launch, such as https://optimizer.example (repeatable, or separated by
     /// commas).
     /// https://hiranaka99.github.io, http://localhost:4200 and
@@ -426,7 +426,7 @@ fn save_zood(
         "export"
     };
     tracing::info!(
-        "Saved {kind} ({exported}) to {}. Import it in Zenless Optimizer (Settings -> Upload).",
+        "Saved {kind} ({exported}) to {}. Import it in Zenless Companion (Settings -> Upload).",
         out.display()
     );
     match &zood.account_data {

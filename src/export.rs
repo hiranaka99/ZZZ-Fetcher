@@ -1,4 +1,4 @@
-//! Validated Zenless Optimizer export. Protocol extraction has no optimizer dependencies.
+//! Validated Zenless Companion export. Protocol extraction has no optimizer dependencies.
 mod contract;
 use crate::assets::{IdMaps, Specialty};
 use crate::data::{AgentInfo, DiscInfo, WeaponInfo};

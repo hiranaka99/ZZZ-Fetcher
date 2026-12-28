@@ -8,17 +8,17 @@ Windows 10 and 11. ZZZ-Fetcher is a standalone native Rust executable with embed
 
 ## Users
 
-Zenless Zone Zero players exporting their Drive Discs, Agents and W-Engines to Zenless Optimizer.
+Zenless Zone Zero players exporting their Drive Discs, Agents and W-Engines to Zenless Companion.
 
 ## Product Purpose
 
-Capture game traffic, recover the session key and deliver the inventory to Zenless Optimizer through a ZOD JSON file or Live Import.
+Capture game traffic, recover the session key and deliver the inventory to Zenless Companion through a ZOD JSON file or Live Import.
 
 ## Operating Context
 
 Double-click the executable and approve the Windows administrator prompt for PktMon. Start capture before game login, either manually or with the saved **Start capture when the app opens** setting. The walkthrough, capture board and console guide players through login and show inventory progress. All three sections arrive during login without opening inventory screens.
 
-File mode stops automatically once all sections arrive. A partial export includes a warning. Players can use **Settings → Upload** in Zenless Optimizer to import the JSON, including as a fallback when Live Import cannot verify the account.
+File mode stops automatically once all sections arrive. A partial export includes a warning. Players can use **Settings → Upload** in Zenless Companion to import the JSON, including as a fallback when Live Import cannot verify the account.
 
 ## Pull history
 
@@ -28,11 +28,11 @@ Players opt in with **More settings → Save pull history** (saved) or `--pull-h
 
 ### Starting a run
 
-Players opt in with the saved desktop toggle or `--live-import` (optional `--live-port`). The [hosted optimizer](https://hiranaka99.github.io/zzz-optimizer/) connects automatically when enabled. Both apps show connection status. Each [allowed site](docs/live-import-contract.md#1-endpoint-transport-and-origins) has its own browser storage and account links. Players can add sites for one launch with `--allow-origin`.
+Players opt in with the saved desktop toggle or `--live-import` (optional `--live-port`). The [hosted optimizer](https://hiranaka99.github.io/zenless-companion/) connects automatically when enabled. Both apps show connection status. Each [allowed site](docs/live-import-contract.md#1-endpoint-transport-and-origins) has its own browser storage and account links. Players can add sites for one launch with `--allow-origin`.
 
 ### Importing during play
 
-The player reviews the first import and links the verified account to a database slot. Live Import tracks progression, equipment changes and dismantling. The optimizer’s [Mirror game gear](https://github.com/hiranaka99/zzz-optimizer/blob/master/docs/live-import.md#link-once-and-mirror-game-gear) option is an exception to [ADR 0003](docs/adr/0003-preserve-local-work-during-live-import.md). With mirroring enabled, the optimizer can remove unmatched local gear at first import and on later updates.
+The player reviews the first import and links the verified account to a database slot. Live Import tracks progression, equipment changes and dismantling. The optimizer’s [Mirror game gear](https://github.com/hiranaka99/zenless-companion/blob/master/docs/live-import.md#link-once-and-mirror-game-gear) option is an exception to [ADR 0003](docs/adr/0003-preserve-local-work-during-live-import.md). With mirroring enabled, the optimizer can remove unmatched local gear at first import and on later updates.
 
 Optimizers that ask for it also get the account data and pull history of the JSON file, a few seconds after each change. See [ADR 0005](docs/adr/0005-export-account-data-beside-the-gear.md).
 

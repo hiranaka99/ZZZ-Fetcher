@@ -127,7 +127,7 @@ struct Desktop {
     run: Run,
     run_number: usize,
     run_live_import: bool,
-    /// Where Zenless Optimizer may connect from during the active run.
+    /// Where Zenless Companion may connect from during the active run.
     run_sites: String,
     /// The active run's latest progress and clock; the clock stays on screen
     /// after the run ends.

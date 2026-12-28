@@ -73,8 +73,8 @@ const STEPS: [(&str, &str); 3] = [
         "Your inventory arrives during login. You don't need to open any inventory screens.",
     ),
     (
-        "Import into Zenless Optimizer",
-        "Upload the saved JSON file. Or turn on Live Import to keep Zenless Optimizer updated until you stop.",
+        "Import into Zenless Companion",
+        "Upload the saved JSON file. Or turn on Live Import to keep Zenless Companion updated until you stop.",
     ),
 ];
 
@@ -132,19 +132,19 @@ impl Desktop {
                         "You don't need to open any inventory screens.",
                     ),
                     LiveHealth::Live if live.active_origin.is_some() => (
-                        "Optimizer connected",
+                        "Zenless Companion connected",
                         SUCCESS,
-                        "Link your database once in Zenless Optimizer → Settings → Live Import, then check for the Live status there.",
+                        "Link your database once in Zenless Companion → Settings → Live Import, then check for the Live status there.",
                     ),
                     LiveHealth::Live if live.has_backup_candidate => (
                         "Live Import ready",
                         SUCCESS,
-                        "Open Zenless Optimizer to sync, or stop the capture to save a backup.",
+                        "Open Zenless Companion to sync, or stop the capture to save a backup.",
                     ),
                     LiveHealth::Live => (
                         "Live Import ready",
                         SUCCESS,
-                        "Open Zenless Optimizer to sync. The inventory is empty, so there is nothing to back up.",
+                        "Open Zenless Companion to sync. The inventory is empty, so there is nothing to back up.",
                     ),
                     LiveHealth::OutOfDate { .. } => (
                         "Live Import out of date",
@@ -205,7 +205,7 @@ impl Desktop {
                     (
                         status,
                         color,
-                        "If you need it, import the JSON in Zenless Optimizer → Settings → Upload.",
+                        "If you need it, import the JSON in Zenless Companion → Settings → Upload.",
                     )
                 } else {
                     let (status, color) = if !report.complete {
@@ -218,7 +218,7 @@ impl Desktop {
                     (
                         status,
                         color,
-                        "Import the JSON in Zenless Optimizer → Settings → Upload.",
+                        "Import the JSON in Zenless Companion → Settings → Upload.",
                     )
                 }
             }
@@ -236,7 +236,7 @@ impl Desktop {
                     if self.validation.blocking.is_some() {
                         ""
                     } else if self.settings.options.live_import {
-                        "Leave the game at its login screen, choose Start capture, then open Zenless Optimizer."
+                        "Leave the game at its login screen, choose Start capture, then open Zenless Companion."
                     } else {
                         "Leave the game at its login screen, then choose Start capture."
                     },
@@ -471,7 +471,7 @@ impl Desktop {
 
     fn live_import_switch(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.settings.options.live_import, "Live Import")
-            .on_hover_text("Keep Zenless Optimizer updated until you stop the capture.");
+            .on_hover_text("Keep Zenless Companion updated until you stop the capture.");
     }
 
     fn recording_note(&mut self, ui: &mut egui::Ui) {
@@ -897,7 +897,7 @@ fn live_status_lines(live: &LiveSnapshot) -> Vec<(Mark, Color32, String)> {
             Mark::Next,
             MUTED,
             format!(
-                "Live Import {} · Waiting for Zenless Optimizer",
+                "Live Import {} · Waiting for Zenless Companion",
                 live.endpoint
             ),
         )
@@ -1066,7 +1066,7 @@ mod tests {
             desktop
                 .guidance()
                 .next_step
-                .contains("open Zenless Optimizer")
+                .contains("open Zenless Companion")
         );
 
         // Waiting for login / browser
@@ -1080,7 +1080,7 @@ mod tests {
         };
         let lines = live_status_lines(&waiting);
         assert!(lines[0].2.contains("ws://127.0.0.1:23314/ws"));
-        assert!(lines[0].2.contains("Waiting for Zenless Optimizer"));
+        assert!(lines[0].2.contains("Waiting for Zenless Companion"));
         assert_eq!(lines.len(), 1);
 
         // Live streaming with connected browser + standby
@@ -1189,7 +1189,7 @@ mod tests {
         );
         assert!(desktop.offers_update());
         desktop.progress.live = Some(live);
-        assert_eq!(desktop.guidance().status, "Optimizer connected");
+        assert_eq!(desktop.guidance().status, "Zenless Companion connected");
         assert!(desktop.guidance().next_step.contains("Link your database"));
         desktop.request_stop();
         assert_eq!(desktop.row(Stop::Export).status, "Saving");

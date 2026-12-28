@@ -30,7 +30,7 @@ pub fn game_version() -> &'static str {
     lock_metadata().game_version
 }
 
-/// Zenless Optimizer version pinned by `assets/lock.json`.
+/// Zenless Companion version pinned by `assets/lock.json`.
 #[must_use]
 pub fn optimizer_version() -> &'static str {
     lock_metadata().optimizer_version
@@ -48,8 +48,8 @@ pub fn embedded_pair() -> &'static ProtocolPair {
     &PAIR
 }
 
-/// ID -> ZOD key maps, vendored from the zenless-optimizer datamine
-/// (`libs/zzz/dm/src/dm/{character,disc,wengine}` in hiranaka99/zzz-optimizer).
+/// ID -> ZOD key maps, vendored from the Zenless Companion datamine
+/// (`libs/zzz/dm/src/dm/{character,disc,wengine}` in hiranaka99/zenless-companion).
 /// These are the exact keys the optimizer's schemas accept; refresh them from
 /// that repo when new content ships.
 #[derive(Debug)]

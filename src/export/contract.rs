@@ -1,4 +1,4 @@
-//! Rules pinned to Zenless Optimizer 1.15.0+zo (see assets/lock.json).
+//! Rules pinned to Zenless Companion 1.15.0+zo (see assets/lock.json).
 use crate::data::{AgentInfo, DiscInfo};
 pub use live_import_contract::{Rarity, Slot, Stat};
 use std::collections::BTreeSet;

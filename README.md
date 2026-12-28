@@ -1,7 +1,7 @@
 # ZZZ-Fetcher
 
 Export your **Zenless Zone Zero** Agents, Drive Discs, and W-Engines to
-[Zenless Optimizer](https://frzyc.github.io/zenless-optimizer/) in one JSON file.
+[Zenless Companion](https://hiranaka99.github.io/zenless-companion/) in one JSON file.
 Equipped items stay linked to their Agents.
 
 **[Download ZZZ-Fetcher for Windows](https://github.com/hiranaka99/ZZZ-Fetcher/releases/latest)** · [Quick start](#export-your-inventory) · [Live Import](#live-import-optional) · [Troubleshooting](#troubleshooting) · [Changelog](CHANGELOG.md)
@@ -26,7 +26,7 @@ and save it in a folder you can write to. The app runs on its own without instal
    Once Drive Discs, Agents, and W-Engines all show **Arrived**, the app stops
    automatically and saves your export.
 5. **Import the file.** When you see **Export saved**, click **Open export folder**.
-   In [Zenless Optimizer](https://frzyc.github.io/zenless-optimizer/), go to
+   In [Zenless Companion](https://hiranaka99.github.io/zenless-companion/), go to
    **Settings → Upload** and select the JSON file.
 
 To skip step 3 next time, tick **More settings → Start capture when the app
@@ -38,23 +38,23 @@ game. To also open it automatically with the game, see
 ## Live Import (optional)
 
 Tick **Live Import** in the setup panel to stream your inventory to Zenless
-Optimizer over `ws://127.0.0.1:23314/ws`. The app remembers your choice.
-The [hosted optimizer](https://hiranaka99.github.io/zzz-optimizer/) and local
+Companion over `ws://127.0.0.1:23314/ws`. The app remembers your choice.
+The [hosted optimizer](https://hiranaka99.github.io/zenless-companion/) and local
 copies at `http://localhost:4200` and `http://localhost:4300` can connect
 without extra settings. For another site, open the app with
 `--gui --allow-origin https://optimizer.example`.
 
 1. **Leave the game at its login screen**, tick **Live Import**, and click **Start capture**.
-2. **Open [Zenless Optimizer](https://hiranaka99.github.io/zzz-optimizer/)**
+2. **Open [Zenless Companion](https://hiranaka99.github.io/zenless-companion/)**
    and enable Live Import (you can connect before or after logging into the game).
 3. **Log in to the game.** Drive Discs, Agents, and W-Engines arrive automatically
    without opening inventory screens.
-4. **Link your database on the first import.** In Zenless Optimizer, open
+4. **Link your database on the first import.** In Zenless Companion, open
    **Settings → Live Import**. If you see **Review required**, check the account
    and database slot. To keep unmatched local gear, turn off **Mirror game gear**
    before choosing **Link and sync**. Use **Review inventory** for manual matching.
    **Back up, link and mirror** saves a local backup before removing gear missing
-   from the game. With [mirroring](https://github.com/hiranaka99/zzz-optimizer/blob/master/docs/live-import.md#link-once-and-mirror-game-gear)
+   from the game. With [mirroring](https://github.com/hiranaka99/zenless-companion/blob/master/docs/live-import.md#link-once-and-mirror-game-gear)
    enabled, later updates can also remove local gear. The optimizer remembers
    the account link for future logins.
    Check that the status says **Live**. Fetcher can tell
@@ -97,7 +97,7 @@ continue the pulls in a file, the app first copies that file to
 ## What to check after import
 
 - **Gear flags** sync from the game on version 3.4, including Drive Disc and W-Engine locks and Drive Disc discard marks. A fresh login can replace local optimizer flags with the in-game values. If a game update makes a flag unreadable, Live Import preserves its local value and the JSON backup uses `false`.
-- **Agent Potential levels** sync from the game on version 3.4. If a game update makes them unreadable, Fetcher leaves them out, and Zenless Optimizer keeps the levels you set there.
+- **Agent Potential levels** sync from the game on version 3.4. If a game update makes them unreadable, Fetcher leaves them out, and Zenless Companion keeps the levels you set there.
 - **Teams, builds, and preferences** aren’t included in the export.
 - **Account data** reaches the optimizer through the file and Live Import: item
   and currency counts, Bangboo, signal channels with their guarantees, and your

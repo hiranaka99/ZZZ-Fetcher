@@ -13,8 +13,8 @@ The `protocol-pair` crate (`crates/protocol-pair`) parses the pair and checks
 that its halves agree; the app and `cargo xtask update-assets` share that check.
 
 Optimizer IDs and rules are pinned to the
-[zzz-optimizer](https://github.com/hiranaka99/zzz-optimizer) fork of
-genshin-optimizer, revision `d08dbef5abcfab742f4030602ae56bf1ad8a0319`,
+[zenless-companion](https://github.com/hiranaka99/zenless-companion) repository, which
+began as a fork of genshin-optimizer, revision `d08dbef5abcfab742f4030602ae56bf1ad8a0319`,
 version `1.15.0+zo` (game 3.3 content plus 3.4 additions from the fork). The fork carries new game content ahead
 of the upstream release, so items it does not know yet are skipped with warnings.
 `characterMap.json` combines optimizer character keys and specialties into one

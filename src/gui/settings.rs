@@ -28,7 +28,7 @@ pub enum Picker {
 impl Picker {
     fn filter(self) -> (&'static str, &'static [&'static str]) {
         match self {
-            Self::Export => ("Optimizer export", &["json"]),
+            Self::Export => ("Inventory export", &["json"]),
             Self::Recording => ("Datagram recording", &["jsonl"]),
             Self::Log => ("Log file", &["log", "txt"]),
         }

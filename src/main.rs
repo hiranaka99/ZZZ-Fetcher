@@ -2,7 +2,7 @@
 //!
 //! Captures live game traffic via PktMon, decrypts it with the
 //! protocol's session crypto, and exports a ZOD JSON importable by
-//! <https://frzyc.github.io/zenless-optimizer/>.
+//! <https://hiranaka99.github.io/zenless-companion/>.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -122,7 +122,7 @@ impl ConsoleNote {
 struct ConsoleLiveReporter {
     last: Option<pipeline::LiveSnapshot>,
     capture_session: u64,
-    /// Where Zenless Optimizer may connect from, for the first note.
+    /// Where Zenless Companion may connect from, for the first note.
     sites: String,
 }
 
@@ -136,7 +136,7 @@ impl ConsoleLiveReporter {
 
         if prev.is_none() {
             notes.push(ConsoleNote::Info(format!(
-                "Live Import listening on {}; open Zenless Optimizer at {} and log into the game (inventory arrives during login without opening screens)",
+                "Live Import listening on {}; open Zenless Companion at {} and log into the game (inventory arrives during login without opening screens)",
                 live.endpoint, self.sites
             )));
         }
@@ -186,7 +186,7 @@ impl ConsoleLiveReporter {
                     "Inventory is empty. No backup will be saved until items arrive.".into(),
                 )),
                 LiveHealth::Live => notes.push(ConsoleNote::Info(format!(
-                    "Inventory ready (capture session {}, seq {}). Check Settings → Live Import in Zenless Optimizer. Link your database once for automatic updates. Ctrl+C saves a ZOD backup.",
+                    "Inventory ready (capture session {}, seq {}). Check Settings → Live Import in Zenless Companion. Link your database once for automatic updates. Ctrl+C saves a ZOD backup.",
                     snapshot.capture_session, live.published_seq
                 ))),
                 // The capture loop logs the Live Import update advice.

@@ -147,7 +147,7 @@ impl LogView {
         {
             self.push(
                 format!(
-                    "{time}  INFO Import the JSON in Zenless Optimizer under Settings → Upload."
+                    "{time}  INFO Import the JSON in Zenless Companion under Settings → Upload."
                 ),
                 TEXT,
             );
