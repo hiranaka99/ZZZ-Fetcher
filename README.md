@@ -59,6 +59,8 @@ without extra settings. For another site, open the app with
    the account link for future logins.
    Check that the status says **Live**. Fetcher can tell
    when a browser connects, but only the optimizer can confirm the database link.
+   While you play, the app’s log lists each change it reads, such as
+   **Hugo: Lv. 1 → 10**, with or without a connected browser.
 5. **Single-tab coordination.** Only one browser tab across all allowed sites
    holds the active lease at a time; extra tabs wait on standby
    and take over if the active tab disconnects or releases its lease.

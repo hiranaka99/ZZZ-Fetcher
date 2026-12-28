@@ -365,9 +365,15 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
         "live" | "live-waiting" => {
             ran(&mut desktop, 9);
             let pull_history = if state == "live" {
-                desktop
-                    .log
-                    .push("21:05:41  INFO Received 1,446 pulls.".into(), TEXT);
+                for line in [
+                    "21:05:41  INFO Received 1,446 pulls.",
+                    "21:14:20  INFO Hugo: Lv. 1 → 10",
+                    "21:15:02  INFO Hugo equipped Myriad Eclipse and 6 Drive Discs",
+                    "21:16:37  INFO Woodpecker Electro [4]: Lv. 0 → 3",
+                    "21:18:09  INFO Removed Drive Discs: 14 (A 5, B 9)",
+                ] {
+                    desktop.log.push(line.into(), TEXT);
+                }
                 Status::Done {
                     pulls: 1446,
                     new: 1446,

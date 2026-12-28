@@ -198,6 +198,9 @@ impl LiveTracker {
         {
             let delta = prev.diff(&validated);
             if !delta.is_empty() {
+                for change in super::changes::describe(prev, &validated) {
+                    tracing::info!(name: crate::logging::INVENTORY_CHANGE, "{change}");
+                }
                 self.last_good = Some(validated);
                 self.events.push(LiveEvent::Delta {
                     capture_session: self.capture_session,
@@ -263,7 +266,7 @@ mod tests {
     use super::*;
     use crate::data::{AgentInfo, DiscInfo, SyncUpdate, WeaponInfo};
     use crate::export::UnknownItem;
-    use crate::testutil::{test_agent, test_disc, test_wengine};
+    use crate::testutil::{LogSink, test_agent, test_disc, test_wengine};
 
     fn verified(uid: u32) -> AccountIdentity {
         AccountIdentity::Verified(VerifiedAccount {
@@ -416,6 +419,32 @@ mod tests {
                 [LiveEvent::StatusChanged { .. }]
             ));
         }
+    }
+
+    #[test]
+    fn a_change_during_play_is_logged_once_and_the_first_inventory_is_not() {
+        let sink = LogSink::default();
+        let writer = sink.clone();
+        let subscriber = crate::logging::subscriber(move || writer.clone(), std::io::sink);
+        tracing::subscriber::with_default(subscriber, || {
+            let agent = |level| AgentInfo {
+                level,
+                promotion: 1,
+                ..valid_agent(1291)
+            };
+            let mut tracker = LiveTracker::default();
+            login(&mut tracker, vec![], vec![], vec![agent(1)]);
+            for _ in 0..2 {
+                let update = SyncUpdate {
+                    agents: vec![agent(10)],
+                    ..Default::default()
+                };
+                tracker.on_inventory_event(InventoryEvent::Sync(update), IdMaps::get());
+            }
+        });
+        let text = sink.text();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("INFO Hugo: Lv. 1 → 10"), "{text}");
     }
 
     #[test]
