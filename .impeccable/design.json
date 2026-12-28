@@ -436,11 +436,11 @@
       },
       "heading": {
         "displayName": "Heading",
-        "purpose": "The title inside the settings popup."
+        "purpose": "The title of the settings view and of each of its sections."
       },
       "board-row": {
         "displayName": "Board row",
-        "purpose": "Stage names, arrival times, counts and status words, and walkthrough step titles; 16 in the compact layout. The called row's instruction uses the same face at 0.84 of this size."
+        "purpose": "Stage names, arrival times, counts and status words, and walkthrough step titles; 16 in the compact layout."
       },
       "action": {
         "displayName": "Action",
@@ -515,8 +515,8 @@
       "name": "Neutral button",
       "kind": "button",
       "refersTo": "button-secondary",
-      "description": "Illustrative HTML/CSS preview of a native egui control, not shipping code. Browse…, More settings…, Copy log, Clear view, Log folder, Done. Labels are Bahnschrift Semibold 14. Stop capture uses this neutral style at the capture action's size and face; Open export folder is the same control filled blue.",
-      "html": "<button class=\"ds-neutral\">More settings…</button>",
+      "description": "Illustrative HTML/CSS preview of a native egui control, not shipping code. Browse…, More settings, Back to capture, Copy log, Clear view, Log folder. Labels are Bahnschrift Semibold 14. Stop capture uses this neutral style at the capture action's size and face; Open export folder is the same control filled blue.",
+      "html": "<button class=\"ds-neutral\">More settings</button>",
       "css": ".ds-neutral{background:#1c1f24;color:#e9e6df;border:1px solid #3a3e46;border-radius:3px;min-height:30px;padding:6px 11px;font:600 14px Bahnschrift,'Segoe UI Semibold','Segoe UI',sans-serif}.ds-neutral:hover{background:#262a31;border-color:#767c88}.ds-neutral:active{background:#1a3260;border-color:#84b0ff}.ds-neutral:focus-visible{outline:1px solid #f6f8ff;outline-offset:1px}.ds-neutral:disabled{opacity:.55}"
     },
     {

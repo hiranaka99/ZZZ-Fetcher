@@ -41,9 +41,8 @@ Tick **Live Import** in the setup panel to stream your inventory to Zenless
 Optimizer over `ws://127.0.0.1:23314/ws`. The app remembers your choice.
 The [hosted optimizer](https://hiranaka99.github.io/zzz-optimizer/) and local
 copies at `http://localhost:4200` and `http://localhost:4300` can connect
-without extra settings. For another site, save its address under
-**More settings → Extra Zenless Optimizer sites** or pass
-`--allow-origin https://optimizer.example` for one launch.
+without extra settings. For another site, open the app with
+`--gui --allow-origin https://optimizer.example`.
 
 1. **Leave the game at its login screen**, tick **Live Import**, and click **Start capture**.
 2. **Open [Zenless Optimizer](https://hiranaka99.github.io/zzz-optimizer/)**
@@ -89,9 +88,9 @@ without extra settings. For another site, save its address under
 | What you see | What to try |
 | --- | --- |
 | **Login** stays pending | Return to the login screen. Start a new capture and wait for the app’s login prompt before entering the game. |
-| **Login** arrived but **Session key** is pending | Open **More settings… → Session key recovery**, widen the search window, and retry with a fresh login. |
+| **Login** arrived but **Session key** is pending | Return to the login screen, start a new capture, then log in again. If it keeps happening, open the app with `--gui --brute-window 60` to [widen the key search](docs/reference.md#command-line). |
 | A section says **Not received** | Return to the login screen, start a new capture, then log in again. Stopping early can save a partial export. |
-| The app can’t save a file | Choose an existing writable folder with **Browse…**. Check the log destination under **More settings… → Log and export details** too. |
+| The app can’t save a file | Choose an existing writable folder with **Browse…**. Check the **Log file** under **More settings → Troubleshooting** too. |
 | Live Import says **Out of date** | Return to the login screen and log in again so a new capture session collects a fresh snapshot. |
 | Live Import **needs an app update** | The game has an Agent, W-Engine or Drive Disc set this version doesn't know, often right after a game patch. Install the [latest release](https://github.com/hiranaka99/ZZZ-Fetcher/releases/latest), then start a new capture and log in again. If you already have it, wait for the next release. Until then, turn off **Live Import** and run a standard file export, which skips unknown items. |
 | Fetcher is connected but gear hasn't updated | Check **Settings → Live Import** in the optimizer. Complete any pending review and select the linked database. Adding a separate copy leaves the old item in place. |

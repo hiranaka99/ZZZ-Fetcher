@@ -160,11 +160,15 @@ components:
     backgroundColor: "{colors.ground}"
     textColor: "{colors.text}"
     typography: "{typography.log}"
-  settings-popup:
+  settings-bar:
     backgroundColor: "{colors.rail}"
     textColor: "{colors.text}"
-    rounded: "{rounded.popup}"
-    width: "360px"
+    typography: "{typography.heading}"
+    padding: "11px 20px"
+  settings-view:
+    backgroundColor: "{colors.ground}"
+    textColor: "{colors.text}"
+    padding: "18px 20px"
 ---
 
 # Design System: ZZZ-Fetcher
@@ -206,8 +210,8 @@ Three near-black surfaces step from the plate up to the rail, warm pale ink read
 
 ### Neutral
 - **Board Plate** (`board`, #050506): the plate behind the board, the darkest surface in the window.
-- **Work Ground** (`ground`, #0b0c0e): the work area behind the log.
-- **Graphite Rail** (`rail`, #16181c): header, setup rail, compact strip, popup and menus.
+- **Work Ground** (`ground`, #0b0c0e): the work area behind the log and the settings view.
+- **Graphite Rail** (`rail`, #16181c): header, setup rail, compact strip, settings bar and menus.
 - **Field Well** (`field`, #0f1013): text fields and other inset wells.
 - **Warm Pale Ink** (`text`, #e9e6df): primary text, the text cursor, the Next mark, and the Export line bar.
 - **Platform Grey** (`muted`, #9b978e): helper text, tracked capital headings, waiting rows, quiet annotations, and the time prefix of log lines.
@@ -237,13 +241,13 @@ The fonts are read from the Windows font folder at run time (`bahnschrift.ttf`, 
 ### Hierarchy
 - **Title** (Bahnschrift 700, 22): the product name in the header and the amber clock opposite it.
 - **Headline** (Bahnschrift 600, 20; 18 in the compact layout): the run's status on the board plate, with the elapsed time beside it in the same face, and the walkthrough's title.
-- **Heading** (Bahnschrift 600, 18): the title inside the settings popup.
-- **Board row** (Bahnschrift 400, 19; 16 compact): stage names, arrival times, counts and status words, and the walkthrough's step titles. The instruction on the row being called is set in the same face at 0.84 of the row size (16; 13 compact).
+- **Heading** (Bahnschrift 600, 18): the title of the settings view and of each of its sections.
+- **Board row** (Bahnschrift 400, 19; 16 compact): stage names, arrival times, counts and status words, and the walkthrough's step titles.
 - **Action** (Bahnschrift 600, 15, tracking 0.3): the capture action.
 - **Button** (Bahnschrift 600, 14): the label of every other button.
 - **Label** (Bahnschrift 600, 13, tracking 0.3): field labels, each in a row 18 points high so fields in neighbouring columns stay level.
 - **Caps** (Bahnschrift 600 at 87.5 width, 12, tracking 1.4, uppercase, muted): the board's column headings (Time, Stage, Count, Status) and the Log heading. A column or section heading only; never an eyebrow above a headline.
-- **Body** (Segoe UI 400, 14 on a 20-point line, tracking 0.08): the guidance sentence while it is the next thing to do, field values, the select and its menu, checkbox labels, collapsing section titles, failure messages.
+- **Body** (Segoe UI 400, 14 on a 20-point line, tracking 0.08): the guidance sentence while it is the next thing to do, field values, the select and its menu, checkbox labels, failure messages.
 - **Helper** (Segoe UI 400, 13 on an 18-point line, tracking 0.08, muted): secondary instructions, folder hints, versions, the run number, paths, and the quiet annotation beside an arrived row.
 - **Log** (Consolas 400, 13): the transcript only, in rows at least 20 points high with a 3-point gap.
 
@@ -258,17 +262,17 @@ The fonts are read from the Windows font folder at run time (`bahnschrift.ttf`, 
 
 The window opens at 1120 × 760 and can shrink to 760 × 640. A 52-point header spans the top: a 6 × 26 blue line strip, the product name, the App and Game versions in helper text, and the local clock at the right edge. Below it, a 272-point setup rail sits left of the work area, and the work area stacks the board plate over the log.
 
-- **Setup rail** (inset 18): Region, then the export filename with its folder underneath, then the opt-in **Live Import** checkbox and its endpoint hint, then one sentence of help and the How it works link. The capture action (full width, 44 high) and More settings are pinned to the bottom of the rail; the fields above them scroll if the window is short.
+- **Setup rail** (inset 18): Region, then the export filename with its folder underneath, then the opt-in **Live Import** checkbox and the How it works link. The capture action (44 high) and More settings (32 high) are both full width and pinned to the bottom of the rail; the fields above them scroll if the window is short.
 - **Board plate** (inset 20 at the sides, 14 above, 12 below): the status headline with elapsed time, actions or the run number at the right, one guidance sentence, then the board (plus Live Import status lines or saved-run caveats underneath). The plate is as tall as its content, but always leaves 150 points under itself for the log (130 when the log is empty), with the plate's own margins counted on top of that. Only in a window too short for that does the board scroll inside the plate, behind a solid scrollbar.
 - **Log area** (inset 20 at the sides, 10 above, 12 below): a 30-point controls row, a hairline, the transcript, a hairline, and the log folder footer. Header and footer keep their place however short the window is.
-- **Compact layout** (window narrower than 900): the rail becomes a strip above the board (inset 16). Region and the export filename share one row, with the folder hint beside the Export file label instead of under the field; the **Live Import** toggle sits directly below; the capture action (36 high), More settings and How it works share the next row. The strip is as tall as its content. Plate and log insets drop to 16, plate padding to 10 above and 8 below.
+- **Compact layout** (window narrower than 900): the rail becomes a strip above the board (inset 16). Region and the export filename share one row, with the folder hint beside the Export file label instead of under the field; the **Live Import** toggle sits directly below; the capture action and More settings (both 36 high) and How it works share the next row. The strip is as tall as its content. Plate and log insets drop to 16, plate padding to 10 above and 8 below.
 - **Board columns:** Time (76 wide), Stage (flexible), Count (84 wide, right-aligned, 20 before Status), Status (172 wide; 146 compact). The Time column and the column headings belong to the wide layout, and the Time column is dropped whenever the Stage column would be left with less than 330. Without a Time column the arrival time is appended to the status words (Arrived 21:02).
 
-Rhythm is tight and even: 8 across and 7 down between items, 8 between a help line and the next field, 12 between fields, 18 before the help sentence. Prose wraps to its column; long paths lose their beginning rather than their end, and the full path is on hover.
+Rhythm is tight and even: 8 across and 7 down between items, 8 between a help line and the next field, 12 between fields. Prose wraps to its column; long paths lose their beginning rather than their end, and the full path is on hover.
 
 ## Elevation & Depth
 
-Flat. Depth is tonal: the plate is the darkest surface, the work ground one step lighter, the rail and header a step lighter again, and fields sink below the rail. Hairlines separate; nothing glows, floats or carries texture. No shadow is authored anywhere. The settings popup and the region menu keep egui's stock popup shadow and a 1-point border, which is the only place one surface sits over another.
+Flat. Depth is tonal: the plate is the darkest surface, the work ground one step lighter, the rail and header a step lighter again, and fields sink below the rail. Hairlines separate; nothing glows, floats or carries texture. No shadow is authored anywhere. The region menu keeps egui's stock popup shadow and a 1-point border, which is the only place one surface sits over another.
 
 The one lit effect belongs to the board: a row that has just arrived is washed in amber and settles to nothing. It is the only amber field on the plate; the row the capture is waiting on is not tinted.
 
@@ -277,7 +281,7 @@ The one lit effect belongs to the board: a row that has just arrived is washed i
 
 ## Shapes
 
-Square-shouldered. Buttons, fields, the select and checkboxes share a 3-point corner; the popup and menus use 4. Board rows have no corners at all: they are full-width bands divided by a 1-point hairline along their top edge. The line bar is a 4-point upright with a 1-point corner, as tall as the row's lettering. State marks are small circles and strokes drawn by the painter (stroke 1.6; the failure cross 2.0), never glyphs from a font, so they do not depend on a typeface having a symbol. A stage with no arrival time shows an 18-point dash where the time would be.
+Square-shouldered. Buttons, fields, the select and checkboxes share a 3-point corner; menus use 4. Board rows have no corners at all: they are full-width bands divided by a 1-point hairline along their top edge. The line bar is a 4-point upright with a 1-point corner, as tall as the row's lettering. State marks are small circles and strokes drawn by the painter (stroke 1.6; the failure cross 2.0), never glyphs from a font, so they do not depend on a typeface having a symbol. A stage with no arrival time shows an 18-point dash where the time would be.
 
 ## Components
 
@@ -286,9 +290,9 @@ The sidecar's HTML and CSS snippets are illustrative previews for the design pan
 ### Buttons
 - **Shape:** 3-point corners, 1-point border, no shadow; controls are at least 30 high with 11 × 6 padding.
 - **Primary:** filled with the service line blue, pale `on-line` text. There is one per screen and it marks the next step: Start capture when idle, Start new capture after a failure, and Open export folder once an export is saved. After a save the capture action in the rail returns to the neutral style, so blue never appears twice.
-- **Capture action:** one stable control, 44 high in the rail and 36 in the compact strip, set in the action face. It reads Start capture, then Stop capture, then a disabled Stopping…; Stop is a neutral button, never blue and never red. When the form blocks a capture it is disabled and the reason is written in red beside it. A Review settings link follows the reason only when the fix is inside the More settings popup; a problem with the export file shows its message alone, because the field is right there.
+- **Capture action:** one stable control, 44 high in the rail and 36 in the compact strip, set in the action face. It reads Start capture, then Stop capture, then a disabled Stopping…; Stop is a neutral button, never blue and never red. When the form blocks a capture it is disabled and the reason is written in red beside it. A Review settings link follows the reason only when the fix is in the settings view; a problem with the export file shows its message alone, because the field is right there.
 - **Hover / pressed:** primary lightens, then deepens, and gains a pale border (1 point on hover, 1.5 pressed). Neutral buttons lighten with a brighter border; pressed, they turn deep blue with a link-blue border.
-- **Neutral:** graphite fill with a grey border, labelled in the button face: Browse…, More settings…, Copy path, Copy log, Clear view, Log folder, Restore defaults, Done, Got it. Open export folder is the same control filled blue.
+- **Neutral:** graphite fill with a grey border, labelled in the button face: Browse…, More settings, Back to capture, Copy path, Copy log, Clear view, Log folder, Restore defaults, Got it. Open export folder is the same control filled blue.
 - **Disabled:** drawn at 55% opacity.
 - **Links:** How it works, Turn off, Review settings and Get the latest version are plain link-blue text.
 
@@ -296,33 +300,38 @@ The sidecar's HTML and CSS snippets are illustrative previews for the design pan
 - **Style:** a 30-high well in the field colour with 3-point corners; values in body text.
 - **Filename fields:** the field edits the filename only, beside a Browse… button sized from its own label. The folder is shown underneath in helper text, cut from the left with an ellipsis when it does not fit, with the full path on hover; the folder changes through the native Windows dialog, which follows the system theme.
 - **Region:** a native select, Auto-detect by default.
-- **Seconds:** drag values with an `s` suffix, zero or more.
-- **Validation:** one sentence in red helper text that names the field and says what to do (Export needs a filename. / Export folder does not exist. Choose an existing folder. / Export and log must use different files.). It sits beside the start action; the recording's own problem also appears beside its field in the popup.
-- **Checkboxes and collapsing sections:** labelled in body text, with wells lighter than the rail.
+- **Numbers:** drag values 104 wide and left-aligned like text fields. Seconds carry an `s` suffix; a capture time limit of zero reads No limit.
+- **Validation:** one sentence in red helper text that names the field and says what to do (Export needs a filename. / Export folder does not exist. Choose an existing folder. / Export and log must use different files.). It sits beside the start action; the recording's own problem appears beside its field in the settings view, and any other problem fixed there appears in that view’s bar.
+- **Checkboxes:** labelled in body text, with wells lighter than the rail.
 - **Focus and selection:** egui's own focus outline and a blue selection with a pale 1-point stroke; the text cursor is 1.5 points of pale ink.
 
 ### Navigation
-There is none. The app is one window with one surface; the only overlay is the settings popup.
+One window, two views: the capture and the settings. More settings and Back to capture swap them instantly, under a header that never moves. Nothing opens over the window except the region menu and native file dialogs.
 
 ### The Board (signature)
 Six rows, always present, always in capture order: Login, Session key, Drive Discs, Agents, W-Engines, Export.
 - **Row:** 34 high at 19 points; 25 high at 16 in the compact layout. From the left: arrival time or dash, line bar, stage name, detail, count, mark, status words. Waiting rows set their name in muted grey; every other row uses pale ink.
-- **The row being called:** carried by an amber dash in the Time cell, the amber half-filled mark and amber status words (Waiting for you, Reading, Saving), and its instruction. It has no background of its own.
-- **Detail** uses the board face at 84% of the row size in pale ink. Login prompts the player to log into the game, Session key asks to keep the game open, and inventory rows explain that data arrives automatically during login. On arrival, the detail shows a breakdown of the section or the saved filename on Export in quieter helper text. Truncated text ends with an ellipsis and appears in full on hover.
-- **Statuses by run state:** idle shows Next on Login and Upcoming on the rest; a running capture shows Starting, Waiting for you, Reading, Receiving, Saving, Waiting, On Stop (during active Live Import) and Arrived; a failed run shows Not received on stages that never arrived and Not saved with a cross on Export; a saved run shows Arrived, Saved, and Not received with the bar mark on any missing section. Active Live Import runs also list the endpoint, connected browser origin/standby count, live stream state, and any `OutOfDate` or `UnverifiableAccount` caveats with marks under the board. When the game holds items this version does not know, the guidance above the board names them (three at most, then a count) and asks for an app update instead of a new login, or a standard JSON export while no newer version exists. A Get the latest version link follows it, and the caveat names the items beside its mark.
+- **The row being called:** carried by an amber dash in the Time cell, the amber half-filled mark and amber status words (Waiting for you, Reading, Saving). It has no background of its own; the sentence above the board says what to do.
+- **Detail** is helper text and appears only once an export is saved: a breakdown of the section, the saved filename on Export, or how to collect a section that is missing. It never repeats the guidance. Truncated text ends with an ellipsis and appears in full on hover.
+- **Statuses by run state:** idle shows Next on Login and Upcoming on the rest; a running capture shows Starting, Waiting for you, Reading, Receiving, Saving, Waiting, On Stop (during active Live Import) and Arrived; a failed run shows Not received on stages that never arrived and Not saved with a cross on Export; a saved run shows Arrived, Saved, and Not received with the bar mark on any missing section. Active Live Import runs also list the endpoint, connected browser origin, standby count and update number on one line under the board, with the allowed sites on hover, and any `OutOfDate` or `UnverifiableAccount` caveat with its mark on a second. When the game holds items this version does not know, the guidance above the board names them (three at most, then a count) and asks for an app update instead of a new login, or a standard JSON export while no newer version exists. A Get the latest version link follows it, and the caveat names the items beside its mark.
 - **Results:** Drive Discs and W-Engines show their S, A and B counts, with a dash for a rank nobody holds. Agents shows how many are at Lv 60, because the bundled game data has no agent rank. Counts sit in the amber Count column, grouped in thousands.
 - **Arrival:** the moment a row arrives it is washed in amber at 22% and settles to nothing over 0.9 seconds on a cubic ease-out. Nothing else on the plate is ever tinted, and nothing moves, flips or slides. When a new login advances `capture_session` during a Live Import run, arrival timestamps reset so the new login's stages arrive fresh.
-- **Headline and guidance:** the status and the sentence under it are always chosen together. The sentence is body text while it is the next thing to do (during a capture and once an export is saved) and helper text otherwise. A failure adds its message in red; a saved export with caveats lists each as one yellow sentence with the bar mark under the board (a clean Stop in Live Import mode saves the backup without a caveat).
+- **Headline and guidance:** the status and the sentence under it are always chosen together. The sentence is body text while it is the next thing to do (during a capture and once an export is saved) and helper text otherwise. After a failure its own message, in red, takes the place of the sentence. A saved export lists skipped items and an early end as yellow sentences with the bar mark under the board; a missing section is explained on its row, and choosing Stop is never a caveat.
 - **Accessibility:** each row is exposed to assistive technology as one sentence (Drive Discs: Arrived 21:03, 912. S 412 · A 380 · B 120).
 
 ### Walkthrough
-On first launch the walkthrough takes the board's place on the plate: a headline, one sentence, and three numbered steps explaining login-without-opening-screens and standard JSON vs Live Import, set in the board's own rows and hairlines, with muted fixed-cell numerals in a 40-point column. Got it dismisses it, and the dismissal is remembered by an empty marker file; starting a capture dismisses it too. How it works reopens it at any time when no capture is running.
+On first launch the walkthrough takes the board's place on the plate: a headline and three numbered steps with one short line each, set in the board's own rows and hairlines, with muted fixed-cell numerals in a 40-point column. Got it dismisses it, and the dismissal is remembered by an empty marker file; starting a capture dismisses it too. How it works reopens it at any time when no capture is running.
 
 ### Log
-The real transcript, below the board. Consolas at 13 in rows at least 20 high with a 3-point gap; long lines do not wrap and scroll sideways. The window's log writes local time as HH:MM:SS, the same clock as the board, and that leading time is drawn in muted grey; the saved log file keeps UTC. Lines are coloured by level: red for errors, notice yellow for warnings, pale ink for info, muted for the rest. Each capture begins with a muted Capture N line. The view keeps the newest 2000 lines and says so in the footer when older lines are hidden or events were skipped; the file always has everything. Copy log, Clear view and Auto-scroll sit right of the Log heading; Clear view never deletes files. The footer holds Log folder and the log's path on one truncated line. An empty log says, in muted text, that the capture log will appear here, with one helper line under it; in a short window each of the two lines is shown whole or not at all, never clipped.
+The real transcript, below the board. Consolas at 13 in rows at least 20 high with a 3-point gap; long lines do not wrap and scroll sideways. The window's log writes local time as HH:MM:SS, the same clock as the board, and that leading time is drawn in muted grey; the saved log file keeps UTC. Lines are coloured by level: red for errors, notice yellow for warnings, pale ink for info, muted for the rest. Each capture begins with a muted Capture N line. The view keeps the newest 2000 lines and says so in the footer when older lines are hidden or events were skipped; the file always has everything. Copy log, Clear view and Auto-scroll sit right of the Log heading; Clear view never deletes files. The footer holds Log folder and the log's path on one truncated line. An empty log says, in one muted line, what will appear there; in a short window it is shown whole or not at all, never clipped.
 
-### Settings popup
-More settings… opens a 360-point popup anchored to its button, never wider than the window less 32, with a heading, one reassuring sentence, a scrolling body behind a solid always-visible scrollbar (at most 42% of the window height), and Restore defaults and Done pinned underneath. It includes the file-export capture time limit and completion wait (disabled with a note when Live Import is enabled), the Live Import port (default 23314), and optional diagnostic recording. Rarely needed groups (Session key recovery, Log and export details) are framed collapsing sections. When diagnostic recording is on, a note with a Turn off link stays visible outside the popup. Settings are disabled while a capture runs. Restore defaults resets Live Import port to 23314 alongside the other advanced options while keeping the Live Import toggle and file destinations.
+### Settings view
+More settings swaps everything under the header for the settings view; the setup rail, board and log return unchanged with Back to capture or Esc. Esc in a text field only ends the edit. Changes apply as they are made, so there is no Save or Done.
+- **Bar** (rail, inset 20 at the sides, 16 compact, 11 above and below): Back to capture, the Settings heading, one helper sentence saying which settings outlast the app, and Restore defaults at the right edge. A blocking problem in red or a notice in yellow sits under that row. The bar stays put while the sections scroll behind a solid scrollbar.
+- **Sections** (work ground, 18 above and below, a `rule` hairline between them): App, Export, Live Import, Troubleshooting. A 252-point column (192 compact) holds the heading. The fields sit beside it, at most 560 wide.
+- **Fields:** App has the start and close switches. Export has the capture time limit and completion wait (disabled with a note while Live Import is on) and the export source name. Live Import has the port (default 23314). Troubleshooting has the log file and the optional diagnostic recording, which shows its filename field once ticked. Explanations are on hover; a visible helper line appears only when Live Import disables the export limits.
+- **Restore defaults** resets everything in the view except where files are saved, leaves the main form alone, and is disabled when nothing differs.
+- **Availability:** More settings is disabled while a capture runs, and a running capture always shows the board. When diagnostic recording is on, a note with a Turn off link stays beside the capture controls.
 
 ### App icon
 An original DIN-proportioned geometric Z in warm pale ink (`text`) on a matte black plate (`board`), encircled by an open Service Line Blue (`line`) drive-disc ring with a Departure Amber (`amber`) live node at 3 o'clock, set inside a square-shouldered Graphite Rail (`rail`) tile with a `border` hairline. Flat and matte with no gradients, glow or shadows. `resources/app-icon.svg` is the source; `resources/app-icon.png` and the multi-resolution `resources/app-icon.ico` are exported from it via `cargo xtask generate-icon`, with provenance in `resources/app-icon.ico.json`. No other raster ships with the app.
@@ -332,6 +341,7 @@ An original DIN-proportioned geometric Z in warm pale ink (`text`) on a matte bl
 ### Do:
 - **Do** keep every app-owned surface dark, with the board plate as the darkest and the rail as the lightest.
 - **Do** give every state a drawn mark and a word, and keep each stage's line bar beside its name.
+- **Do** say each instruction once, in the sentence under the headline, and put background detail on hover.
 - **Do** paint figures that tick or stack in fixed cells, and group counts in thousands.
 - **Do** keep one blue action on screen, and let it mean the next step.
 - **Do** say what to do in the row that is waiting for the user, in the board's own face.

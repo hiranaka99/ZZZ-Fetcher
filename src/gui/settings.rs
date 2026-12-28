@@ -211,7 +211,7 @@ fn with_browse_button(
 pub struct Validation {
     /// The first reason a capture cannot start.
     pub blocking: Option<String>,
-    /// That reason is fixed under "More settings", not in the main form.
+    /// That reason is fixed in the settings view, not in the main form.
     pub in_settings: bool,
     /// Why the diagnostic recording cannot be created; shown beside its field.
     pub recording: Option<String>,
@@ -225,18 +225,14 @@ struct Files {
 }
 
 pub struct Settings {
-    /// Region, limits and source name are edited in place. The paths, the
-    /// anchor and the recording switch below replace their counterparts here
-    /// when a run starts.
+    /// Region, limits and source name are edited in place. The paths and the
+    /// recording switch below replace their counterparts here when a run
+    /// starts.
     pub options: Options,
     pub out: PathField,
     pub log: PathField,
     pub recording: PathField,
     pub record: bool,
-    pub anchor: String,
-    /// Extra Live Import origins as typed, separated by commas. Saved for
-    /// later launches; `--allow-origin` adds to them for one launch.
-    pub allowed_sites: String,
     /// Start a capture as soon as the window opens. Saved for later launches.
     pub start_on_launch: bool,
     /// Close the window once the game has run and exited. Saved for later
@@ -247,50 +243,33 @@ pub struct Settings {
     /// Until the player switches it off, a launch-only override stays off disk.
     live_from_cli: bool,
     failed_save: Option<Preferences>,
-    parsed_sites: (String, Result<Vec<String>, String>),
     file_check: Option<(Instant, Files, Validation)>,
 }
 
-/// `options` with everything under "More settings" back at its default.
+/// `options` with everything in the settings view back at its default.
 fn without_advanced(options: &Options) -> Options {
     Options {
         region: options.region.clone(),
         out: options.out.clone(),
         log: options.log.clone(),
         live_import: options.live_import,
-        // From `--allow-origin` for this launch; the saved sites are separate.
+        // Set only by command-line flags, so the window never resets them.
+        anchor: options.anchor.clone(),
+        brute_window: options.brute_window,
         allow_origins: options.allow_origins.clone(),
         ..Options::default()
     }
-}
-
-/// Parses comma- or space-separated sites into browser origins, without duplicates.
-fn parse_sites(text: &str) -> Result<Vec<String>, String> {
-    let mut origins: Vec<String> = Vec::new();
-    for site in text
-        .split([',', ' ', '\t', '\n'])
-        .filter(|site| !site.is_empty())
-    {
-        let origin = live_import_contract::parse_origin(site)
-            .map_err(|error| format!("Extra Zenless Optimizer sites: {error}."))?;
-        if !origins.contains(&origin) {
-            origins.push(origin);
-        }
-    }
-    Ok(origins)
 }
 
 impl Settings {
     pub fn new(mut options: Options) -> Self {
         let recording = options.record.take();
         Self {
-            allowed_sites: String::new(),
             start_on_launch: false,
             close_with_game: false,
             saved: Preferences::default(),
             live_from_cli: options.live_import,
             failed_save: None,
-            parsed_sites: (String::new(), Ok(Vec::new())),
             file_check: None,
             out: PathField::new(options.out.clone()),
             log: PathField::new(options.log.clone()),
@@ -298,21 +277,22 @@ impl Settings {
             recording: PathField::new(
                 recording.unwrap_or_else(|| options.out.with_file_name("zzz-capture.jsonl")),
             ),
-            anchor: options.anchor.take().unwrap_or_default(),
             options,
         }
     }
 
-    /// Whether anything under "More settings" differs from its default.
+    /// Whether `restore_defaults` would change anything.
     pub fn customized(&self) -> bool {
-        self.record || !self.anchor.is_empty() || self.options != without_advanced(&self.options)
+        self.record
+            || self.start_on_launch
+            || self.close_with_game
+            || self.options != without_advanced(&self.options)
     }
 
     /// Start the form from the saved settings. `--live-import` turns Live
     /// Import on for this launch even when it was saved off.
     #[must_use]
     pub fn with_preferences(mut self, preferences: Preferences) -> Self {
-        self.allowed_sites = preferences.extra_optimizer_sites.join(", ");
         self.options.live_import |= preferences.live_import;
         self.live_from_cli &= !preferences.live_import;
         self.start_on_launch = preferences.start_capture_on_launch;
@@ -321,39 +301,21 @@ impl Settings {
         self
     }
 
-    fn refresh_sites(&mut self) {
-        if self.parsed_sites.0 != self.allowed_sites {
-            self.parsed_sites = (self.allowed_sites.clone(), parse_sites(&self.allowed_sites));
-        }
-    }
-
     pub fn save_preferences(&mut self) -> io::Result<()> {
         self.save_with(Preferences::save)
     }
 
     fn save_with(&mut self, write: impl FnOnce(&Preferences) -> io::Result<()>) -> io::Result<()> {
-        self.refresh_sites();
         self.live_from_cli &= self.options.live_import;
-        let sites = self
-            .parsed_sites
-            .1
-            .as_ref()
-            .unwrap_or(&self.saved.extra_optimizer_sites);
-        let live_import = self.options.live_import && !self.live_from_cli;
-        if *sites == self.saved.extra_optimizer_sites
-            && live_import == self.saved.live_import
-            && self.start_on_launch == self.saved.start_capture_on_launch
-            && self.close_with_game == self.saved.close_with_game
-        {
-            self.failed_save = None;
-            return Ok(());
-        }
         let wanted = Preferences {
-            extra_optimizer_sites: sites.clone(),
-            live_import,
+            live_import: self.options.live_import && !self.live_from_cli,
             start_capture_on_launch: self.start_on_launch,
             close_with_game: self.close_with_game,
         };
+        if wanted == self.saved {
+            self.failed_save = None;
+            return Ok(());
+        }
         // Retry on a preference change or the next Start, not every frame.
         if self.failed_save.as_ref() == Some(&wanted) {
             return Ok(());
@@ -367,10 +329,13 @@ impl Settings {
         Ok(())
     }
 
-    pub fn reset_advanced(&mut self) {
+    /// Put everything in the settings view back at its default, except where
+    /// files are saved. The main form keeps its values.
+    pub fn restore_defaults(&mut self) {
         self.options = without_advanced(&self.options);
-        self.anchor.clear();
         self.record = false;
+        self.start_on_launch = false;
+        self.close_with_game = false;
     }
 
     fn files(&self, cwd: &Path) -> Files {
@@ -381,15 +346,11 @@ impl Settings {
         }
     }
 
-    fn check_options(&self) -> Result<&[String], String> {
-        let anchor = self.anchor.trim();
-        if !anchor.is_empty() {
-            crate::run::parse_anchor(anchor).map_err(|e| format!("Anchor time: {e}"))?;
-        }
+    fn check_options(&self) -> Result<(), String> {
         if self.options.live_import && self.options.live_port == 0 {
             return Err("Choose a Live Import port between 1 and 65535.".into());
         }
-        self.parsed_sites.1.as_deref().map_err(Clone::clone)
+        Ok(())
     }
 
     /// The preview is advisory. Recheck all paths and choose a free recording
@@ -402,15 +363,11 @@ impl Settings {
         if let Some(problem) = validation.blocking {
             return Err(problem);
         }
-        self.refresh_sites();
-        let sites = self.check_options()?;
-        let anchor = self.anchor.trim();
+        self.check_options()?;
         Ok(Options {
             record,
-            anchor: (!anchor.is_empty()).then(|| anchor.to_owned()),
             out: files.out,
             log: files.log,
-            allow_origins: crate::preferences::merge_origins(&self.options.allow_origins, sites),
             ..self.options.clone()
         })
     }
@@ -427,7 +384,6 @@ impl Settings {
             self.file_check = Some((Instant::now(), files, result.clone()));
             result
         };
-        self.refresh_sites();
         if validation.blocking.is_none()
             && let Err(problem) = self.check_options()
         {
@@ -566,19 +522,31 @@ mod tests {
     }
 
     #[test]
-    fn only_changed_advanced_settings_count_as_customized() {
+    fn restore_defaults_resets_the_settings_view_and_keeps_the_main_form() {
         let mut settings = Settings::new(Options::default());
         assert!(!settings.customized());
         settings.options.region = Some("Asia".into());
         settings.out.set(PathBuf::from("elsewhere.json"));
+        settings.log.set(PathBuf::from("elsewhere.log"));
         assert!(!settings.customized());
-        settings.options.timeout += 1;
-        settings.anchor = "1700000000".into();
-        settings.record = true;
-        assert!(settings.customized());
-        settings.reset_advanced();
-        assert!(!settings.customized());
+
+        let changes: [fn(&mut Settings); 6] = [
+            |settings| settings.options.timeout += 1,
+            |settings| settings.options.grace += 1,
+            |settings| settings.options.source = "another".into(),
+            |settings| settings.record = true,
+            |settings| settings.start_on_launch = true,
+            |settings| settings.close_with_game = true,
+        ];
+        for change in changes {
+            change(&mut settings);
+            assert!(settings.customized());
+            settings.restore_defaults();
+            assert!(!settings.customized());
+        }
         assert_eq!(settings.options.region.as_deref(), Some("Asia"));
+        assert_eq!(settings.out.filename, "elsewhere.json");
+        assert_eq!(settings.log.filename, "elsewhere.log");
 
         let prefilled = Options {
             record: Some(PathBuf::from("capture.jsonl")),
@@ -588,7 +556,23 @@ mod tests {
     }
 
     #[test]
-    fn live_import_stays_on_reset_advanced_while_live_port_resets_and_customizes() {
+    fn command_line_only_options_reach_the_run_and_survive_restore_defaults() {
+        let mut settings = Settings::new(Options {
+            anchor: Some("1700000000".into()),
+            brute_window: 60,
+            allow_origins: vec!["https://optimizer.example".into()],
+            ..Options::default()
+        });
+        assert!(!settings.customized());
+        settings.restore_defaults();
+        let run = settings.run_options(&std::env::temp_dir()).unwrap();
+        assert_eq!(run.anchor.as_deref(), Some("1700000000"));
+        assert_eq!(run.brute_window, 60);
+        assert_eq!(run.allow_origins, ["https://optimizer.example"]);
+    }
+
+    #[test]
+    fn live_import_stays_on_restore_defaults_while_live_port_resets() {
         let mut settings = Settings::new(Options::default());
         settings.options.live_import = true;
         assert!(!settings.customized());
@@ -596,7 +580,7 @@ mod tests {
         settings.options.live_port = 24000;
         assert!(settings.customized());
 
-        settings.reset_advanced();
+        settings.restore_defaults();
         assert!(!settings.customized());
         assert!(settings.options.live_import);
         assert_eq!(
@@ -612,74 +596,11 @@ mod tests {
     }
 
     #[test]
-    fn saved_sites_load_save_and_merge_with_launch_flags() {
-        let directory = std::env::temp_dir();
-        let mut settings = Settings::new(Options {
-            allow_origins: vec!["https://flag.example".into()],
-            ..Options::default()
-        })
-        .with_preferences(Preferences {
-            extra_optimizer_sites: vec!["https://optimizer.example".into()],
-            ..Preferences::default()
-        });
-        assert_eq!(settings.allowed_sites, "https://optimizer.example");
-        assert_eq!(save(&mut settings), None);
-        assert!(!settings.customized());
-        assert_eq!(
-            settings.run_options(&directory).unwrap().allow_origins,
-            ["https://flag.example", "https://optimizer.example"]
-        );
-
-        settings.allowed_sites =
-            " https://Optimizer.example/, http://192.168.1.20:4300  https://optimizer.example"
-                .into();
-        assert_eq!(
-            settings.run_options(&directory).unwrap().allow_origins,
-            [
-                "https://flag.example",
-                "https://optimizer.example",
-                "http://192.168.1.20:4300"
-            ]
-        );
-        assert_eq!(
-            save(&mut settings).unwrap().extra_optimizer_sites,
-            ["https://optimizer.example", "http://192.168.1.20:4300"]
-        );
-        assert_eq!(save(&mut settings), None);
-
-        // An invalid list blocks the run and is not saved.
-        settings.allowed_sites = "https://optimizer.example/zzz".into();
-        assert_eq!(save(&mut settings), None);
-        let validation = settings.validate(&directory);
-        assert!(
-            validation
-                .blocking
-                .unwrap()
-                .starts_with("Extra Zenless Optimizer sites")
-        );
-        assert!(validation.in_settings);
-
-        // A saved preference is not an advanced tweak: reset keeps it.
-        settings.allowed_sites = "https://optimizer.example".into();
-        settings.options.live_port = 24000;
-        settings.reset_advanced();
-        assert_eq!(settings.allowed_sites, "https://optimizer.example");
-        assert!(!settings.customized());
-
-        settings.allowed_sites.clear();
-        assert_eq!(
-            save(&mut settings).unwrap().extra_optimizer_sites,
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
     fn live_import_and_launch_switches_are_remembered() {
         let saved = Preferences {
             live_import: true,
             start_capture_on_launch: true,
             close_with_game: true,
-            ..Preferences::default()
         };
         let mut settings = Settings::new(Options::default()).with_preferences(saved);
         assert!(settings.options.live_import);
@@ -692,8 +613,6 @@ mod tests {
         settings.close_with_game = false;
         assert_eq!(save(&mut settings), Some(Preferences::default()));
         assert_eq!(save(&mut settings), None);
-        // A saved preference is not an advanced tweak.
-        assert!(!settings.customized());
     }
 
     #[test]
@@ -707,7 +626,7 @@ mod tests {
         assert_eq!(save(&mut settings), None);
 
         // Saving another preference keeps Live Import saved off.
-        settings.allowed_sites = "https://optimizer.example".into();
+        settings.start_on_launch = true;
         assert!(!save(&mut settings).unwrap().live_import);
 
         settings.options.live_import = false;

@@ -6,6 +6,7 @@ mod game_watch;
 mod log_sink;
 mod log_view;
 mod settings;
+mod settings_view;
 mod theme;
 mod transcript;
 mod view;
@@ -116,7 +117,11 @@ struct Desktop {
     settings: Settings,
     /// Whether a capture could start from `settings`; refreshed once per frame.
     validation: Validation,
-    advanced_open: bool,
+    /// The settings view takes the capture's place; a running capture never
+    /// gives way to it.
+    settings_open: bool,
+    /// A text field in the settings view had the focus on the last frame.
+    settings_typing: bool,
     cwd: PathBuf,
     version_label: String,
     run: Run,
@@ -158,7 +163,8 @@ impl Desktop {
             walkthrough_open: !walkthrough_read,
             walkthrough_read,
             frozen_clock: None,
-            advanced_open: settings.customized(),
+            settings_open: false,
+            settings_typing: false,
             settings,
             validation: Validation::default(),
             cwd,
@@ -222,6 +228,7 @@ impl Desktop {
         // The previous result goes; the transcript stays. File existence is
         // never treated as proof that this run wrote a successful export.
         self.notice = None;
+        self.settings_open = false;
         self.dismiss_walkthrough();
         self.progress = CaptureSnapshot::default();
         self.arrivals = Default::default();
@@ -398,6 +405,10 @@ impl Desktop {
                 bottom: 11,
             }))
             .show(ui, |ui| self.header(ui));
+        if self.settings_open && !self.busy() {
+            self.settings_view(ui, compact);
+            return;
+        }
         if compact {
             // As tall as its content, so the recording note and larger text
             // scales never push a control out of reach.
@@ -535,11 +546,7 @@ mod tests {
             let mut desktop = desktop(false);
             check(&mut desktop, false, "How a capture works");
             desktop.start_test_run(&ctx, CaptureSnapshot::default());
-            check(
-                &mut desktop,
-                true,
-                "Login: Starting. Stay on the login screen",
-            );
+            check(&mut desktop, true, "Login: Starting");
             desktop.request_stop();
             check(&mut desktop, true, "Stopping safely");
             desktop.poll_to_end(&ctx);

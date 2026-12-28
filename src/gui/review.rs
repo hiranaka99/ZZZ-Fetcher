@@ -297,9 +297,39 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                 active(&mut desktop, progress);
             }
         }
-        "settings" => {
-            desktop.advanced_open = true;
+        "live" => {
+            ran(&mut desktop, 9);
+            let progress = CaptureSnapshot {
+                capture_session: 1,
+                stage: CaptureStage::Complete,
+                sections: INVENTORY.map(Some),
+                live: Some(LiveSnapshot {
+                    endpoint: "ws://127.0.0.1:23314/ws".into(),
+                    health: LiveHealth::Live,
+                    active_origin: None,
+                    standby_clients: 0,
+                    published_seq: 3,
+                    has_backup_candidate: true,
+                }),
+            };
+            desktop.settings.options.live_import = true;
+            desktop.run_live_import = true;
+            reached(&mut desktop, progress.clone());
+            active(&mut desktop, progress);
+        }
+        "settings" => desktop.settings_open = true,
+        // Everything the view can add at once: a recording that cannot be
+        // created, a warning, and the limits Live Import does not use.
+        "settings-problems" => {
+            desktop.settings_open = true;
+            desktop.settings.options.live_import = true;
             desktop.settings.record = true;
+            desktop
+                .settings
+                .recording
+                .set(desktop.settings.out.resolved(&desktop.cwd));
+            desktop.notice =
+                Some("Cannot save settings for the next launch: synthetic preview".into());
         }
         "long-path" => {
             desktop.settings.out.set(
