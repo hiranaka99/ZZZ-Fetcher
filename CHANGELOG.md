@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## version 1.8.0
 
 - **More settings** now opens a settings view that fills the window instead of
   a small popup. **Back to capture** or Esc returns, and changes apply as you
@@ -13,6 +13,21 @@
   `--brute-window` still work from the command line, including with `--gui`.
 - Shorter on-screen text. Each instruction now appears once, and details about a
   setting show when you hover over it. A capture time limit of 0 reads **No limit**.
+- The log in the window now follows the capture in plain language: login, item
+  counts, Zenless Optimizer connecting or disconnecting, missing sections and the
+  saved filename. The log file keeps the full technical trace.
+- When the game has an Agent, W-Engine or Drive Disc set this version doesn't
+  know, Live Import now names it, asks for an app update and links the latest
+  version, instead of advising another login. A standard JSON export still works
+  and skips those items.
+- If one game update contains contradictory changes to the same item, Live Import
+  pauses as **Out of date** instead of guessing, and keeps the last good inventory.
+- A complete export is no longer marked as saved with notes only because you
+  pressed **Stop capture**.
+- The window now says when saved settings can't be read, instead of silently
+  using the defaults.
+- From the command line, a capture no longer starts if the export, log and
+  recording point to the same file. The window already checked this.
 
 ## version 1.7.0
 
