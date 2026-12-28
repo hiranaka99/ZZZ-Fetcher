@@ -1,6 +1,6 @@
 //! Developer-only renderer previews. No game traffic or account export is used.
 use super::board::Stop;
-use super::theme::TEXT;
+use super::theme::{MUTED, TEXT, WARNING};
 use super::worker::{self, Completion, Worker};
 use super::{Arrival, Desktop, MIN_WINDOW_SIZE, Run};
 use crate::export::{Breakdown, RarityCounts, UnknownItem, UnknownItems};
@@ -77,18 +77,16 @@ const BREAKDOWN: Breakdown = Breakdown {
 };
 
 /// Events in the form the window's log really shows them.
-const TRANSCRIPT: [&str; 11] = [
+const TRANSCRIPT: [&str; 9] = [
     "Synthetic UI preview — no game capture was started.",
-    "21:01:52  INFO Capture started — log into the game",
-    "21:01:52  INFO PktMon sources: network interfaces only",
-    "21:02:30  INFO Login received; region: Europe",
-    "21:02:31  INFO Session key recovered",
-    "21:03:12  INFO Drive Discs received: 912",
-    "21:04:07  INFO W-Engines received: 118",
-    "21:05:02  INFO Agents received: 34",
-    "21:05:02  INFO All inventory sections received",
-    "21:05:07  INFO PktMon buffer loss total: 0 missed reads / 0 missed writes",
-    "21:05:07  INFO Export saved: example-export.json",
+    "Capture 3 · 2026-11-25 21:01:52",
+    "21:01:52  INFO Capture started. Log in to the game now.",
+    "21:02:30  INFO Login received. Keep the game open.",
+    "21:02:31  INFO Session key ready. Reading your inventory.",
+    "21:03:12  INFO Received 912 Drive Discs.",
+    "21:04:07  INFO Received 118 W-Engines.",
+    "21:05:02  INFO Received 34 Agents.",
+    "21:05:02  INFO All three inventory sections received.",
 ];
 
 /// A minute of the invented evening the previews are set in.
@@ -131,7 +129,14 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
         desktop.run_number = 3;
         desktop.elapsed = Duration::from_secs(161);
         for line in &TRANSCRIPT[..lines] {
-            desktop.log.push((*line).to_owned(), TEXT);
+            desktop.log.push(
+                (*line).to_owned(),
+                if line.starts_with("Capture ") {
+                    MUTED
+                } else {
+                    TEXT
+                },
+            );
         }
     };
     // Bring the board to `progress`, with every reached stage already settled.
@@ -189,7 +194,13 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                 at: evening(arrival_minute(Stop::Export)),
                 lit: None,
             });
-            desktop.run = Run::Saved(RunReport {
+            if state == "notes" {
+                desktop.log.push(
+                    "21:05:07  WARN Drive Disc 123 skipped: unknown set".into(),
+                    WARNING,
+                );
+            }
+            let report = RunReport {
                 out: desktop.cwd.join("example-export.json"),
                 exported,
                 breakdown: Breakdown {
@@ -212,12 +223,17 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
                 } else {
                     CaptureEnd::Completed
                 },
-            });
+            };
+            desktop.log.saved("21:05:07", &report, &desktop.progress);
+            desktop.run = Run::Saved(report);
         }
         "error" => {
             ran(&mut desktop, 3);
             desktop.progress.stage = CaptureStage::WaitingForLogin;
-            desktop.run = desktop.failed(worker::summary(&RunError::NothingCaptured));
+            desktop.run = desktop.failed(worker::summary(
+                &RunError::NothingCaptured,
+                &desktop.progress,
+            ));
         }
         "login" => {
             ran(&mut desktop, 3);

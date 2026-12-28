@@ -7,6 +7,7 @@ mod log_sink;
 mod log_view;
 mod settings;
 mod theme;
+mod transcript;
 mod view;
 mod worker;
 
@@ -290,6 +291,8 @@ impl Desktop {
         self.run = match completion.result {
             Ok(report) => {
                 self.arrive(Stop::Export, time);
+                self.log
+                    .saved(&log_view::clock_time(self.now()), &report, &self.progress);
                 Run::Saved(report)
             }
             Err(error) => self.failed(error),
