@@ -7,6 +7,8 @@ use crate::capture::{self, CaptureError, DatagramSource};
 use crate::inventory::{LiveHealth, LiveTracker, PerSection};
 use crate::live_server::LiveServer;
 use crate::pipeline::{CaptureSessionConfig, CaptureSnapshot, DEFAULT_BRUTE_WINDOW, Pipeline};
+use crate::pull_history::Collector;
+use crate::saved_pulls::SavedPulls;
 use crate::{export, persist, update_notice};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -62,6 +64,12 @@ pub struct Options {
     /// Loopback WebSocket port used when `--live-import` is enabled.
     #[arg(long, value_name = "PORT", default_value_t = live_import_contract::DEFAULT_PORT)]
     pub live_port: u16,
+
+    /// Also save the pull history. Open Search History in the game during the
+    /// capture; the pulls are then requested from HoYoverse with the temporary
+    /// access key the game receives. A file export waits for them.
+    #[arg(long)]
+    pub pull_history: bool,
 
     /// Extra Zenless Optimizer site allowed to connect to Live Import for this
     /// launch, such as https://optimizer.example (repeatable, or separated by
@@ -134,7 +142,7 @@ pub fn parse_anchor(s: &str) -> Result<i64, String> {
 /// Why the capture of a run ended.
 #[derive(Debug)]
 pub enum CaptureEnd {
-    /// Every inventory section arrived and the grace period passed.
+    /// Everything asked for arrived and the grace period passed.
     Completed,
     Cancelled,
     TimedOut,
@@ -241,6 +249,10 @@ pub fn run<S: DatagramSource + 'static>(
         },
         options.live_import,
     );
+    pipeline.continue_from(SavedPulls::load(
+        &options.out,
+        chrono::Utc::now().timestamp(),
+    ));
 
     let recording = options
         .record
@@ -271,6 +283,10 @@ pub fn run<S: DatagramSource + 'static>(
         Some(writer) => Box::new(capture::Recording::new(source, writer)),
         None => Box::new(source),
     };
+    let mut history = options.pull_history.then(|| {
+        pipeline.want_pull_history();
+        Collector::new(embedded_pair())
+    });
     let limits = capture_loop::Limits {
         timeout: Duration::from_secs(options.timeout),
         grace: Duration::from_secs(options.grace),
@@ -281,10 +297,14 @@ pub fn run<S: DatagramSource + 'static>(
         source.as_mut(),
         &limits,
         live_server.as_ref(),
+        history.as_mut(),
         stop,
         progress,
     );
     tracing::info!("capture ended: {end:?}");
+    if let Some(history) = history {
+        history.finish();
+    }
     pipeline.log_diagnostics();
     match pipeline.region() {
         Some(region) => tracing::info!("region: {region}"),
@@ -297,7 +317,7 @@ pub fn run<S: DatagramSource + 'static>(
         server.shutdown();
     }
     if let Some(tracker) = pipeline.live_tracker() {
-        export_live_backup(tracker, end, &options.out, &options.source)
+        export_live_backup(&pipeline, tracker, end, &options.out, &options.source)
     } else {
         export(&pipeline, end, &options.out, &options.source)
     }
@@ -306,6 +326,7 @@ pub fn run<S: DatagramSource + 'static>(
 /// Save one ZOD backup from the current capture session's last complete,
 /// validated inventory, or explain why the output file was left untouched.
 fn export_live_backup(
+    pipeline: &Pipeline,
     tracker: &LiveTracker,
     end: CaptureEnd,
     out: &Path,
@@ -314,7 +335,8 @@ fn export_live_backup(
     let Some(validated) = tracker.backup_candidate() else {
         return Err(no_valid_backup_error(tracker, end));
     };
-    let zood = validated.to_zood(source);
+    let mut zood = validated.to_zood(source);
+    zood.account_data = pipeline.export_account_data();
     if let Some(items) = tracker.health().unknown_items() {
         tracing::warn!(
             "{}; saving the current capture session's last complete, validated inventory from before that arrived",
@@ -330,7 +352,7 @@ fn export_live_backup(
             "capture stopped early: {error}; saving the last complete, validated inventory received so far"
         );
     }
-    save_zood(out, &zood, 0, true, true, end)
+    save_zood(pipeline, out, &zood, 0, true, true, end)
 }
 
 fn no_valid_backup_error(tracker: &LiveTracker, end: CaptureEnd) -> RunError {
@@ -364,6 +386,7 @@ fn no_valid_backup_error(tracker: &LiveTracker, end: CaptureEnd) -> RunError {
 }
 
 fn save_zood(
+    pipeline: &Pipeline,
     out: &Path,
     zood: &export::Zood,
     skipped: usize,
@@ -375,6 +398,21 @@ fn save_zood(
         path: out.to_owned(),
         source,
     };
+    if let Some(saved) = pipeline.saved_pulls() {
+        let history = zood
+            .account_data
+            .as_ref()
+            .and_then(|data| data.pull_history.as_ref());
+        if let Some(copy) = saved
+            .keep_file_unless_in(history, out)
+            .map_err(save_error)?
+        {
+            tracing::warn!(
+                "Your previous export has pulls that can’t be added to this one, because they’re from another account or too long ago. That file was kept as {}.",
+                copy.display()
+            );
+        }
+    }
     persist::save_json(out, zood).map_err(save_error)?;
     let out = std::path::absolute(out).map_err(save_error)?;
     let exported = PerSection {
@@ -391,6 +429,13 @@ fn save_zood(
         "Saved {kind} ({exported}) to {}. Import it in Zenless Optimizer (Settings -> Upload).",
         out.display()
     );
+    match &zood.account_data {
+        Some(data) => tracing::info!(
+            "Account data included: {}",
+            crate::account_data::summary(data)
+        ),
+        None => tracing::info!("No account data arrived; the file holds gear and Agents only"),
+    }
     Ok(RunReport {
         out,
         exported,
@@ -410,7 +455,8 @@ fn export(
     out: &Path,
     source: &str,
 ) -> Result<RunReport, RunError> {
-    let (zood, report) = export::build_zood(pipeline.inventory(), IdMaps::get(), source);
+    let (mut zood, report) = export::build_zood(pipeline.inventory(), IdMaps::get(), source);
+    zood.account_data = pipeline.export_account_data();
     for message in &report.messages {
         tracing::warn!("{message}");
     }
@@ -432,7 +478,15 @@ fn export(
         tracing::error!("capture stopped early: {error}; saving the inventory received so far");
     }
 
-    save_zood(out, &zood, report.skipped.total(), complete, false, end)
+    save_zood(
+        pipeline,
+        out,
+        &zood,
+        report.skipped.total(),
+        complete,
+        false,
+        end,
+    )
 }
 
 #[cfg(test)]
@@ -441,6 +495,7 @@ mod tests {
     use crate::capture::{Poll, TimedDatagram};
     use crate::kcp::ConnectionId;
     use crate::pipeline::{CaptureStage, LiveSnapshot};
+    use crate::proto::{FieldValue, UfsField};
     use crate::testutil::{
         ChannelSource, LiveSessionBuilder, LogSink, ScriptedSource, connect_client, datagrams,
         disconnected, fixture, recv_server_msg,
@@ -509,7 +564,7 @@ mod tests {
             (defaults.record, defaults.anchor, defaults.region),
             (None, None, None)
         );
-        assert!(!defaults.live_import);
+        assert!(!defaults.live_import && !defaults.pull_history);
         assert_eq!(defaults.live_port, live_import_contract::DEFAULT_PORT);
     }
 
@@ -725,6 +780,105 @@ mod tests {
             server_key,
             1_750_000_000,
         )
+    }
+
+    #[test]
+    fn both_kinds_of_saved_file_carry_the_account_data() {
+        for live_import in [false, true] {
+            let scratch = Scratch::new(&format!("account-data-{live_import}"));
+            let options = Options {
+                live_import,
+                live_port: 0,
+                ..options(&scratch)
+            };
+            let mut session = europe_session(1, 0x1234);
+            let level = session.pair.account_data().level.unwrap();
+            let player = vec![UfsField {
+                number: level.level,
+                value: FieldValue::Varint(60),
+            }];
+            let profile = UfsField {
+                number: level.player_field,
+                value: FieldValue::Message(player),
+            };
+            let mut polls: Vec<_> = session.complete_polls(Some(100), 10, 20).into();
+            let packet = session.encode_session_msg(level.cmd, &[profile]);
+            polls.push(Ok(LiveSessionBuilder::incoming_poll(
+                session.anchor,
+                packet,
+            )));
+
+            run_source(&options, ScriptedSource::new(polls)).unwrap();
+            let file = saved(&options.out);
+            assert_eq!(file["accountData"]["interKnotLevel"], 60);
+            assert_eq!(file["discs"].as_array().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn saved_pulls_stay_with_their_account_and_are_never_overwritten_by_another() {
+        const JOINED: u64 = 1_730_000_000;
+        for (live_import, pull_history, joined) in [
+            (false, false, JOINED),
+            (false, true, JOINED),
+            (true, false, JOINED),
+            (false, false, JOINED + 1),
+            (true, false, JOINED + 1),
+        ] {
+            let scratch = Scratch::new(&format!("pulls-{live_import}-{pull_history}-{joined}"));
+            let options = Options {
+                live_import,
+                pull_history,
+                live_port: 0,
+                ..options(&scratch)
+            };
+            let history = serde_json::json!({
+                "channels": [{ "type": 2, "readAt": 1_740_000_000 }],
+                "pulls": [{ "id": "7", "channelType": 2, "itemId": 1011, "rank": 3,
+                            "time": 1_735_000_000 }],
+            });
+            let previous = serde_json::json!({ "accountData": {
+                "version": 1,
+                "agents": [{ "id": 1021, "obtainedAt": JOINED }],
+                "pullHistory": history,
+            }});
+            std::fs::write(&options.out, previous.to_string()).unwrap();
+
+            let mut session = europe_session(1, 0x1234);
+            let mut polls: Vec<_> = session.complete_polls(Some(100), 10, 20).into();
+            let sync = session.pair.player_sync().unwrap();
+            let layout = &session.pair.inventory().agents;
+            let mut agent = crate::testutil::agent_ufs(layout, 1021, 50, 20, &[10]);
+            agent.push(UfsField {
+                number: session.pair.account_data().agent_obtained_at.unwrap(),
+                value: FieldValue::Varint(joined),
+            });
+            let message = |number, fields| UfsField {
+                number,
+                value: FieldValue::Message(fields),
+            };
+            let agents = message(
+                sync.agents_container_field,
+                vec![message(sync.agents_field, agent)],
+            );
+            let packet = session.encode_session_msg(sync.cmd, &[agents]);
+            polls.push(Ok(LiveSessionBuilder::incoming_poll(
+                session.anchor,
+                packet,
+            )));
+            run_source(&options, ScriptedSource::new(polls)).unwrap();
+
+            let file = saved(&options.out);
+            assert_eq!(file["discs"].as_array().unwrap().len(), 1);
+            let aside = scratch.0.join("export-old-pulls.json");
+            if joined == JOINED {
+                assert_eq!(file["accountData"]["pullHistory"], history);
+                assert!(!aside.exists());
+            } else {
+                assert!(file["accountData"].get("pullHistory").is_none());
+                assert_eq!(saved(&aside), previous);
+            }
+        }
     }
 
     fn live_addr(endpoint: &str) -> SocketAddr {

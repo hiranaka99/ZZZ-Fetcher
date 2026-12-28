@@ -242,6 +242,7 @@ pub struct Settings {
     saved: Preferences,
     /// Until the player switches it off, a launch-only override stays off disk.
     live_from_cli: bool,
+    history_from_cli: bool,
     failed_save: Option<Preferences>,
     file_check: Option<(Instant, Files, Validation)>,
 }
@@ -269,6 +270,7 @@ impl Settings {
             close_with_game: false,
             saved: Preferences::default(),
             live_from_cli: options.live_import,
+            history_from_cli: options.pull_history,
             failed_save: None,
             file_check: None,
             out: PathField::new(options.out.clone()),
@@ -289,12 +291,14 @@ impl Settings {
             || self.options != without_advanced(&self.options)
     }
 
-    /// Start the form from the saved settings. `--live-import` turns Live
-    /// Import on for this launch even when it was saved off.
+    /// Start the form from the saved settings. `--live-import` and
+    /// `--pull-history` turn theirs on for this launch even when saved off.
     #[must_use]
     pub fn with_preferences(mut self, preferences: Preferences) -> Self {
         self.options.live_import |= preferences.live_import;
         self.live_from_cli &= !preferences.live_import;
+        self.options.pull_history |= preferences.pull_history;
+        self.history_from_cli &= !preferences.pull_history;
         self.start_on_launch = preferences.start_capture_on_launch;
         self.close_with_game = preferences.close_with_game;
         self.saved = preferences;
@@ -307,10 +311,12 @@ impl Settings {
 
     fn save_with(&mut self, write: impl FnOnce(&Preferences) -> io::Result<()>) -> io::Result<()> {
         self.live_from_cli &= self.options.live_import;
+        self.history_from_cli &= self.options.pull_history;
         let wanted = Preferences {
             live_import: self.options.live_import && !self.live_from_cli,
             start_capture_on_launch: self.start_on_launch,
             close_with_game: self.close_with_game,
+            pull_history: self.options.pull_history && !self.history_from_cli,
         };
         if wanted == self.saved {
             self.failed_save = None;
@@ -530,13 +536,14 @@ mod tests {
         settings.log.set(PathBuf::from("elsewhere.log"));
         assert!(!settings.customized());
 
-        let changes: [fn(&mut Settings); 6] = [
+        let changes: [fn(&mut Settings); 7] = [
             |settings| settings.options.timeout += 1,
             |settings| settings.options.grace += 1,
             |settings| settings.options.source = "another".into(),
             |settings| settings.record = true,
             |settings| settings.start_on_launch = true,
             |settings| settings.close_with_game = true,
+            |settings| settings.options.pull_history = true,
         ];
         for change in changes {
             change(&mut settings);
@@ -601,16 +608,19 @@ mod tests {
             live_import: true,
             start_capture_on_launch: true,
             close_with_game: true,
+            pull_history: true,
         };
         let mut settings = Settings::new(Options::default()).with_preferences(saved);
         assert!(settings.options.live_import);
         assert!(settings.start_on_launch);
         assert!(settings.close_with_game);
+        assert!(settings.options.pull_history);
         assert_eq!(save(&mut settings), None);
 
         settings.options.live_import = false;
         settings.start_on_launch = false;
         settings.close_with_game = false;
+        settings.options.pull_history = false;
         assert_eq!(save(&mut settings), Some(Preferences::default()));
         assert_eq!(save(&mut settings), None);
     }
@@ -633,6 +643,23 @@ mod tests {
         assert_eq!(save(&mut settings), None);
         settings.options.live_import = true;
         assert!(save(&mut settings).unwrap().live_import);
+    }
+
+    #[test]
+    fn pull_history_from_the_command_line_is_not_saved_until_chosen_in_the_window() {
+        let mut settings = Settings::new(Options {
+            pull_history: true,
+            ..Options::default()
+        })
+        .with_preferences(Preferences::default());
+        assert!(settings.options.pull_history);
+        settings.start_on_launch = true;
+        assert!(!save(&mut settings).unwrap().pull_history);
+
+        settings.options.pull_history = false;
+        assert_eq!(save(&mut settings), None);
+        settings.options.pull_history = true;
+        assert!(save(&mut settings).unwrap().pull_history);
     }
 
     #[test]

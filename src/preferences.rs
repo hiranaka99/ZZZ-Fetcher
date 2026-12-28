@@ -1,7 +1,7 @@
 //! Settings the player keeps across launches, in
-//! `%APPDATA%\ZZZ-Fetcher\settings.json`: Live Import's switch, whether a
-//! capture starts when the window opens, and whether the window closes when the
-//! game exits. Nothing about the player's account or game is stored.
+//! `%APPDATA%\ZZZ-Fetcher\settings.json`: the switches for Live Import and the
+//! pull history, whether a capture starts when the window opens, and whether the
+//! window closes when the game exits. Nothing about the player's account or game is stored.
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,8 @@ pub struct Preferences {
     pub start_capture_on_launch: bool,
     /// Close the window once Zenless Zone Zero has run and exited.
     pub close_with_game: bool,
+    /// Ask HoYoverse for the pull history. Never on unless the player chose it.
+    pub pull_history: bool,
 }
 
 /// Tests and synthetic previews must never touch player settings or walkthrough
@@ -99,6 +101,7 @@ mod tests {
             live_import: true,
             start_capture_on_launch: true,
             close_with_game: true,
+            pull_history: true,
         };
         saved.save_to(&path).unwrap();
         assert_eq!(Preferences::load_from(&path), (saved.clone(), None));
@@ -106,7 +109,7 @@ mod tests {
         // Sites saved by versions up to 1.7.0 are no longer a setting.
         std::fs::write(
             &path,
-            r#"{"extraOptimizerSites":["https://optimizer.example"],"liveImport":true,"startCaptureOnLaunch":true,"closeWithGame":true,"futureSetting":1}"#,
+            r#"{"extraOptimizerSites":["https://optimizer.example"],"liveImport":true,"startCaptureOnLaunch":true,"closeWithGame":true,"pullHistory":true,"futureSetting":1}"#,
         )
         .unwrap();
         assert_eq!(Preferences::load_from(&path), (saved.clone(), None));

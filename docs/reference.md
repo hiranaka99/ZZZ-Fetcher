@@ -26,6 +26,8 @@ See the [quick start](../README.md#export-your-inventory) for desktop instructio
                          # this launch (repeatable). https://hiranaka99.github.io,
                          # http://localhost:4200 and http://localhost:4300
                          # are built in.
+--pull-history           # also save the pull history (see below). In the window
+                         # it turns the setting on for this launch only.
 --region Asia            # only accept this region's initial pad
                          # (Europe, America, Asia, TW,HK,MO)
                          # The login token response is required in every region.
@@ -144,6 +146,90 @@ the repository and use only synthetic data for test fixtures.
    snapshots/deltas streamed over `ws://127.0.0.1:23314/ws` in opt-in Live
    Import mode (see [Live Import contract](live-import-contract.md) and
    [gameplay verification](live-import-gameplay-verification.md)).
+
+## Account data in the export
+
+The JSON file has an `accountData` block next to `characters`, `discs` and
+`wengines`. Live Import backups have it too. It isn't part of the ZOD format. Live
+Import sends the same block to optimizers that ask for it (see
+[ADR 0005](adr/0005-export-account-data-beside-the-gear.md) and the
+[contract](live-import-contract.md#7-account-data)).
+
+```json
+"accountData": {
+  "version": 1,
+  "gameVersion": "3.4",
+  "updatedAt": 1766000060,
+  "interKnotLevel": 60,
+  "items": [{ "id": 501, "count": 240, "recoveredAt": 1765999360 }],
+  "bangboo": [{ "id": 54001, "level": 60, "promotion": 5, "rank": 2,
+                "skills": [{ "type": 2, "level": 5 }], "obtainedAt": 1730000000 }],
+  "channels": [{ "id": 2001, "type": 2, "scheduleId": 2001072,
+                 "startsAt": 1796162400, "endsAt": 1799762399,
+                 "cost": [{ "itemId": 111, "count": 1 }],
+                 "featuredS": [1601], "featuredA": [1421, 1441],
+                 "pullsUntilS": 71, "pullsUntilA": 4 }],
+  "agents": [{ "id": 1011, "obtainedAt": 1730053051 }]
+}
+```
+
+- **IDs** are the game's own, so items appear even when neither app knows them
+  yet. Names are in the game's `ItemTemplateTb`. Times are Unix seconds.
+- **`items`** covers everything countable: Dennies (`10`), Polychromes (`100`),
+  Master Tapes (`110`), Encrypted Master Tapes (`111`), Boopons (`112`), Battery
+  Charge (`501`), and the materials for Agents, skills, W-Engines and Bangboo.
+  `recoveredAt` is when an item that refills over time last gained a unit.
+- **`bangboo`** ranks run from 1 to 5, and `promotion` is 0-based as for Agents.
+- **`channels`** are the open signal channels. `type` is 1 for the standard
+  channel, 2 for Agents, 3 for W-Engines and 5 for Bangboo. `pullsUntilS` and
+  `pullsUntilA` count down to the guaranteed rank. `selectedBangboo` appears on
+  the Bangboo channel. The game's message doesn't show which S-Rank the next
+  guarantee gives, so the file can't say either.
+- **A missing key** means that part never arrived or this game version changed it.
+  The log has the reason. An empty list means the account has none.
+- **After a capture gap**, item and Bangboo updates pause until the game sends the
+  full list again, so the counts stay correct for an earlier moment.
+
+### Pull history
+
+The game shows Search History on a web page, so the pulls themselves are never in
+the captured traffic. The temporary access key for that page is. With **Save pull
+history** or `--pull-history`, Fetcher takes the key when the player opens Search
+History and requests every channel from HoYoverse: three channels side by side,
+but at most four pages of 20 pulls a second. See
+[ADR 0006](adr/0006-fetch-pull-history-with-the-game-access-key.md).
+
+```json
+"pullHistory": {
+  "channels": [{ "type": 2, "readAt": 1766000090 }],
+  "pulls": [{ "id": "1766000000000000042", "channelType": 2,
+              "itemId": 1011, "rank": 3, "time": 1765992605 }]
+}
+```
+
+- **`channels`** lists the channel types read without a gap: 1, 2, 3 and 5 as above,
+  102 for reruns of Agent channels and 103 for reruns of W-Engine channels. `readAt`
+  is when that was; later pulls aren't in the file. A type left out could not be
+  read, so its pulls are unknown rather than none.
+- **`pulls`** run from new to old within each channel. `id` is unique.
+  `rank` is 2 for B, 3 for A and 4 for S.
+- **`time`** is Unix seconds, like every time in this block. The game's list shows
+  the region's server time instead: UTC+1 in Europe, UTC-5 in America and UTC+8 in
+  the others, all year round.
+- **New pulls** take about an hour to show up in the game's list, and so in the file.
+- **Pulls already in the output file** are kept, also when HoYoverse no longer lists
+  them or the option is off, and only newer ones are requested. If they're from
+  another account, or so old that pulls in between may be missing, the file is first
+  copied to `<name>-old-pulls.json`. See
+  [ADR 0007](adr/0007-keep-pulls-hoyoverse-has-forgotten.md).
+- **A file capture waits** for the history once the gear has arrived. It ends when
+  the history is read, at the capture time limit, or on **Stop capture**.
+- **If a request fails**, Fetcher tries up to eight times. After that it keeps the
+  complete channels, says why in the log, and retries when the game receives a new
+  key.
+- **The key stays private.** It is held in memory, sent only to HoYoverse over
+  HTTPS and never logged. A diagnostic recording does contain it in encrypted form,
+  which is one more reason to keep recordings private.
 
 ## Game updates
 

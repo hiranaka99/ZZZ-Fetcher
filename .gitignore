@@ -11,6 +11,7 @@
 *.pcap
 *.pcapng
 /zzz_export.json
+/zzz_export-old-pulls*.json
 *.capture.jsonl
 *.capture-[0-9]*.jsonl
 zzz-capture*.jsonl

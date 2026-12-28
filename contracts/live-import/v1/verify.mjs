@@ -19,6 +19,7 @@ const EXPECTED_EXAMPLES = [
   '07-new-login-and-account-switch.json',
   '08-competing-tabs-and-handover.json',
   '09-invalid-messages.json',
+  '10-account-data.json',
 ];
 
 function readJson(relPath) {

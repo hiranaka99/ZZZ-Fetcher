@@ -72,6 +72,9 @@ pub struct Zood {
     pub characters: Vec<ZodCharacter>,
     pub discs: Vec<ZodDisc>,
     pub wengines: Vec<ZodWengine>,
+    /// Not part of the ZOD format: importers that don't know it ignore it.
+    #[serde(rename = "accountData", skip_serializing_if = "Option::is_none")]
+    pub account_data: Option<crate::account_data::Export>,
 }
 
 impl Zood {
@@ -338,6 +341,7 @@ impl ValidatedInventory {
                 .cloned()
                 .map(ValidatedWengine::into_zod)
                 .collect(),
+            account_data: None,
         }
     }
 
@@ -680,6 +684,7 @@ pub fn build_zood(inventory: &Inventory, maps: &IdMaps, source: &str) -> (Zood, 
             characters,
             discs,
             wengines,
+            account_data: None,
         },
         report,
     )

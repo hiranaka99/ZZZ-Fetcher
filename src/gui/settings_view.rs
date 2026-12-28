@@ -70,10 +70,8 @@ impl Desktop {
                 ui.heading("Settings");
                 ui.add_space(4.0);
                 ui.add(
-                    egui::Label::new(helper_text(
-                        "Only the App settings are kept after you close the app.",
-                    ))
-                    .truncate(),
+                    egui::Label::new(helper_text("Only App and pull history settings are kept."))
+                        .truncate(),
                 );
             },
             |ui| {
@@ -147,6 +145,14 @@ impl Desktop {
                 egui::TextEdit::singleline(&mut settings.options.source),
             )
             .labelled_by(label);
+            ui.add_space(FIELD_GAP);
+            ui.checkbox(&mut settings.options.pull_history, "Save pull history")
+                .on_hover_text(
+                    "Uses the temporary access key the game receives when you open Search History. The key goes only to HoYoverse and is never saved.",
+                );
+            ui.label(helper_text(
+                "Asks HoYoverse online for your pulls. Open Search History in the game during the capture.",
+            ));
         });
 
         rule(ui);
@@ -311,6 +317,7 @@ mod tests {
                 "Restore defaults",
                 "Start capture when the app opens",
                 "Capture time limit",
+                "Save pull history",
                 "Log file",
                 "Cannot save settings",
             ] {

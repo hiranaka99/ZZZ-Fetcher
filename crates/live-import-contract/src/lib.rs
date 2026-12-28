@@ -1,5 +1,8 @@
 //! Shared Live Import v1 WebSocket contract for ZZZ-Fetcher and Zenless Optimizer.
 
+pub mod account_data;
+
+use account_data::{ACCOUNT_DATA_VERSION, AccountData};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
@@ -147,6 +150,7 @@ pub enum ServerMessage {
     Status(StatusMessage),
     Snapshot(SnapshotMessage),
     Delta(DeltaMessage),
+    AccountData(AccountDataMessage),
     Error(ErrorMessage),
     Pong(PongMessage),
 }
@@ -156,6 +160,7 @@ pub enum ServerMessage {
 pub enum ClientMessage {
     ResyncRequest(ResyncRequestMessage),
     ReleaseLease(ReleaseLeaseMessage),
+    AccountDataRequest(AccountDataRequestMessage),
     Ping(PingMessage),
 }
 
@@ -463,6 +468,27 @@ pub struct SnapshotMessage {
     pub agents: Vec<LiveAgent>,
 }
 
+/// Everything the game says about the account besides gear. Not part of the
+/// `seq` order, and sent only to a client that asked for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountDataMessage {
+    pub protocol_version: u32,
+    pub run_id: String,
+    pub capture_session: u64,
+    pub account: AccountIdentity,
+    pub data: AccountData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountDataRequestMessage {
+    pub protocol_version: u32,
+    #[serde(default, deserialize_with = "present")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
 impl Stat {
     #[must_use]
     pub fn is_substat(self) -> bool {
@@ -759,7 +785,7 @@ fn validate_verified_envelope_account(account: &AccountIdentity) -> Result<(), C
     match account {
         AccountIdentity::Verified(verified) => validate_verified_account(verified),
         AccountIdentity::Unverifiable(_) => Err(ContractError::InvalidMessage(
-            "snapshot and delta require a verified account".into(),
+            "inventory and account data require a verified account".into(),
         )),
     }
 }
@@ -849,6 +875,32 @@ fn check_equipped_wengines<'a>(
                 wengine.location
             )));
         }
+    }
+    Ok(())
+}
+
+fn validate_account_data(message: &AccountDataMessage) -> Result<(), ContractError> {
+    check_protocol_version(message.protocol_version)?;
+    require_non_empty("runId", &message.run_id)?;
+    if message.capture_session == 0 {
+        return Err(ContractError::InvalidMessage(
+            "account_data captureSession must be >= 1".into(),
+        ));
+    }
+    validate_verified_envelope_account(&message.account)?;
+    if message.data.version != ACCOUNT_DATA_VERSION {
+        return Err(ContractError::InvalidMessage(format!(
+            "account_data version {} is not {ACCOUNT_DATA_VERSION}",
+            message.data.version
+        )));
+    }
+    if let Some(history) = &message.data.pull_history
+        && let Some(pull) = history.pulls.iter().find(|p| p.id_number().is_none())
+    {
+        return Err(ContractError::InvalidMessage(format!(
+            "pull id {:?} must be a decimal number",
+            pull.id
+        )));
     }
     Ok(())
 }
@@ -1268,6 +1320,7 @@ pub fn validate_server_message(msg: &ServerMessage) -> Result<(), ContractError>
         ServerMessage::Status(status) => validate_status(status),
         ServerMessage::Snapshot(snapshot) => validate_snapshot(snapshot),
         ServerMessage::Delta(delta) => validate_delta(delta),
+        ServerMessage::AccountData(message) => validate_account_data(message),
         ServerMessage::Error(error) => {
             check_protocol_version(error.protocol_version)?;
             require_non_empty("message", &error.message)?;
@@ -1332,6 +1385,10 @@ pub fn validate_client_message(msg: &ClientMessage) -> Result<(), ContractError>
             }
             Ok(())
         }
+        ClientMessage::AccountDataRequest(request) => {
+            check_protocol_version(request.protocol_version)?;
+            require_optional_non_empty("runId", request.run_id.as_deref())
+        }
         ClientMessage::ReleaseLease(release) => {
             check_protocol_version(release.protocol_version)?;
             require_optional_non_empty("runId", release.run_id.as_deref())?;
@@ -1349,6 +1406,49 @@ pub fn validate_client_message(msg: &ClientMessage) -> Result<(), ContractError>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn account_data_may_gain_fields_but_its_envelope_may_not() {
+        let message = |account: serde_json::Value| {
+            json!({
+                "protocolVersion": 1,
+                "type": "account_data",
+                "runId": "run",
+                "captureSession": 1,
+                "account": account,
+                "data": {
+                    "version": 1,
+                    "gameVersion": "3.4",
+                    "updatedAt": 1_766_000_000,
+                    "items": [{ "id": 100, "count": 5, "new": true }],
+                    "later": [],
+                },
+            })
+        };
+        let verified =
+            json!({ "status": "verified", "id": "Europe:15", "region": "Europe", "uid": 15 });
+        let valid = message(verified);
+        let ServerMessage::AccountData(parsed) =
+            parse_and_validate_server_message(&valid.to_string()).unwrap()
+        else {
+            panic!("expected account data");
+        };
+        assert_eq!(parsed.data.items.unwrap()[0].count, 5);
+
+        let mut unknown = valid.clone();
+        unknown["later"] = json!(1);
+        let mut early = valid.clone();
+        early["captureSession"] = json!(0);
+        let unverifiable = message(
+            json!({ "status": "unverifiable", "reason": "missing_account_uid", "message": "?" }),
+        );
+        for rejected in [unknown, early, unverifiable] {
+            assert!(
+                parse_and_validate_server_message(&rejected.to_string()).is_err(),
+                "{rejected}"
+            );
+        }
+    }
 
     #[test]
     fn allowed_origins_match_hosted_optimizer_and_local_sites_exactly() {

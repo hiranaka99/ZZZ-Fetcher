@@ -75,3 +75,32 @@ Every protocol assumption below was derived structurally from the bundled 3.4 pr
 - **What to verify in real gameplay**:
   - Capture login on an account with a large inventory (e.g. hundreds to 1,000+ Drive Discs and many W-Engines).
   - Confirm whether the server sends one large KCP-fragmented `Get*DataScRsp` message or splits the section across multiple `Get*DataScRsp` messages per login. If multi-message chunking occurs, section replacement per message would drop earlier chunks and must be replaced by explicit chunk accumulation using verified pagination/completion fields.
+
+## 7. Account data
+
+- **Current assumption**, from replaying one 3.4 login recorded on 2026-12-28 (Europe):
+  - Items: cmd `7812` `#5` lists `#10` ID and `#9` count. Every ID exists in the game's `ItemTemplateTb`. The player sync's bag repeats the type in `#15` with the new total: a Backup Battery Charge gain of 1 arrived as 52 after a login count of 51.
+  - Refill times: the `map` in `#2` of both messages holds the Unix time in `#14`. The Backup Battery Charge time advanced by 1080 seconds with that gain.
+  - Bangboo: cmd `9758` `#3`. Fields are matched by the names they share with Agents and W-Engines. Every level fits its promotion.
+  - Signal channels: cmd `6836` `#15` → `#2` → `#8`. The six channel IDs exist in `GachaTemplateTb`, and costs name the right tape. `#715` and `#1321` read 90/10 for Agents and 79/9 for W-Engines, which fits guarantees of 90, 80 and 10. Paired reruns show the same values.
+  - Items and Bangboo are found by structure, which also resolves on the 3.3 protocol snapshot. Channels and the Inter-Knot level are pinned to 3.4 names and need remapping after a game patch.
+- **What to verify in real gameplay**:
+  - Compare `pullsUntilS`, `pullsUntilA`, `interKnotLevel` and a few item counts with the game.
+  - Pull once while capturing. Cmd `8017` carries the same channel data and is assumed to be the pull's response, so the counters should drop without a new login. Its `#11` list probably holds the results.
+  - Use up the last unit of an item. Fetcher assumes the bag reports a count of 0. If the item is listed as removed instead, it stays in the file until the next login.
+  - Level a Bangboo and confirm the change arrives in sync `#15` → `#8`.
+  - Run Live Import with an optimizer that asks for account data. Items, Bangboo and channels should arrive within seconds of the login, and the pull history once Fetcher has read it.
+
+## 8. Pull history (opt-in)
+
+- **Verified** in a real 3.4 session on 2026-12-28 (Europe, more than a thousand pulls):
+  - Cmd `7332` carried a key for `webview_gacha` in `#12` when Search History was opened. The keys for `goods_plat` and an event page, which arrive at login, were ignored.
+  - All six channel types were read to the end without duplicate IDs. The oldest pull was 186 days old.
+  - For channel types 1, 2, 3 and 5, the pulls since the last S-Rank and A-Rank plus `pullsUntilS` and `pullsUntilA` add up to exactly 90, 90, 80 and 80, and 10. This also confirms those two fields.
+  - Record times are in the region's fixed offset (Europe UTC+1). The server's own `region_time_zone` can't be used: with it, all 16 Agents and Bangboo first pulled in that period came out an hour (one: 3599 seconds) after their `obtainedAt`. With the fixed offset they matched to the second or one off.
+  - The server holds back about one answer in ten for 2 seconds, and leaves a few without any. Reading one channel at a time took 66 seconds for the 81 pages.
+- **What to verify in real gameplay**:
+  - Three channels side by side took 20 seconds for 81 requests with a made-up key. Check that a real history arrives as quickly, and that the log has no "asked for fewer requests".
+  - Capture twice to the same file. The second history should take a few seconds, the window should give the number of new pulls, and no `-old-pulls` file should appear.
+  - Pull times in America (-5) and in Asia and TW,HK,MO (8) use offsets from other trackers. Compare them with `obtainedAt`.
+  - Open Search History a second time in the same login and check whether the game receives a new key. If it doesn't, a failed fetch can only be retried after a new login, and the on-screen advice must say so.

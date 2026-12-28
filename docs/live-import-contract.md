@@ -36,8 +36,9 @@ Terminology follows [`GLOSSARY.md`](../GLOSSARY.md):
    2. `lease` (whether this tab is `active` or `standby`, plus `activeOrigin` / `activeClientId`)
    3. `status` (current `captureSession`, state, and verified/unverifiable account identity if logged in)
    4. If this tab is `active` **and** `state == "ready"`, server immediately sends `snapshot` with the current validated inventory at `latestSeq`.
+   5. Tabs that also want account data ask for it (see [section 7](#7-account-data)).
 4. While connected:
-   - Only the `active` tab receives `snapshot` and `delta` messages.
+   - Only the `active` tab receives `snapshot`, `delta` and `account_data` messages.
    - `standby` tabs receive `hello`, `lease`, `status`, `pong`, and `error` messages, learning which origin holds the active lease via `lease.activeOrigin`.
 5. On Run stop (user Stop, window close, or `Ctrl+C`), server closes all connections with WebSocket close code **`1001` (`Going Away`)**.
 
@@ -55,7 +56,7 @@ Terminology follows [`GLOSSARY.md`](../GLOSSARY.md):
 
 ## 3. Verified vs. Unverifiable Account Identity
 
-A `snapshot` or `delta` MUST ONLY be emitted for a **verified account**.
+A `snapshot`, `delta` or `account_data` MUST ONLY be emitted for a **verified account**.
 
 ### Verified Account (`status: "verified"`)
 ```json
@@ -81,7 +82,7 @@ A `snapshot` or `delta` MUST ONLY be emitted for a **verified account**.
 ```
 - `reason`: `"missing_account_uid"` | `"fallback_login_command"` | `"protocol_mismatch"`.
 - `message`: non-empty explanation without raw account UIDs.
-- When account identity cannot be verified, Fetcher sets `status.state = "unverifiable_account"`, never sends `snapshot` or `delta`, and rejects `resync_request` with `error` (`code: "resync_unavailable"`).
+- When account identity cannot be verified, Fetcher sets `status.state = "unverifiable_account"`, never sends `snapshot`, `delta` or `account_data`, and rejects `resync_request` with `error` (`code: "resync_unavailable"`).
 
 ---
 
@@ -175,18 +176,31 @@ Each `LiveSubstat` is `{ "key": <SubstatKey>, "upgrades": <integer 1..=(maxLevel
 Fetcher enforces a **single active tab** across all built-in and player-configured origins:
 - The first connected tab becomes `role: "active"`, with `activeOrigin` set to its origin and `activeClientId` set to its `clientId`.
 - Any additional tab connecting from any allowed origin receives `lease` with `role: "standby"`, `activeOrigin` identifying the active tab's origin, and `activeClientId` identifying the active tab.
-- **Only the `active` tab receives `snapshot` and `delta` messages.** If a standby tab sends `resync_request` or `release_lease`, the server responds with a non-fatal `error` (`code: "not_active_tab"`, `fatal: false`).
+- **Only the `active` tab receives `snapshot`, `delta` and `account_data` messages.** If a standby tab sends `resync_request` or `release_lease`, the server responds with a non-fatal `error` (`code: "not_active_tab"`, `fatal: false`).
 - **Handover**: When the active tab disconnects or sends `release_lease`, the server promotes the next queued standby tab (if any):
   1. Demotes the releasing tab (if still connected) with `lease` (`role: "standby"`).
   2. Sends `lease` (`role: "active"`, `activeOrigin`, `activeClientId`) to the promoted tab.
-  3. Sends current `status` and, if `state == "ready"`, a fresh `snapshot` (at current `latestSeq`) **before** any subsequent `delta`.
+  3. Sends current `status` and, if `state == "ready"`, a fresh `snapshot` (at current `latestSeq`) **before** any subsequent `delta`. A promoted tab that asked for account data then gets all of it.
   4. Broadcasts updated `lease` (`role: "standby"`, new `activeOrigin`, new `activeClientId`) to any remaining standby tabs.
 
 ---
 
-## 7. Wire Message Reference
+## 7. Account Data
 
-Every message has `"protocolVersion": 1` and `"type": "<message_type>"`. Unknown fields are forbidden (`additionalProperties: false`).
+Account data is everything Fetcher reads besides gear: items, Bangboo, signal channels, Inter-Knot level, when each Agent was obtained and the opt-in pull history. It joined v1 later, so both sides MUST check that the other knows it. A client or server from before it closes the connection with `4001` on a message it doesn't know.
+
+- **Negotiation**: `account-data` among the dot-separated identifiers in the SemVer build metadata of `hello.serverVersion` (e.g. `"1.9.0+account-data"`) means that the server has it. Only then may a client send `account_data_request`. The server MUST NOT send `account_data` to a client that hasn't asked on that connection.
+- **When it is sent**: To the `active` tab, right after its request if there is any, after the `status` and `snapshot` of a handover, and whenever something changes. Fetcher gathers changes for a few seconds. It doesn't wait for the gear: `state` can still be `"capturing_initial_inventory"` or `"out_of_date"`.
+- **Order**: It has no `seq` and isn't part of the `snapshot`/`delta` order. Each part that is present is complete and replaces the previous one. `captureSession` follows the same rules as for `status`.
+- **Missing parts**: A part that is left out hasn't arrived or hasn't changed. It MUST NOT be read as empty. `pullHistory` is only repeated on a connection when it changed, or when the tab becomes active.
+- **`data`** is the `accountData` block of the JSON file (see [the reference](reference.md#account-data-in-the-export)). It is the one part of the contract that is open: readers MUST ignore fields they don't know inside it, so that new parts don't need another negotiation. A part that a reader can't use SHOULD be skipped instead of closing the connection, which would also stop the gear.
+- **Pull history** only has the pulls HoYoverse still listed, plus older ones from Fetcher's last file. An optimizer SHOULD keep pulls it already has and join by `id`.
+
+---
+
+## 8. Wire Message Reference
+
+Every message has `"protocolVersion": 1` and `"type": "<message_type>"`. Unknown fields are forbidden (`additionalProperties: false`), except inside `account_data.data`.
 
 ### Server -> Client
 
@@ -210,6 +224,8 @@ Every message has `"protocolVersion": 1` and `"type": "<message_type>"`. Unknown
    - `closeCode` is omitted when `fatal == false`.
 7. **`pong`**
    - `{ protocolVersion: 1, type: "pong", id? }`
+8. **`account_data`** (active tab only, verified account only, on request)
+   - `{ protocolVersion: 1, type: "account_data", runId, captureSession >= 1, account: VerifiedAccount, data: AccountData }`
 
 ### Client -> Server
 
@@ -221,12 +237,14 @@ Every message has `"protocolVersion": 1` and `"type": "<message_type>"`. Unknown
    - `{ protocolVersion: 1, type: "release_lease", runId? }`
 3. **`ping`**
    - `{ protocolVersion: 1, type: "ping", id? }`
+4. **`account_data_request`** (only to a server that lists `account-data`)
+   - `{ protocolVersion: 1, type: "account_data_request", runId? }`
 
 ---
 
-## 8. Synthetic Scenarios & Verification
+## 9. Synthetic Scenarios & Verification
 
-Machine-readable Draft 2020-12 JSON Schema lives at [`contracts/live-import/v1/schema.json`](../contracts/live-import/v1/schema.json), with 9 synthetic example fixtures (containing zero real account data, recordings, or keys) under [`contracts/live-import/v1/examples/`](../contracts/live-import/v1/examples/):
+Machine-readable Draft 2020-12 JSON Schema lives at [`contracts/live-import/v1/schema.json`](../contracts/live-import/v1/schema.json), with 10 synthetic example fixtures (containing zero real account data, recordings, or keys) under [`contracts/live-import/v1/examples/`](../contracts/live-import/v1/examples/):
 
 1. `01-initial-connection.json` — Tab connects before login (`waiting_for_login`), login occurs, verified initial inventory arrives via `snapshot`.
 2. `02-late-connection.json` — Tab connects after initial inventory and deltas already occurred; receives current `status(ready)` and full `snapshot` at `seq: 3` before `delta(baseSeq: 3, seq: 4)`.
@@ -237,6 +255,7 @@ Machine-readable Draft 2020-12 JSON Schema lives at [`contracts/live-import/v1/s
 7. `07-new-login-and-account-switch.json` — New login increments `captureSession` (`1 -> 2`), resets `seq` to `1`, and switches verified account identity.
 8. `08-competing-tabs-and-handover.json` — Competing tabs across `http://localhost:4200` and `http://localhost:4300`, standby origin visibility, `not_active_tab` rejection, `release_lease`, promotion, and fresh `snapshot` before subsequent `delta`.
 9. `09-invalid-messages.json` — Disallowed origins/paths, incompatible versions, malformed envelopes, unverifiable snapshots, optimizer-contract violations, and assignment conflicts.
+10. `10-account-data.json` — A tab asks for account data the server offers, gets every part before the gear is complete, and then an update that leaves out the unchanged pull history.
 
 Run automated contract checks:
 ```powershell

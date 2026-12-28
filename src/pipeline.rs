@@ -3,17 +3,21 @@
 
 mod capture_session;
 
+use crate::account_data::{self, AccountData};
 use crate::assets::{IdMaps, embedded_pair};
 use crate::frame::Direction;
 use crate::inventory::{
     Inventory, InventoryEvent, LiveEvent, LiveHealth, LiveTracker, PerSection, Section,
 };
 use crate::kcp::{ConnectionId, KcpEvent, KcpStreams};
+use crate::pull_history::{self, AccessKey, Pull};
+use crate::saved_pulls::SavedPulls;
 use crate::wire::{self, Message, RawFrame};
 use capture_session::{CaptureSession, FrameOutcome, Phase};
 pub use capture_session::{CaptureSessionConfig, DEFAULT_BRUTE_WINDOW};
 use protocol_pair::ProtocolPair;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CaptureStage {
@@ -46,6 +50,8 @@ pub struct CaptureSnapshot {
     /// Item count per section; `None` until that section's response arrives.
     pub sections: PerSection<Option<usize>>,
     pub live: Option<LiveSnapshot>,
+    /// `None` unless the player asked for the pull history.
+    pub pull_history: Option<pull_history::Status>,
 }
 
 #[derive(Debug, Default)]
@@ -67,6 +73,11 @@ pub struct Pipeline {
     kcp: KcpStreams,
     pair: &'static ProtocolPair,
     inventory: Inventory,
+    account_data: AccountData,
+    /// Whether to look for the history page's key at all.
+    wants_history: bool,
+    history_key: Option<AccessKey>,
+    saved_pulls: Option<Arc<SavedPulls>>,
     live_tracker: Option<LiveTracker>,
     pub stats: Stats,
 }
@@ -79,6 +90,10 @@ impl Pipeline {
             kcp: KcpStreams::new(),
             pair: embedded_pair(),
             inventory: Inventory::default(),
+            account_data: AccountData::default(),
+            wants_history: false,
+            history_key: None,
+            saved_pulls: None,
             live_tracker: live_import.then(LiveTracker::default),
             stats: Stats::default(),
         }
@@ -115,18 +130,18 @@ impl Pipeline {
                     connection,
                     direction: Direction::Incoming,
                     interrupted,
-                } if self.live_tracker.is_some()
-                    && self.capture_session.active_connection() == Some(connection) =>
-                {
+                } if self.capture_session.active_connection() == Some(connection) => {
                     let cmd = interrupted
                         .and_then(|(first, remaining)| wire::fragmented_command(&first, remaining));
                     if let Some(cmd) = cmd
                         && cmd != self.pair.login_command()
                         && !self.is_live_inventory_command(cmd)
                     {
-                        tracing::info!(
-                            "KCP gap confined to non-inventory command {cmd}; continuing Live Import"
-                        );
+                        if self.live_tracker.is_some() {
+                            tracing::info!(
+                                "KCP gap confined to non-inventory command {cmd}; continuing Live Import"
+                            );
+                        }
                         continue;
                     }
                     self.note_capture_loss("incoming KCP capture gap on active connection");
@@ -161,6 +176,8 @@ impl Pipeline {
                         self.kcp.forget(retired);
                     }
                     self.inventory = Inventory::default();
+                    self.account_data = AccountData::default();
+                    self.history_key = None;
                     if let Some(tracker) = &mut self.live_tracker {
                         tracker.on_login(started.number, started.account);
                     }
@@ -178,7 +195,7 @@ impl Pipeline {
                     tracker.on_key_ready();
                 }
                 for raw in frames {
-                    self.decode(&raw);
+                    self.decode(&raw, arrival_unix);
                 }
             }
         }
@@ -189,11 +206,25 @@ impl Pipeline {
             || self.pair.player_sync().is_some_and(|sync| sync.cmd == cmd)
     }
 
-    fn decode(&mut self, raw: &RawFrame) {
+    fn decode(&mut self, raw: &RawFrame, arrival_unix: i64) {
         if let Some(pad) = self.capture_session.session_pad() {
             match wire::decode_frame(raw, pad, self.pair) {
                 Ok(Some(msg)) => {
                     self.stats.decoded_messages += 1;
+                    // Never a decode failure or a warning in the window: the
+                    // gear is unaffected and the player cannot act on it.
+                    for error in self.account_data.observe(&msg, self.pair, arrival_unix) {
+                        tracing::info!("account data in command {} skipped: {error}", msg.cmd);
+                    }
+                    if self.wants_history {
+                        match pull_history::read_key(&msg, self.pair) {
+                            Ok(Some(key)) => self.history_key = Some(key),
+                            Ok(None) => {}
+                            Err(error) => tracing::warn!(
+                                "Search History opened, but its key can’t be read: {error}"
+                            ),
+                        }
+                    }
                     if let Err(error) = self.extract(&msg) {
                         self.stats.failed_decodes += 1;
                         tracing::warn!("inventory rejected: {error}");
@@ -246,7 +277,43 @@ impl Pipeline {
             .unwrap_or_default()
     }
 
+    pub fn account_data(&self) -> &AccountData {
+        &self.account_data
+    }
+
+    pub fn export_account_data(&self) -> Option<account_data::Export> {
+        self.account_data.export(self.saved_pulls.as_deref())
+    }
+
+    /// Differs whenever `export_account_data` may.
+    pub fn account_data_version(&self) -> (u64, u64) {
+        (self.capture_session_number(), self.account_data.revision())
+    }
+
+    /// Carry over the pulls of the export this run will replace.
+    pub fn continue_from(&mut self, saved: Option<SavedPulls>) {
+        self.saved_pulls = saved.map(Arc::new);
+    }
+
+    pub fn saved_pulls(&self) -> Option<&Arc<SavedPulls>> {
+        self.saved_pulls.as_ref()
+    }
+
+    /// Look for the history page's key from now on.
+    pub fn want_pull_history(&mut self) {
+        self.wants_history = true;
+    }
+
+    pub fn take_history_key(&mut self) -> Option<AccessKey> {
+        self.history_key.take()
+    }
+
+    pub fn set_pulls(&mut self, channel_type: u32, pulls: Vec<Pull>, read_at: i64) {
+        self.account_data.set_pulls(channel_type, pulls, read_at);
+    }
+
     pub fn note_capture_loss(&mut self, detail: impl Into<String>) {
+        self.account_data.note_capture_loss();
         if let Some(tracker) = &mut self.live_tracker {
             tracker.note_capture_loss(detail);
         }
@@ -283,6 +350,7 @@ impl Pipeline {
             stage: self.stage(),
             sections: self.inventory.coverage(),
             live: None,
+            pull_history: None,
         }
     }
 

@@ -319,6 +319,37 @@ fn transform(
     Ok(())
 }
 
+/// Decode one entry of a `map<uint32, value_type>` field, which [`apply_xor`]
+/// leaves as raw bytes. An omitted key or value has its protobuf default.
+pub fn map_entry(
+    bytes: &[u8],
+    pair: &ProtocolPair,
+    value_type: &str,
+) -> Result<(u32, Vec<UfsField>), ProtoError> {
+    let schema = pair
+        .schema_by_name(value_type)
+        .ok_or_else(|| ProtoError::Schema(format!("missing type {value_type}")))?;
+    let (mut key, mut value) = (0, Vec::new());
+    for field in parse_strict(bytes)? {
+        match field.number {
+            1 => {
+                key = field
+                    .as_u32()
+                    .ok_or_else(|| ProtoError::Schema("expected uint32 map key".into()))?;
+            }
+            2 => {
+                let bytes = field
+                    .as_bytes()
+                    .ok_or_else(|| ProtoError::Schema("expected message map value".into()))?;
+                value = parse_strict(bytes)?;
+                apply_xor(&mut value, pair, schema)?;
+            }
+            _ => {}
+        }
+    }
+    Ok((key, value))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

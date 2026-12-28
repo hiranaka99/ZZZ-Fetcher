@@ -721,6 +721,171 @@
         "id": { "$ref": "#/$defs/NonEmptyString" }
       }
     },
+    "AccountData": {
+      "description": "Open for later parts: readers ignore fields they don't know.",
+      "type": "object",
+      "required": ["version", "gameVersion", "updatedAt"],
+      "properties": {
+        "version": { "const": 1 },
+        "gameVersion": { "$ref": "#/$defs/NonEmptyString" },
+        "updatedAt": { "type": "integer" },
+        "interKnotLevel": { "type": "integer", "minimum": 0 },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "count"],
+            "properties": {
+              "id": { "type": "integer", "minimum": 0 },
+              "count": { "type": "integer", "minimum": 0 },
+              "recoveredAt": { "type": "integer" }
+            }
+          }
+        },
+        "bangboo": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "level", "promotion", "rank", "skills"],
+            "properties": {
+              "id": { "type": "integer", "minimum": 0 },
+              "level": { "type": "integer", "minimum": 0 },
+              "promotion": { "type": "integer", "minimum": 0 },
+              "rank": { "type": "integer", "minimum": 0 },
+              "skills": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["type", "level"],
+                  "properties": {
+                    "type": { "type": "integer", "minimum": 0 },
+                    "level": { "type": "integer", "minimum": 0 }
+                  }
+                }
+              },
+              "obtainedAt": { "type": "integer" }
+            }
+          }
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "type",
+              "scheduleId",
+              "cost",
+              "featuredS",
+              "featuredA",
+              "pullsUntilS",
+              "pullsUntilA"
+            ],
+            "properties": {
+              "id": { "type": "integer", "minimum": 0 },
+              "type": { "type": "integer", "minimum": 0 },
+              "scheduleId": { "type": "integer", "minimum": 0 },
+              "startsAt": { "type": "integer" },
+              "endsAt": { "type": "integer" },
+              "cost": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["itemId", "count"],
+                  "properties": {
+                    "itemId": { "type": "integer", "minimum": 0 },
+                    "count": { "type": "integer", "minimum": 0 }
+                  }
+                }
+              },
+              "featuredS": {
+                "type": "array",
+                "items": { "type": "integer", "minimum": 0 }
+              },
+              "featuredA": {
+                "type": "array",
+                "items": { "type": "integer", "minimum": 0 }
+              },
+              "pullsUntilS": { "type": "integer", "minimum": 0 },
+              "pullsUntilA": { "type": "integer", "minimum": 0 },
+              "selectedBangboo": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "obtainedAt"],
+            "properties": {
+              "id": { "type": "integer", "minimum": 0 },
+              "obtainedAt": { "type": "integer" }
+            }
+          }
+        },
+        "pullHistory": {
+          "type": "object",
+          "required": ["channels", "pulls"],
+          "properties": {
+            "channels": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["type", "readAt"],
+                "properties": {
+                  "type": { "type": "integer", "minimum": 0 },
+                  "readAt": { "type": "integer" }
+                }
+              }
+            },
+            "pulls": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "channelType", "itemId", "rank", "time"],
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[0-9]+$" },
+                  "channelType": { "type": "integer", "minimum": 0 },
+                  "itemId": { "type": "integer", "minimum": 0 },
+                  "rank": { "type": "integer", "minimum": 0 },
+                  "time": { "type": "integer" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "AccountDataMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "type",
+        "runId",
+        "captureSession",
+        "account",
+        "data"
+      ],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "account_data" },
+        "runId": { "$ref": "#/$defs/NonEmptyString" },
+        "captureSession": { "$ref": "#/$defs/PositiveSeq" },
+        "account": { "$ref": "#/$defs/VerifiedAccountIdentity" },
+        "data": { "$ref": "#/$defs/AccountData" }
+      }
+    },
+    "AccountDataRequestMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocolVersion", "type"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/ProtocolVersion" },
+        "type": { "const": "account_data_request" },
+        "runId": { "$ref": "#/$defs/NonEmptyString" }
+      }
+    },
     "ServerMessage": {
       "oneOf": [
         { "$ref": "#/$defs/HelloMessage" },
@@ -729,14 +894,16 @@
         { "$ref": "#/$defs/SnapshotMessage" },
         { "$ref": "#/$defs/DeltaMessage" },
         { "$ref": "#/$defs/ErrorMessage" },
-        { "$ref": "#/$defs/PongMessage" }
+        { "$ref": "#/$defs/PongMessage" },
+        { "$ref": "#/$defs/AccountDataMessage" }
       ]
     },
     "ClientMessage": {
       "oneOf": [
         { "$ref": "#/$defs/ResyncRequestMessage" },
         { "$ref": "#/$defs/ReleaseLeaseMessage" },
-        { "$ref": "#/$defs/PingMessage" }
+        { "$ref": "#/$defs/PingMessage" },
+        { "$ref": "#/$defs/AccountDataRequestMessage" }
       ]
     }
   }
