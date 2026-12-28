@@ -132,7 +132,7 @@ impl Desktop {
                         "You don't need to open any inventory screens.",
                     ),
                     LiveHealth::Live if live.active_origin.is_some() => (
-                        "Optimizer connected",
+                        "Zenless Companion connected",
                         SUCCESS,
                         "Link your database once in Zenless Companion → Settings → Live Import, then check for the Live status there.",
                     ),
@@ -1189,7 +1189,7 @@ mod tests {
         );
         assert!(desktop.offers_update());
         desktop.progress.live = Some(live);
-        assert_eq!(desktop.guidance().status, "Optimizer connected");
+        assert_eq!(desktop.guidance().status, "Zenless Companion connected");
         assert!(desktop.guidance().next_step.contains("Link your database"));
         desktop.request_stop();
         assert_eq!(desktop.row(Stop::Export).status, "Saving");

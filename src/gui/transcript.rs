@@ -256,8 +256,8 @@ mod tests {
             progress(&CaptureSnapshot::default(), &ready);
             progress(&ready, &disconnected);
         });
-        assert!(window.contains("Optimizer connected."));
-        assert!(window.contains("Optimizer disconnected. Capture is still running."));
+        assert!(window.contains("Zenless Companion connected."));
+        assert!(window.contains("Zenless Companion disconnected. Capture is still running."));
         assert_eq!(window.matches("Inventory ready").count(), 1);
     }
 }
