@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## version 2.0.0
 
 - With Live Import, the log shows what you change in the game while you play, such
   as **Hugo: Lv. 1 → 10**: levels, promotions, skills, Mindscapes, new and removed
