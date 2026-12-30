@@ -1,5 +1,15 @@
 # Changelog
 
+## version 2.0.2
+
+- Live Import is less likely to pause and show **Out of date** after a gear
+  change. Fetcher now allows up to half a second for a delayed update, such as
+  a W-Engine swap, to arrive. It still processes updates that arrive in order
+  immediately.
+- If you stop capture while an inventory update is still missing, Fetcher now
+  marks the inventory as out of date and saves the last verified inventory
+  as your backup.
+
 ## version 2.0.1
 
 - Fixed captures that read nothing after some logins. The app could settle on a
