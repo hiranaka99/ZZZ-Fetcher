@@ -8,16 +8,13 @@
 //! The key stands for the player's account. It is held in memory only and must
 //! never reach a log, an error message or a file.
 
-use crate::account_data::accepted;
-use crate::data::{ExtractionError, Fields};
 use crate::export::RarityCounts;
 use crate::pipeline::Pipeline;
 use crate::saved_pulls::SavedPulls;
-use crate::wire::Message;
-pub use live_import_contract::account_data::Pull;
+pub use fetcher_core::pull_history::Status;
+use fetcher_core::pull_history::{AccessKey, HISTORY_APP, Pull};
 use protocol_pair::ProtocolPair;
 use serde::Deserialize;
-use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,8 +24,6 @@ use std::time::{Duration, Instant};
 /// Serves every region this app can capture; mainland China has another host.
 const ENDPOINT: &str =
     "https://public-operation-nap-sg.hoyoverse.com/common/gacha_record/api/getGachaLog";
-/// The game's name for the Search History page.
-const HISTORY_APP: &str = "webview_gacha";
 /// Each channel type with the channel the page names when asking for it:
 /// Exclusive, W-Engine, Standard and Bangboo, then the reruns of Exclusive and
 /// W-Engine channels. The longest usually come first, so none is left for last.
@@ -52,60 +47,6 @@ const ATTEMPTS: usize = 8;
 const FIRST_TIMEOUTS: Duration = Duration::from_millis(2500);
 const LATER_TIMEOUTS: Duration = Duration::from_secs(8);
 const TOO_FREQUENT: i64 = -110;
-
-/// A temporary key to the player's own history.
-pub struct AccessKey(String);
-
-impl fmt::Debug for AccessKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("AccessKey(hidden)")
-    }
-}
-
-/// The key in `msg`, if it is the one for the history page.
-pub fn read_key(msg: &Message, pair: &ProtocolPair) -> Result<Option<AccessKey>, ExtractionError> {
-    let Some(layout) = pair.account_data().web_key.filter(|l| l.cmd == msg.cmd) else {
-        return Ok(None);
-    };
-    let root = Fields::new(&msg.fields, "web page key");
-    let app = root.text(layout.app)?;
-    if app != HISTORY_APP {
-        tracing::info!("access key for another web page ignored: {app:?}");
-        return Ok(None);
-    }
-    accepted(&root, layout.status_field)?;
-    match root.text(layout.key)? {
-        "" => Err(root.error("the key is missing")),
-        key => Ok(Some(AccessKey(key.to_owned()))),
-    }
-}
-
-/// Where the pull history of the current login stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    /// This game version's key message could not be identified.
-    Unsupported,
-    /// The player has not opened Search History yet.
-    Waiting,
-    Fetching {
-        pulls: usize,
-    },
-    /// How many pulls the export will have, and how many of them the previous
-    /// one didn't.
-    Done {
-        pulls: usize,
-        new: usize,
-    },
-    /// Opening Search History again retries.
-    Failed,
-}
-
-impl Status {
-    /// Nothing more is expected without the player doing something new.
-    pub fn settled(self) -> bool {
-        matches!(self, Self::Unsupported | Self::Done { .. })
-    }
-}
 
 struct Server {
     endpoint: String,
@@ -602,10 +543,11 @@ impl Request {
             ("end_id", after),
         ]);
         // Base64 has no percent sign, so one means the key is already encoded.
-        let request = if self.key.0.contains('%') {
-            request.query_raw("authkey", &self.key.0)
+        let key = self.key.expose();
+        let request = if key.contains('%') {
+            request.query_raw("authkey", key)
         } else {
-            request.query("authkey", &self.key.0)
+            request.query("authkey", key)
         };
         let body = request
             .config()
@@ -1012,7 +954,6 @@ mod tests {
             !log.contains("Secret") && !log.contains("authkey="),
             "{log}"
         );
-        assert!(!format!("{:?}", AccessKey(KEY.into())).contains("Secret"));
     }
 
     #[test]

@@ -4,13 +4,13 @@
 //! place older ones exist. A run therefore carries them over, and a fetch only
 //! asks for pulls the file doesn't have yet.
 
-use crate::account_data::{ACCOUNT_DATA_VERSION, AgentObtained, PullHistory, ReadChannel};
-use crate::pull_history::Pull;
+use live_import_contract::account_data::{
+    ACCOUNT_DATA_VERSION, AccountData, AgentObtained, Pull, PullHistory, ReadChannel,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashSet};
-use std::fs::File;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -45,24 +45,35 @@ pub fn to_history(channels: Channels) -> PullHistory {
     }
 }
 
-fn from_history(history: PullHistory) -> Channels {
-    let mut channels: Channels = history
-        .channels
-        .iter()
-        .map(|channel| {
-            let pulls = ChannelPulls {
+/// Only a completed channel has a read time. Repeated pages may overlap,
+/// but the same pull ID cannot describe two different pulls.
+pub fn complete_channels(history: PullHistory) -> Option<Channels> {
+    let mut channels = Channels::new();
+    for channel in history.channels {
+        if channel.read_at < 0 || channels.contains_key(&channel.kind) {
+            return None;
+        }
+        channels.insert(
+            channel.kind,
+            ChannelPulls {
                 read_at: channel.read_at,
                 pulls: Vec::new(),
-            };
-            (channel.kind, pulls)
-        })
-        .collect();
+            },
+        );
+    }
+    let mut seen = HashMap::new();
     for pull in history.pulls {
-        if let Some(channel) = channels.get_mut(&pull.channel_type) {
+        let channel = channels.get_mut(&pull.channel_type)?;
+        let id = pull.id_number()?;
+        if let Some(previous) = seen.insert(id, pull.clone()) {
+            if previous != pull {
+                return None;
+            }
+        } else {
             channel.pulls.push(pull);
         }
     }
-    channels
+    Some(channels)
 }
 
 #[derive(Debug)]
@@ -79,7 +90,6 @@ impl SavedPulls {
     /// `None` when there are no pulls at `path` to lose.
     pub fn load(path: &Path, now: i64) -> Option<Self> {
         let unreadable = || {
-            tracing::info!("the pulls in the previous export can't be read by this version");
             Some(Self {
                 loaded_at: now,
                 agents: BTreeMap::new(),
@@ -97,32 +107,70 @@ impl SavedPulls {
             #[serde(rename = "accountData")]
             account_data: Option<Value>,
         }
-        let export: Export = serde_json::from_slice(&bytes).ok()?;
+        let Ok(export) = serde_json::from_slice::<Export>(&bytes) else {
+            // A truncated export can still contain irreplaceable pulls.
+            return if bytes
+                .windows(b"pullHistory".len())
+                .any(|w| w == b"pullHistory")
+            {
+                unreadable()
+            } else {
+                None
+            };
+        };
         let mut data = export.account_data?;
-        let history = data.get_mut("pullHistory").map(Value::take)?;
+        let raw = data.get("pullHistory")?;
         if data["version"] != ACCOUNT_DATA_VERSION {
             return unreadable();
         }
-        let Ok(history) = serde_json::from_value::<PullHistory>(history) else {
+        let Ok(history) = PullHistory::deserialize(raw) else {
             return unreadable();
         };
-        if history.pulls.iter().any(|pull| pull.id_number().is_none()) {
+        // Account data is open to additions. Do not silently drop fields a
+        // newer writer put in the history when replacing its only copy.
+        if serde_json::to_value(&history).as_ref().ok() != Some(raw) {
             return unreadable();
         }
+        let Some(channels) = complete_channels(history) else {
+            return unreadable();
+        };
         let agents: Vec<AgentObtained> =
             serde_json::from_value(data["agents"].take()).unwrap_or_default();
-        let ids: HashSet<_> = history.pulls.iter().map(|pull| pull.id.clone()).collect();
-        tracing::info!("the previous export has {} pulls", ids.len());
+        let ids: HashSet<_> = channels
+            .values()
+            .flat_map(|c| &c.pulls)
+            .map(|p| p.id.clone())
+            .collect();
         (!ids.is_empty()).then(|| Self {
             loaded_at: now,
             agents: agents.iter().map(|a| (a.id, a.obtained_at)).collect(),
-            channels: from_history(history),
+            channels,
             ids: Some(ids),
         })
     }
 
+    /// None means this version cannot read the previous history.
+    pub fn pull_count(&self) -> Option<usize> {
+        self.ids.as_ref().map(HashSet::len)
+    }
+
+    /// Apply the same account and continuity checks to a completed file backup.
+    pub fn carry_over(&self, data: &mut AccountData) {
+        let fresh = data
+            .pull_history
+            .take()
+            .and_then(complete_channels)
+            .unwrap_or_default();
+        let agents = data
+            .agents
+            .as_ref()
+            .map(|list| list.iter().map(|a| (a.id, a.obtained_at)).collect());
+        let joined = self.join(&fresh, agents.as_ref());
+        data.pull_history = (!joined.is_empty()).then(|| to_history(joined));
+    }
+
     fn recent(&self, channel: &ChannelPulls) -> bool {
-        self.loaded_at - channel.read_at <= SURELY_LISTED
+        (0..=SURELY_LISTED).contains(&self.loaded_at.saturating_sub(channel.read_at))
     }
 
     /// The pulls at which reading a channel from new to old may stop, because
@@ -143,7 +191,7 @@ impl SavedPulls {
     /// same account's and nothing can be missing in between.
     pub fn join(&self, fresh: &Channels, agents: Option<&BTreeMap<u32, i64>>) -> Channels {
         let mut joined = fresh.clone();
-        if !self.same_account(fresh, agents) {
+        if !self.can_join(fresh, agents) {
             return joined;
         }
         let oldest_listed = fresh
@@ -167,24 +215,33 @@ impl SavedPulls {
         joined
     }
 
-    /// One pull or the Agents' dates in common. A pull's ID is never reused, and
-    /// two accounts don't get the same Agents in the same seconds.
-    fn same_account(&self, fresh: &Channels, agents: Option<&BTreeMap<u32, i64>>) -> bool {
-        let same_agents = agents.is_some_and(|agents| {
-            let mut shared = self
-                .agents
-                .iter()
-                .filter_map(|(id, saved)| Some(agents.get(id)? == saved))
-                .peekable();
-            shared.peek().is_some() && shared.all(|same| same)
-        });
-        same_agents || {
-            let saved: HashSet<_> = self.channels.values().flat_map(|c| &c.pulls).collect();
-            fresh
-                .values()
-                .flat_map(|channel| &channel.pulls)
-                .any(|pull| saved.contains(pull))
+    /// Pull IDs are unique across channels. A conflict rules out joining even
+    /// when other pulls or the Agents' dates identify the same account.
+    fn can_join(&self, fresh: &Channels, agents: Option<&BTreeMap<u32, i64>>) -> bool {
+        let saved: HashMap<_, _> = self
+            .channels
+            .values()
+            .flat_map(|c| &c.pulls)
+            .map(|pull| (pull.id_number(), pull))
+            .collect();
+        let mut overlap = false;
+        for pull in fresh.values().flat_map(|c| &c.pulls) {
+            if let Some(&previous) = saved.get(&pull.id_number()) {
+                if previous != pull {
+                    return false;
+                }
+                overlap = true;
+            }
         }
+        overlap
+            || agents.is_some_and(|agents| {
+                let mut shared = self
+                    .agents
+                    .iter()
+                    .filter_map(|(id, saved)| Some(agents.get(id)? == saved))
+                    .peekable();
+                shared.peek().is_some() && shared.all(|same| same)
+            })
     }
 
     /// How many of these the file doesn't have.
@@ -203,45 +260,21 @@ impl SavedPulls {
         history: Option<&PullHistory>,
         path: &Path,
     ) -> io::Result<Option<PathBuf>> {
-        if let Some(ids) = &self.ids {
+        if self.ids.is_some() {
             let written: HashSet<_> = history
                 .into_iter()
                 .flat_map(|history| &history.pulls)
-                .map(|pull| pull.id.as_str())
                 .collect();
-            if ids.iter().all(|id| written.contains(id.as_str())) {
+            if self
+                .channels
+                .values()
+                .flat_map(|c| &c.pulls)
+                .all(|p| written.contains(p))
+            {
                 return Ok(None);
             }
         }
-        let mut old = match File::open(path) {
-            Ok(file) => file,
-            // Moved away during the capture, so nothing is replaced.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        for number in 1_u32.. {
-            let suffix = if number == 1 {
-                String::new()
-            } else {
-                format!("-{number}")
-            };
-            let copy = path.with_file_name(format!("{stem}-old-pulls{suffix}.json"));
-            match File::create_new(&copy) {
-                Ok(mut file) => {
-                    let copied = io::copy(&mut old, &mut file).and_then(|_| file.sync_all());
-                    drop(file);
-                    if let Err(error) = copied {
-                        let _ = std::fs::remove_file(&copy);
-                        return Err(error);
-                    }
-                    return Ok(Some(copy));
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        }
-        unreachable!("a free number exists")
+        crate::persist::keep_previous(path, "old-pulls")
     }
 }
 
@@ -404,6 +437,27 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_pull_ids_across_channels_leave_only_the_fresh_history() {
+        let file = Exported::with_pulls(
+            "cross-channel",
+            Channels::from([(3, channel(NOW - DAY, &[pull(7, 3, 10), pull(6, 3, 9)]))]),
+        );
+        let saved = file.load().unwrap();
+        let agents = BTreeMap::from([(1011, 5)]);
+        let fresh = Channels::from([(2, channel(NOW, &[pull(7, 2, 10)]))]);
+        let joined = saved.join(&fresh, Some(&agents));
+        assert_eq!(joined, fresh);
+        let copy = saved
+            .keep_file_unless_in(Some(&to_history(joined)), &file.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::fs::read(copy).unwrap(),
+            std::fs::read(file.path()).unwrap()
+        );
+    }
+
+    #[test]
     fn a_history_too_old_to_continue_is_joined_only_if_the_list_reaches_it() {
         let read_at = NOW - 170 * DAY;
         let file = Exported::with_pulls(
@@ -434,6 +488,46 @@ mod tests {
             assert_eq!(std::fs::read(copy).unwrap(), before);
         }
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_matching_id_does_not_authorize_replacing_a_different_saved_pull() {
+        let file = Exported::with_pulls(
+            "conflict",
+            Channels::from([(2, channel(NOW, &[pull(7, 2, 10)]))]),
+        );
+        let replacement = to_history(Channels::from([(2, channel(NOW, &[pull(7, 2, 20)]))]));
+        let copy = file
+            .load()
+            .unwrap()
+            .keep_file_unless_in(Some(&replacement), &file.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::fs::read(copy).unwrap(),
+            std::fs::read(file.path()).unwrap()
+        );
+    }
+
+    #[test]
+    fn interrupted_or_ambiguous_histories_are_kept_verbatim_instead_of_joined() {
+        let file = Exported::new("interrupted", &json!({}));
+        for raw in [
+            r#"{"accountData":{"version":1,"pullHistory":{"pulls":["#,
+            r#"{"accountData":{"version":1,"pullHistory":{"channels":[{"type":2,"readAt":99}],"pulls":[{"id":"7","channelType":2,"itemId":1011,"rank":3,"time":10,"newField":1}]}}}"#,
+            r#"{"accountData":{"version":1,"pullHistory":{"channels":[{"type":2,"readAt":-9223372036854775808}],"pulls":[{"id":"7","channelType":2,"itemId":1011,"rank":3,"time":10}]}}}"#,
+            r#"{"accountData":{"version":1,"pullHistory":{"channels":[{"type":2,"readAt":99}],"pulls":[{"id":"7","channelType":2,"itemId":1011,"rank":3,"time":10},{"id":"7","channelType":2,"itemId":1021,"rank":3,"time":10}]}}}"#,
+        ] {
+            std::fs::write(file.path(), raw).unwrap();
+            let saved = file.load().unwrap();
+            assert!(saved.known(2).is_empty());
+            let replacement = to_history(Channels::from([(2, channel(NOW, &[pull(7, 2, 10)]))]));
+            let copy = saved
+                .keep_file_unless_in(Some(&replacement), &file.path())
+                .unwrap()
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), raw);
+        }
     }
 
     #[test]

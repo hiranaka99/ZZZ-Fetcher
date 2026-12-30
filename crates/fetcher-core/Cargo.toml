@@ -1,0 +1,29 @@
+[package]
+name = "fetcher-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Decodes captured Zenless Zone Zero traffic into a validated inventory"
+
+[lints]
+workspace = true
+
+[features]
+# Fixtures and packet builders for the tests of crates that use this one.
+testutil = []
+
+[dependencies]
+base64 = "0.23"
+chrono = "0.4"
+fetcher-export = { path = "../fetcher-export" }
+live-import-contract = { path = "../live-import-contract" }
+num-bigint = "0.5"
+protocol-pair = { path = "../protocol-pair" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+
+[dev-dependencies]
+tracing-subscriber = "0.3"

@@ -10,7 +10,7 @@ project applies to the material taken from it. Pinned revisions are recorded in 
 - Source: <https://github.com/AleXu224/zzz_packet_capture>
 - Copyright (c) 2026 Squizel
 - Used for: the protocol pair `assets/datamine.json` and `assets/nap.json`,
-  and the static client RSA key in `src/crypto/rsa.rs`.
+  and the static client RSA key in `crates/fetcher-core/src/crypto/rsa.rs`.
 
 ## genshin-optimizer / zenless-companion
 

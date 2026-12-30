@@ -1,6 +1,6 @@
-//! Ethernet / IP / UDP frame walking for PktMon payloads.
+//! Ethernet / IP / UDP frame walking for captured packets.
 //!
-//! PktMon delivers full L2 frames (`PacketPayload::Ethernet`) for NIC-level
+//! PktMon delivers full L2 frames ([`FrameKind::Ethernet`]) for NIC-level
 //! captures; we walk down to the UDP datagram and recover source/destination
 //! ports, which is all we need: the game server listens on a fixed port, so
 //! `dst_port == GAME_PORT` identifies client->server traffic.
@@ -21,6 +21,8 @@ pub enum Direction {
 #[derive(Debug, Clone)]
 pub struct UdpDatagram {
     pub direction: Direction,
+    /// The game client's port, whichever way the datagram went.
+    pub local_port: u16,
     pub payload: Vec<u8>,
 }
 
@@ -133,17 +135,25 @@ pub fn to_datagram(payload: &[u8]) -> Option<UdpDatagram> {
     datagram_from_ports(parse_ethernet(payload).or_else(|| parse_ip_packet(payload))?)
 }
 
-/// Respect PktMon's payload type: some network components report UDP packets
-/// without Ethernet or IP headers.
+/// The outermost header of a captured packet, as its source reported it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameKind {
+    /// Not stated: Ethernet is tried first, then a bare IP packet.
+    Unknown,
+    Ethernet,
+    Ip,
+    Udp,
+}
+
+/// Like [`to_datagram`], but respecting the reported kind: some network
+/// components report UDP packets without Ethernet or IP headers.
 #[must_use]
-pub fn from_pktmon(payload: &pktmon::PacketPayload) -> Option<UdpDatagram> {
-    use pktmon::PacketPayload;
-    let ports = match payload {
-        PacketPayload::Ethernet(bytes) => parse_ethernet(bytes),
-        PacketPayload::IP(bytes) => parse_ip_packet(bytes),
-        PacketPayload::UDP(bytes) | PacketPayload::L4Payload(bytes) => parse_udp(bytes),
-        PacketPayload::Unknown(bytes) => return to_datagram(bytes),
-        _ => None,
+pub fn from_captured(kind: FrameKind, bytes: &[u8]) -> Option<UdpDatagram> {
+    let ports = match kind {
+        FrameKind::Ethernet => parse_ethernet(bytes),
+        FrameKind::Ip => parse_ip_packet(bytes),
+        FrameKind::Udp => parse_udp(bytes),
+        FrameKind::Unknown => return to_datagram(bytes),
     }?;
     datagram_from_ports(ports)
 }
@@ -156,14 +166,15 @@ fn datagram_from_ports(
         return None;
     }
 
-    let direction = if dst_port == GAME_PORT {
-        Direction::Outgoing
+    let (direction, local_port) = if dst_port == GAME_PORT {
+        (Direction::Outgoing, src_port)
     } else {
-        Direction::Incoming
+        (Direction::Incoming, dst_port)
     };
 
     Some(UdpDatagram {
         direction,
+        local_port,
         payload: udp_payload.to_vec(),
     })
 }
@@ -251,21 +262,20 @@ mod tests {
     }
 
     #[test]
-    fn pktmon_payload_types_preserve_direction_and_data() {
+    fn every_frame_kind_preserves_direction_and_data() {
         let ip = ipv4_udp([1; 4], [2; 4], 50000, GAME_PORT, b"payload");
         let ethernet = ethernet_frame(&ip, 0x0800);
-        for payload in [
-            pktmon::PacketPayload::Ethernet(ethernet),
-            pktmon::PacketPayload::IP(ip.clone()),
-            pktmon::PacketPayload::UDP(ip[20..].to_vec()),
-            pktmon::PacketPayload::L4Payload(ip[20..].to_vec()),
-            pktmon::PacketPayload::Unknown(ip),
+        for (kind, bytes) in [
+            (FrameKind::Ethernet, ethernet),
+            (FrameKind::Ip, ip.clone()),
+            (FrameKind::Udp, ip[20..].to_vec()),
+            (FrameKind::Unknown, ip),
         ] {
-            let datagram = from_pktmon(&payload).unwrap();
+            let datagram = from_captured(kind, &bytes).unwrap();
             assert_eq!(datagram.direction, Direction::Outgoing);
             assert_eq!(datagram.payload, b"payload");
         }
-        assert!(from_pktmon(&pktmon::PacketPayload::UDP(vec![0; 7])).is_none());
+        assert!(from_captured(FrameKind::Udp, &[0; 7]).is_none());
     }
 
     #[test]

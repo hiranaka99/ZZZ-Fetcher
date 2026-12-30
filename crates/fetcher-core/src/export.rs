@@ -6,95 +6,27 @@ use crate::inventory::{Inventory, PerSection, Section};
 use crate::pull_history::Pull;
 pub use contract::{MAX_LEVEL, Rarity, Slot, Stat};
 use contract::{Skill, bounded, disc_stats, level_and_promotion};
-use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 pub use live_import_contract::LiveSubstat as Substat;
+use live_import_contract::{LiveAgent, LiveDisc, LiveWengine};
 
-#[derive(Debug, Serialize)]
-pub struct ZodDisc {
-    #[serde(rename = "setKey")]
-    pub set_key: String,
-    #[serde(rename = "slotKey")]
-    pub slot_key: Slot,
-    pub level: u8,
-    pub rarity: Rarity,
-    #[serde(rename = "mainStatKey")]
-    pub main_stat_key: Stat,
-    pub location: String,
-    // Always serialized: the optimizer's schema requires these booleans.
-    pub lock: bool,
-    pub trash: bool,
-    pub substats: Vec<Substat>,
-}
+pub use fetcher_export::Zood;
+use fetcher_export::{ZodCharacter, ZodDisc, ZodWengine};
 
-#[derive(Debug, Serialize)]
-pub struct ZodCharacter {
-    /// Kept for zenless-optimizer compatibility (missing field misbehaves).
-    #[serde(rename = "equippedEngine")]
-    pub equipped_engine: String,
-    pub key: String,
-    pub specialty: crate::assets::Specialty,
-    pub level: u8,
-    pub mindscape: u8,
-    pub promotion: u8,
-    pub core: u8,
-    pub dodge: u8,
-    pub basic: u8,
-    pub chain: u8,
-    pub special: u8,
-    pub assist: u8,
-    /// Omitted when unknown, so an upload keeps the level set in the optimizer.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub potential: Option<u8>,
-    pub id: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ZodWengine {
-    pub key: String,
-    pub level: u8,
-    pub modification: u8,
-    pub phase: u8,
-    pub location: String,
-    pub lock: bool,
-    pub id: String,
-    /// Read from the game id for the desktop summary; not part of the ZOD format.
-    #[serde(skip)]
-    pub rarity: Option<Rarity>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Zood {
-    pub format: &'static str,
-    pub version: u8,
-    pub source: String,
-    pub characters: Vec<ZodCharacter>,
-    pub discs: Vec<ZodDisc>,
-    pub wengines: Vec<ZodWengine>,
-    /// Not part of the ZOD format: importers that don't know it ignore it.
-    #[serde(rename = "accountData", skip_serializing_if = "Option::is_none")]
-    pub account_data: Option<crate::account_data::Export>,
-}
-
-impl Zood {
-    /// Nothing worth writing: every section is absent, empty, or fully skipped.
-    pub fn is_empty(&self) -> bool {
-        self.discs.is_empty() && self.characters.is_empty() && self.wengines.is_empty()
-    }
-
+impl Breakdown {
     /// What the exported items are made of, for the desktop summary.
-    pub fn breakdown(&self) -> Breakdown {
-        let history = self
+    pub fn of_export(export: &Zood) -> Breakdown {
+        let history = export
             .account_data
             .as_ref()
             .and_then(|data| data.pull_history.as_ref());
         Breakdown {
-            discs: RarityCounts::of(self.discs.iter().map(|disc| Some(disc.rarity))),
-            wengines: RarityCounts::of(self.wengines.iter().map(|engine| engine.rarity)),
+            discs: RarityCounts::of(export.discs.iter().map(|disc| Some(disc.rarity))),
+            wengines: RarityCounts::of(export.wengines.iter().map(|engine| engine.rarity)),
             agents_at_max_level: at_max_level(
-                self.characters.iter().map(|agent| u32::from(agent.level)),
+                export.characters.iter().map(|agent| u32::from(agent.level)),
             ),
             pulls: history.and_then(|history| RarityCounts::of_pulls(&history.pulls)),
         }
@@ -224,18 +156,23 @@ impl ValidatedDisc {
         format!("disc:{}", self.uid)
     }
 
-    fn into_zod(self) -> ZodDisc {
-        ZodDisc {
+    pub fn into_live(self) -> LiveDisc {
+        LiveDisc {
+            id: self.live_id(),
             set_key: self.set_key,
             slot_key: self.slot_key,
             level: self.level,
             rarity: self.rarity,
             main_stat_key: self.main_stat_key,
             location: self.location,
-            lock: self.lock.unwrap_or(false),
-            trash: self.trash.unwrap_or(false),
+            lock: self.lock,
+            trash: self.trash,
             substats: self.substats,
         }
+    }
+
+    fn into_zod(self) -> ZodDisc {
+        self.into_live().into()
     }
 }
 
@@ -258,17 +195,22 @@ impl ValidatedWengine {
         format!("wengine:{}", self.uid)
     }
 
-    fn into_zod(self) -> ZodWengine {
-        let id = format!("zzz_wengine_{}", self.uid);
-        ZodWengine {
+    pub fn into_live(self) -> LiveWengine {
+        LiveWengine {
+            id: self.live_id(),
             key: self.key,
             level: self.level,
             modification: self.modification,
             phase: self.phase,
             location: self.location,
-            lock: self.lock.unwrap_or(false),
-            id,
+            lock: self.lock,
+        }
+    }
+
+    fn into_zod(self) -> ZodWengine {
+        ZodWengine {
             rarity: self.rarity,
+            ..self.into_live().into()
         }
     }
 }
@@ -292,9 +234,8 @@ pub struct ValidatedAgent {
 }
 
 impl ValidatedAgent {
-    fn into_zod(self) -> ZodCharacter {
-        ZodCharacter {
-            equipped_engine: String::new(),
+    pub fn into_live(self) -> LiveAgent {
+        LiveAgent {
             id: self.key.clone(),
             key: self.key,
             specialty: self.specialty,
@@ -309,6 +250,10 @@ impl ValidatedAgent {
             assist: self.assist,
             potential: self.potential,
         }
+    }
+
+    fn into_zod(self) -> ZodCharacter {
+        self.into_live().into()
     }
 }
 
@@ -354,30 +299,24 @@ impl ValidatedInventory {
     /// fall back to ZOD's required scalar defaults only at serialization time).
     #[must_use]
     pub fn to_zood(&self, source: &str) -> Zood {
-        Zood {
-            format: "ZOD",
-            version: 1,
-            source: source.into(),
-            characters: self
-                .agents
+        Zood::new(
+            source,
+            self.agents
                 .values()
                 .cloned()
                 .map(ValidatedAgent::into_zod)
                 .collect(),
-            discs: self
-                .discs
+            self.discs
                 .values()
                 .cloned()
                 .map(ValidatedDisc::into_zod)
                 .collect(),
-            wengines: self
-                .wengines
+            self.wengines
                 .values()
                 .cloned()
                 .map(ValidatedWengine::into_zod)
                 .collect(),
-            account_data: None,
-        }
+        )
     }
 
     /// Compute the minimal item-level delta from `self` to `next`.
@@ -711,18 +650,7 @@ pub fn build_zood(inventory: &Inventory, maps: &IdMaps, source: &str) -> (Zood, 
             validate_wengine(engine, maps, location).map(ValidatedWengine::into_zod)
         },
     );
-    (
-        Zood {
-            format: "ZOD",
-            version: 1,
-            source: source.into(),
-            characters,
-            discs,
-            wengines,
-            account_data: None,
-        },
-        report,
-    )
+    (Zood::new(source, characters, discs, wengines), report)
 }
 
 fn validate_character(agent: &AgentInfo, maps: &IdMaps) -> Result<ValidatedAgent, String> {
@@ -940,7 +868,7 @@ mod tests {
         assert!(report.messages.is_empty(), "{:?}", report.messages);
         let one = |s, a, b| RarityCounts { s, a, b };
         assert_eq!(
-            zood.breakdown(),
+            Breakdown::of_export(&zood),
             Breakdown {
                 discs: Some(one(1, 0, 0)),
                 wengines: Some(one(1, 1, 1)),
@@ -949,7 +877,10 @@ mod tests {
             }
         );
         // The board reads the same during the capture as after the export.
-        assert_eq!(Breakdown::of_inventory(&inventory), zood.breakdown());
+        assert_eq!(
+            Breakdown::of_inventory(&inventory),
+            Breakdown::of_export(&zood)
+        );
         assert_eq!(
             Breakdown::of_inventory(&Inventory::default()).agents_at_max_level,
             0

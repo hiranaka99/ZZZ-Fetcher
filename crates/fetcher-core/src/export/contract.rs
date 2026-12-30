@@ -185,7 +185,8 @@ mod tests {
     #[test]
     fn game_stat_ids_serialize_to_optimizer_keys_and_obey_pinned_slot_rules() {
         let pinned: serde_json::Value =
-            serde_json::from_str(include_str!("../../assets/optimizer-contract.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../assets/optimizer-contract.json"))
+                .unwrap();
         for (id, key) in [
             (11102, "hp_"),
             (11103, "hp"),
@@ -230,7 +231,8 @@ mod tests {
     #[test]
     fn rarity_rules_match_the_pinned_optimizer_source() {
         let pinned: serde_json::Value =
-            serde_json::from_str(include_str!("../../assets/optimizer-contract.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../assets/optimizer-contract.json"))
+                .unwrap();
         for rarity in [Rarity::B, Rarity::A, Rarity::S] {
             let rank = serde_json::to_value(rarity).unwrap();
             let rank = rank.as_str().unwrap();
@@ -280,7 +282,8 @@ mod tests {
     #[test]
     fn skill_and_promotion_limits_match_the_pinned_optimizer_source() {
         let pinned: serde_json::Value =
-            serde_json::from_str(include_str!("../../assets/optimizer-contract.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../assets/optimizer-contract.json"))
+                .unwrap();
         for level in 1..=60u32 {
             let cap = |key: &str| -> u8 {
                 let cap = pinned[key][(level - 1) as usize].as_u64().unwrap();

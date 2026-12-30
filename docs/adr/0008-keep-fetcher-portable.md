@@ -1,0 +1,9 @@
+# Keep Fetcher portable
+
+Capturing needs administrator rights on Windows. Fetcher asks for them each time it opens. Zenless Companion shows web content and stays open for hours, so it should not run as an administrator. It gets game traffic through a small Windows service that its installer sets up instead.
+
+That service lives in the [zenless-companion](https://github.com/hiranaka99/zenless-companion) repository, because only Companion uses it and the two are released together. It builds `fetcher-core`, `fetcher-export` and the patched `pktmon` from a pinned commit of this repository, so traffic is decoded by one implementation. After a game update, Fetcher is updated first and Companion then moves its pin.
+
+Fetcher itself stays a single executable without an installer. It is opened for one capture and closed again, so a prompt is acceptable. In return it works on Windows 10, needs no installation and has every feature.
+
+We built and dropped an installed Fetcher that captured through its own copy of the service. It saved one prompt. Pull history and recordings need the raw packets and the access key, so its service had to hand them to the window, and any program in the player's Windows session could then have asked for them. Companion's service offers validated inventory only.

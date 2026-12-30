@@ -249,10 +249,16 @@ pub fn run<S: DatagramSource + 'static>(
         },
         options.live_import,
     );
-    pipeline.continue_from(SavedPulls::load(
-        &options.out,
-        chrono::Utc::now().timestamp(),
-    ));
+    let saved = SavedPulls::load(&options.out, chrono::Utc::now().timestamp());
+    if let Some(saved) = &saved {
+        match saved.pull_count() {
+            Some(count) => tracing::info!("the previous export has {count} pulls"),
+            None => {
+                tracing::info!("the pulls in the previous export can't be read by this version")
+            }
+        }
+    }
+    pipeline.continue_from(saved);
 
     let recording = options
         .record
@@ -352,7 +358,7 @@ fn export_live_backup(
             "capture stopped early: {error}; saving the last complete, validated inventory received so far"
         );
     }
-    save_zood(pipeline, out, &zood, 0, true, true, end)
+    save_zood(out, &zood, 0, true, true, end)
 }
 
 fn no_valid_backup_error(tracker: &LiveTracker, end: CaptureEnd) -> RunError {
@@ -386,7 +392,6 @@ fn no_valid_backup_error(tracker: &LiveTracker, end: CaptureEnd) -> RunError {
 }
 
 fn save_zood(
-    pipeline: &Pipeline,
     out: &Path,
     zood: &export::Zood,
     skipped: usize,
@@ -398,7 +403,9 @@ fn save_zood(
         path: out.to_owned(),
         source,
     };
-    if let Some(saved) = pipeline.saved_pulls() {
+    // The Run's initial history guides fetching, but the file we are about
+    // to replace may have appeared or changed while we were capturing.
+    if let Some(saved) = SavedPulls::load(out, chrono::Utc::now().timestamp()) {
         let history = zood
             .account_data
             .as_ref()
@@ -408,7 +415,7 @@ fn save_zood(
             .map_err(save_error)?
         {
             tracing::warn!(
-                "Your previous export has pulls that can’t be added to this one, because they’re from another account or too long ago. That file was kept as {}.",
+                "Your previous export may contain pulls missing from this one. That file was kept as {}.",
                 copy.display()
             );
         }
@@ -439,7 +446,7 @@ fn save_zood(
     Ok(RunReport {
         out,
         exported,
-        breakdown: zood.breakdown(),
+        breakdown: export::Breakdown::of_export(zood),
         skipped,
         complete,
         live_import,
@@ -478,15 +485,7 @@ fn export(
         tracing::error!("capture stopped early: {error}; saving the inventory received so far");
     }
 
-    save_zood(
-        pipeline,
-        out,
-        &zood,
-        report.skipped.total(),
-        complete,
-        false,
-        end,
-    )
+    save_zood(out, &zood, report.skipped.total(), complete, false, end)
 }
 
 #[cfg(test)]
@@ -497,8 +496,8 @@ mod tests {
     use crate::pipeline::{CaptureStage, LiveSnapshot};
     use crate::proto::{FieldValue, UfsField};
     use crate::testutil::{
-        ChannelSource, LiveSessionBuilder, LogSink, ScriptedSource, connect_client, datagrams,
-        disconnected, fixture, recv_server_msg,
+        ChannelSource, LiveSessionBuilder, LogSink, ScriptedSource, SessionPolls, connect_client,
+        datagrams, disconnected, fixture, recv_server_msg,
     };
     use std::net::{SocketAddr, TcpListener};
     use std::sync::{Arc, mpsc};
@@ -816,6 +815,111 @@ mod tests {
     }
 
     #[test]
+    fn a_run_protects_pull_history_that_appears_during_capture() {
+        let readable = serde_json::json!({"accountData": {
+            "version": 1,
+            "pullHistory": {
+                "channels": [{"type": 3, "readAt": 99}],
+                "pulls": [{"id": "7", "channelType": 3, "itemId": 1011, "rank": 3, "time": 10}]
+            }
+        }})
+        .to_string();
+        for (name, previous) in [
+            ("readable", readable.as_str()),
+            (
+                "interrupted",
+                r#"{"accountData":{"version":1,"pullHistory":{"pulls":["#,
+            ),
+        ] {
+            let scratch = Scratch::new(&format!("late-{name}"));
+            let options = options(&scratch);
+            run(
+                &options,
+                || Ok(ScriptedSource::fixture()),
+                &AtomicBool::new(false),
+                |snapshot| {
+                    if snapshot.stage == CaptureStage::Complete {
+                        std::fs::write(&options.out, previous).unwrap();
+                    }
+                },
+            )
+            .unwrap();
+            assert_eq!(saved(&options.out), fixture().expected);
+            let aside = scratch.0.join("export-old-pulls.json");
+            assert_eq!(std::fs::read_to_string(aside).unwrap(), previous);
+        }
+    }
+
+    fn source_with_agent_date(joined: u64) -> ScriptedSource {
+        let mut capture_session = europe_session(1, 0x1234);
+        let mut polls: Vec<_> = capture_session.complete_polls(Some(100), 10, 20).into();
+        let sync = capture_session.pair.player_sync().unwrap();
+        let layout = &capture_session.pair.inventory().agents;
+        let mut agent = crate::testutil::agent_ufs(layout, 1021, 50, 20, &[10]);
+        agent.push(UfsField {
+            number: capture_session
+                .pair
+                .account_data()
+                .agent_obtained_at
+                .unwrap(),
+            value: FieldValue::Varint(joined),
+        });
+        let message = |number, fields| UfsField {
+            number,
+            value: FieldValue::Message(fields),
+        };
+        let agents = message(
+            sync.agents_container_field,
+            vec![message(sync.agents_field, agent)],
+        );
+        let packet = capture_session.encode_session_msg(sync.cmd, &[agents]);
+        polls.push(Ok(LiveSessionBuilder::incoming_poll(
+            capture_session.anchor,
+            packet,
+        )));
+        ScriptedSource::new(polls)
+    }
+
+    #[test]
+    fn a_live_backup_preserves_a_replacement_with_the_same_pull_id_but_different_data() {
+        let scratch = Scratch::new("changed-pull");
+        let options = Options {
+            live_import: true,
+            live_port: 0,
+            ..options(&scratch)
+        };
+        let mut previous = serde_json::json!({"accountData": {
+            "version": 1,
+            "agents": [{"id": 1021, "obtainedAt": 1_730_000_000}],
+            "pullHistory": {
+                "channels": [{"type": 2, "readAt": 99}],
+                "pulls": [{"id": "7", "channelType": 2, "itemId": 1011, "rank": 3, "time": 10}]
+            }
+        }});
+        std::fs::write(&options.out, previous.to_string()).unwrap();
+        previous["accountData"]["pullHistory"]["pulls"][0]["itemId"] = 1021.into();
+        let replacement = previous.to_string();
+        run(
+            &options,
+            || Ok(source_with_agent_date(1_730_000_000)),
+            &AtomicBool::new(false),
+            |snapshot| {
+                if snapshot.stage == CaptureStage::Complete {
+                    std::fs::write(&options.out, &replacement).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        let file = saved(&options.out);
+        assert_eq!(
+            file["accountData"]["pullHistory"]["pulls"][0]["itemId"],
+            1011
+        );
+        let aside = scratch.0.join("export-old-pulls.json");
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), replacement);
+    }
+
+    #[test]
     fn saved_pulls_stay_with_their_account_and_are_never_overwritten_by_another() {
         const JOINED: u64 = 1_730_000_000;
         for (live_import, pull_history, joined) in [
@@ -844,29 +948,7 @@ mod tests {
             }});
             std::fs::write(&options.out, previous.to_string()).unwrap();
 
-            let mut session = europe_session(1, 0x1234);
-            let mut polls: Vec<_> = session.complete_polls(Some(100), 10, 20).into();
-            let sync = session.pair.player_sync().unwrap();
-            let layout = &session.pair.inventory().agents;
-            let mut agent = crate::testutil::agent_ufs(layout, 1021, 50, 20, &[10]);
-            agent.push(UfsField {
-                number: session.pair.account_data().agent_obtained_at.unwrap(),
-                value: FieldValue::Varint(joined),
-            });
-            let message = |number, fields| UfsField {
-                number,
-                value: FieldValue::Message(fields),
-            };
-            let agents = message(
-                sync.agents_container_field,
-                vec![message(sync.agents_field, agent)],
-            );
-            let packet = session.encode_session_msg(sync.cmd, &[agents]);
-            polls.push(Ok(LiveSessionBuilder::incoming_poll(
-                session.anchor,
-                packet,
-            )));
-            run_source(&options, ScriptedSource::new(polls)).unwrap();
+            run_source(&options, source_with_agent_date(joined)).unwrap();
 
             let file = saved(&options.out);
             assert_eq!(file["discs"].as_array().unwrap().len(), 1);

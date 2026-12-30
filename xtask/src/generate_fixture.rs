@@ -309,13 +309,15 @@ fn build_fixture(root: &Path) -> Result<Fixture> {
     let initial_pad = mt_pad(europe_seed, false);
     let session_pad = mt_pad(server_key ^ client_key, true);
 
-    let rsa_source = fs::read_to_string(root.join("src/crypto/rsa.rs"))
-        .map_err(|err| format!("failed reading src/crypto/rsa.rs: {err}"))?;
+    let rsa_source = fs::read_to_string(root.join("crates/fetcher-core/src/crypto/rsa.rs"))
+        .map_err(|err| format!("failed reading crates/fetcher-core/src/crypto/rsa.rs: {err}"))?;
     let modulus_text = rsa_source
         .split_once("const MODULUS_HEX: &str = \"")
         .and_then(|(_, rest)| rest.split_once("\";"))
         .map(|(text, _)| text)
-        .ok_or_else(|| "could not locate MODULUS_HEX in src/crypto/rsa.rs".to_owned())?;
+        .ok_or_else(|| {
+            "could not locate MODULUS_HEX in crates/fetcher-core/src/crypto/rsa.rs".to_owned()
+        })?;
     let modulus_hex: String = modulus_text
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '\\')

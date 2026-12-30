@@ -1258,6 +1258,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "fetcher-core"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "fetcher-export",
+ "live-import-contract",
+ "num-bigint",
+ "protocol-pair",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "fetcher-export"
+version = "0.1.0"
+dependencies = [
+ "live-import-contract",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "filtra"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4961,15 +4987,15 @@ dependencies = [
 name = "zzz-fetcher"
 version = "2.0.0"
 dependencies = [
- "base64",
  "chrono",
  "clap",
  "ctrlc",
  "eframe",
  "embed-resource",
+ "fetcher-core",
+ "fetcher-export",
  "libloading",
  "live-import-contract",
- "num-bigint",
  "pktmon",
  "png",
  "protocol-pair",

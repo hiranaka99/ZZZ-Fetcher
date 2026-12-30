@@ -199,7 +199,7 @@ impl LiveTracker {
             let delta = prev.diff(&validated);
             if !delta.is_empty() {
                 for change in super::changes::describe(prev, &validated) {
-                    tracing::info!(name: crate::logging::INVENTORY_CHANGE, "{change}");
+                    tracing::info!(name: crate::INVENTORY_CHANGE, "{change}");
                 }
                 self.last_good = Some(validated);
                 self.events.push(LiveEvent::Delta {
@@ -425,7 +425,14 @@ mod tests {
     fn a_change_during_play_is_logged_once_and_the_first_inventory_is_not() {
         let sink = LogSink::default();
         let writer = sink.clone();
-        let subscriber = crate::logging::subscriber(move || writer.clone(), std::io::sink);
+        // With a single subscriber in the process, tracing lets whichever test
+        // thread reaches an event first decide whether it is ever recorded.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_target(false)
+            .with_writer(move || writer.clone())
+            .finish();
         tracing::subscriber::with_default(subscriber, || {
             let agent = |level| AgentInfo {
                 level,
