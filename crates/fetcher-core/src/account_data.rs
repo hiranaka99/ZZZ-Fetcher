@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 pub use live_import_contract::account_data::{
     ACCOUNT_DATA_VERSION, AccountData as Export, AgentObtained, Bangboo, BangbooSkill, Channel,
-    Cost, Item, PullHistory, ReadChannel,
+    Cost, Item,
 };
 
 /// Counts for the log file; no account details.

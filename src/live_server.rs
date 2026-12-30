@@ -1,24 +1,16 @@
 //! Loopback WebSocket server for Live Import v1.
 
 use crate::assets;
-use crate::crypto::session::{
-    AccountIdentity as InternalAccount, UnverifiableReason as InternalUnverifiableReason,
-    VerifiedAccount as InternalVerified,
-};
-use crate::export::{
-    InventoryDelta, ValidatedAgent, ValidatedDisc, ValidatedInventory, ValidatedWengine,
-};
-use crate::inventory::{LiveEvent, LiveHealth, OutOfDateReason as InternalOutOfDateReason};
-use live_import_contract::account_data::{ACCOUNT_DATA_FEATURE, AccountData};
+use crate::inventory::LiveEvent;
+use fetcher_core::live::Projection;
+use live_import_contract::account_data::ACCOUNT_DATA_FEATURE;
 use live_import_contract::{
-    AccountDataMessage, AccountIdentity, CLOSE_GOING_AWAY, CLOSE_INCOMPATIBLE_VERSION,
-    CLOSE_UNSUPPORTED_DATA, ClientMessage, ContractError, DeltaMessage, ENDPOINT_PATH, ErrorCode,
-    ErrorMessage, HelloMessage, LeaseMessage, LeaseRole, LiveAgent, LiveDisc, LiveWengine,
-    OutOfDateReason, PROTOCOL_VERSION, PongMessage, SectionDelta, ServerMessage, SessionState,
-    SnapshotMessage, StatusMessage, UnverifiableAccount, UnverifiableReason, VerifiedAccount,
-    is_allowed_origin, parse_and_validate_client_message, validate_server_message,
+    CLOSE_GOING_AWAY, CLOSE_INCOMPATIBLE_VERSION, CLOSE_UNSUPPORTED_DATA, ClientMessage,
+    ContractError, ENDPOINT_PATH, ErrorCode, ErrorMessage, HelloMessage, LeaseMessage, LeaseRole,
+    PROTOCOL_VERSION, PongMessage, ServerMessage, SessionState, is_allowed_origin,
+    parse_and_validate_client_message, validate_server_message,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -711,16 +703,11 @@ fn encode_server_message(msg: &ServerMessage) -> Result<String, ContractError> {
     serde_json::to_string(msg).map_err(|err| ContractError::InvalidMessage(err.to_string()))
 }
 
-// Validate even when no browser is listening: a later connection gets this state.
-fn prepare_publication(
-    msg: &ServerMessage,
-    has_recipient: bool,
-) -> Result<Option<String>, ContractError> {
-    if has_recipient {
-        encode_server_message(msg).map(Some)
-    } else {
-        validate_server_message(msg).map(|()| None)
-    }
+/// Encode what the projection has already checked against the contract.
+fn encode_validated(msg: &ServerMessage) -> Option<String> {
+    serde_json::to_string(msg)
+        .inspect_err(|err| tracing::error!("cannot encode a Live Import message: {err}"))
+        .ok()
 }
 
 /// SemVer build metadata lists what this server offers beyond the first v1.
@@ -728,36 +715,13 @@ fn server_version() -> String {
     format!("{}+{ACCOUNT_DATA_FEATURE}", env!("CARGO_PKG_VERSION"))
 }
 
-fn waiting_for_login(run_id: &str) -> StatusMessage {
-    StatusMessage {
-        protocol_version: PROTOCOL_VERSION,
-        run_id: run_id.to_owned(),
-        capture_session: 0,
-        state: SessionState::WaitingForLogin,
-        account: None,
-        latest_seq: None,
-        reason: None,
-        message: None,
-        requires_new_login: None,
-    }
-}
-
 struct CoordinatorState {
-    run_id: String,
+    projection: Projection,
     endpoint: String,
     next_client_num: u64,
     clients: HashMap<String, RegisteredClient>,
     active_client_id: Option<String>,
     standby_queue: VecDeque<String>,
-    capture_session: u64,
-    seq: u64,
-    verified_account: Option<InternalVerified>,
-    validated_inventory: Option<ValidatedInventory>,
-    /// With the capture session it belongs to.
-    account_data: Option<(u64, AccountData)>,
-    current_status: StatusMessage,
-    /// The latest out-of-date status came from items this version does not know.
-    needs_update: bool,
     cached_status: Arc<Mutex<LiveConnectionStatus>>,
 }
 
@@ -767,21 +731,13 @@ impl CoordinatorState {
         endpoint: String,
         cached_status: Arc<Mutex<LiveConnectionStatus>>,
     ) -> Self {
-        let current_status = waiting_for_login(&run_id);
         Self {
-            run_id,
+            projection: Projection::new(run_id),
             endpoint,
             next_client_num: 0,
             clients: HashMap::new(),
             active_client_id: None,
             standby_queue: VecDeque::new(),
-            capture_session: 0,
-            seq: 0,
-            verified_account: None,
-            validated_inventory: None,
-            account_data: None,
-            current_status,
-            needs_update: false,
             cached_status,
         }
     }
@@ -797,11 +753,11 @@ impl CoordinatorState {
             #[cfg(test)]
             active_client_id: active.map(|c| c.id.clone()),
             standby_clients: self.standby_queue.len(),
-            published_seq: self.seq,
+            published_seq: self.projection.seq(),
             #[cfg(test)]
-            capture_session: self.capture_session,
+            capture_session: self.projection.capture_session(),
             #[cfg(test)]
-            state: self.current_status.state,
+            state: self.projection.status().state,
         };
         *self
             .cached_status
@@ -864,96 +820,18 @@ impl CoordinatorState {
         };
         ServerMessage::Lease(LeaseMessage {
             protocol_version: PROTOCOL_VERSION,
-            run_id: self.run_id.clone(),
+            run_id: self.projection.run_id().to_owned(),
             role,
             active_origin,
             active_client_id,
         })
     }
 
-    fn build_snapshot_message(&self) -> Option<ServerMessage> {
-        if self.current_status.state != SessionState::Ready
-            || self.capture_session == 0
-            || self.seq == 0
-        {
-            return None;
-        }
-        let account = self.verified_account.as_ref()?;
-        let inventory = self.validated_inventory.as_ref()?;
-        Some(self.snapshot_message(self.capture_session, self.seq, account, inventory))
-    }
-
-    fn snapshot_message(
-        &self,
-        capture_session: u64,
-        seq: u64,
-        account: &InternalVerified,
-        inventory: &ValidatedInventory,
-    ) -> ServerMessage {
-        ServerMessage::Snapshot(SnapshotMessage {
-            protocol_version: PROTOCOL_VERSION,
-            run_id: self.run_id.clone(),
-            capture_session,
-            seq,
-            account: AccountIdentity::Verified(to_contract_verified(account)),
-            discs: inventory.discs.values().map(to_live_disc).collect(),
-            wengines: inventory.wengines.values().map(to_live_wengine).collect(),
-            agents: inventory.agents.values().map(to_live_agent).collect(),
-        })
-    }
-
     /// Everything known about the account now, if this client asked for it.
     fn account_data_message(&self, client_id: &str) -> Option<ServerMessage> {
-        if !self.clients.get(client_id)?.wants_account_data {
-            return None;
-        }
-        let (capture_session, data) = self.account_data.as_ref()?;
-        (*capture_session == self.capture_session)
-            .then(|| self.wrap_account_data(data.clone()))
+        self.wants_account_data(client_id)
+            .then(|| self.projection.account_data())
             .flatten()
-    }
-
-    fn wrap_account_data(&self, data: AccountData) -> Option<ServerMessage> {
-        let account = self.verified_account.as_ref()?;
-        Some(ServerMessage::AccountData(AccountDataMessage {
-            protocol_version: PROTOCOL_VERSION,
-            run_id: self.run_id.clone(),
-            capture_session: self.capture_session,
-            account: AccountIdentity::Verified(to_contract_verified(account)),
-            data,
-        }))
-    }
-
-    /// Unlike gear, this can't leave the inventory out of date: each message
-    /// has the current state of its parts.
-    fn handle_account_data(&mut self, capture_session: u64, data: AccountData) {
-        if capture_session != self.capture_session || self.verified_account.is_none() {
-            return;
-        }
-        let previous = self.account_data.replace((capture_session, data));
-        let Some(client_id) = self.active_client_id.clone() else {
-            return;
-        };
-        if !self
-            .clients
-            .get(&client_id)
-            .is_some_and(|client| client.wants_account_data)
-        {
-            return;
-        }
-        let Some((_, data)) = &self.account_data else {
-            return;
-        };
-        let mut data = data.clone();
-        // The history is most of the message and seldom changes.
-        if previous.is_some_and(|(session, previous)| {
-            session == capture_session && previous.pull_history == data.pull_history
-        }) {
-            data.pull_history = None;
-        }
-        if let Some(message) = self.wrap_account_data(data) {
-            let _ = self.send_to_client(&client_id, &message);
-        }
     }
 
     fn on_client_connected(
@@ -989,7 +867,7 @@ impl CoordinatorState {
         tracing::debug!(client_id, ?role, "assigned Live Import lease");
         let hello = ServerMessage::Hello(HelloMessage {
             protocol_version: PROTOCOL_VERSION,
-            run_id: self.run_id.clone(),
+            run_id: self.projection.run_id().to_owned(),
             client_id: client_id.clone(),
             server_name: SERVER_NAME.to_owned(),
             server_version: server_version(),
@@ -1015,14 +893,14 @@ impl CoordinatorState {
         hello: Option<ServerMessage>,
     ) -> bool {
         let snapshot = if role == LeaseRole::Active {
-            self.build_snapshot_message()
+            self.projection.snapshot()
         } else {
             None
         };
         let messages = [
             hello,
             Some(self.lease(role)),
-            Some(ServerMessage::Status(self.current_status.clone())),
+            Some(ServerMessage::Status(self.projection.status().clone())),
             snapshot,
             (role == LeaseRole::Active)
                 .then(|| self.account_data_message(client_id))
@@ -1126,7 +1004,7 @@ impl CoordinatorState {
                     return;
                 }
                 if let Some(req_run_id) = req.run_id.as_deref()
-                    && req_run_id != self.run_id
+                    && req_run_id != self.projection.run_id()
                 {
                     self.send_non_fatal_error(
                         client_id,
@@ -1135,24 +1013,24 @@ impl CoordinatorState {
                     );
                     return;
                 }
-                if self.current_status.state == SessionState::Ready
-                    && let Some(snapshot) = self.build_snapshot_message()
+                if self.projection.status().state == SessionState::Ready
+                    && let Some(snapshot) = self.projection.snapshot()
                 {
                     let _ = self.send_to_client(client_id, &snapshot);
                 } else {
-                    let message = match self.current_status.state {
-                        SessionState::OutOfDate if self.needs_update => format!(
+                    let message = match self.projection.status().state {
+                        SessionState::OutOfDate if self.projection.needs_update() => format!(
                             "Capture session {} is out_of_date. {}",
-                            self.capture_session,
+                            self.projection.capture_session(),
                             crate::update_notice::UPDATE
                         ),
                         SessionState::OutOfDate => format!(
                             "Capture session {} is out_of_date; log in again for a fresh validated snapshot.",
-                            self.capture_session
+                            self.projection.capture_session()
                         ),
                         SessionState::UnverifiableAccount => format!(
                             "Capture session {} has an unverifiable account; log in again for a fresh validated snapshot.",
-                            self.capture_session
+                            self.projection.capture_session()
                         ),
                         SessionState::WaitingForLogin => {
                             "Waiting for game login before a snapshot is available.".to_owned()
@@ -1195,309 +1073,32 @@ impl CoordinatorState {
     }
 
     fn on_publish(&mut self, event: LiveEvent) {
-        match event {
-            LiveEvent::StatusChanged {
-                capture_session,
-                account,
-                health,
-            } => self.handle_status_changed(capture_session, account, health),
-            LiveEvent::Snapshot {
-                capture_session,
-                account,
-                inventory,
-            } => self.handle_snapshot(capture_session, account, inventory),
-            LiveEvent::Delta {
-                capture_session,
-                delta,
-            } => self.handle_delta(capture_session, delta),
-            LiveEvent::AccountData {
-                capture_session,
-                data,
-            } => self.handle_account_data(capture_session, *data),
-        }
-    }
-
-    fn handle_status_changed(
-        &mut self,
-        capture_session: u64,
-        account: Option<InternalAccount>,
-        health: LiveHealth,
-    ) {
-        match health {
-            LiveHealth::WaitingForLogin => {
-                self.capture_session = 0;
-                self.seq = 0;
-                self.verified_account = None;
-                self.validated_inventory = None;
-                self.publish_status_if_changed(waiting_for_login(&self.run_id));
-            }
-            LiveHealth::RecoveringKey | LiveHealth::CollectingInventory => {
-                if capture_session == 0 || capture_session < self.capture_session {
-                    return;
-                }
-                if capture_session > self.capture_session {
-                    self.capture_session = capture_session;
-                    self.seq = 0;
-                    self.validated_inventory = None;
-                    self.verified_account = account
-                        .as_ref()
-                        .and_then(InternalAccount::verified)
-                        .cloned();
-                } else if self.verified_account.is_none() {
-                    self.verified_account = account
-                        .as_ref()
-                        .and_then(InternalAccount::verified)
-                        .cloned();
-                }
-                let contract_account = account
-                    .as_ref()
-                    .and_then(InternalAccount::verified)
-                    .or(self.verified_account.as_ref())
-                    .map(|acc| AccountIdentity::Verified(to_contract_verified(acc)));
-                let next_status = StatusMessage {
-                    protocol_version: PROTOCOL_VERSION,
-                    run_id: self.run_id.clone(),
-                    capture_session,
-                    state: SessionState::CapturingInitialInventory,
-                    account: contract_account,
-                    latest_seq: None,
-                    reason: None,
-                    message: None,
-                    requires_new_login: None,
-                };
-                self.publish_status_if_changed(next_status);
-            }
-            LiveHealth::Live => {
-                // `Ready` is emitted only once `LiveEvent::Snapshot` assigns `seq >= 1`.
-            }
-            LiveHealth::UnverifiableAccount => {
-                if capture_session == 0 || capture_session < self.capture_session {
-                    return;
-                }
-                self.capture_session = capture_session;
-                self.seq = 0;
-                self.verified_account = None;
-                self.validated_inventory = None;
-                let contract_account = match account {
-                    Some(InternalAccount::Unverifiable { reason, message }) => {
-                        let non_empty = if message.trim().is_empty() {
-                            "Login response could not be verified.".to_owned()
-                        } else {
-                            message
-                        };
-                        AccountIdentity::Unverifiable(UnverifiableAccount {
-                            reason: map_unverifiable_reason(reason),
-                            message: non_empty,
-                        })
-                    }
-                    _ => AccountIdentity::Unverifiable(UnverifiableAccount {
-                        reason: UnverifiableReason::MissingAccountUid,
-                        message: "Login response did not contain a verified account UID."
-                            .to_owned(),
-                    }),
-                };
-                let next_status = StatusMessage {
-                    protocol_version: PROTOCOL_VERSION,
-                    run_id: self.run_id.clone(),
-                    capture_session,
-                    state: SessionState::UnverifiableAccount,
-                    account: Some(contract_account),
-                    latest_seq: None,
-                    reason: None,
-                    message: None,
-                    requires_new_login: Some(true),
-                };
-                self.publish_status_if_changed(next_status);
-            }
-            LiveHealth::OutOfDate { reason, detail } => {
-                if capture_session == 0 || capture_session < self.capture_session {
-                    return;
-                }
-                if capture_session > self.capture_session {
-                    self.capture_session = capture_session;
-                    self.seq = 0;
-                    self.verified_account = account
-                        .as_ref()
-                        .and_then(InternalAccount::verified)
-                        .cloned();
-                }
-                self.validated_inventory = None;
-                self.needs_update = matches!(reason, InternalOutOfDateReason::UnknownItems(_));
-                let mapped_reason = match reason {
-                    InternalOutOfDateReason::CaptureLoss => OutOfDateReason::PacketLoss,
-                    InternalOutOfDateReason::DecodeError => OutOfDateReason::DecodeError,
-                    // The contract has no reason for unknown items; the
-                    // message names them.
-                    InternalOutOfDateReason::ValidationError
-                    | InternalOutOfDateReason::UnknownItems(_) => {
-                        if self.seq > 0 {
-                            OutOfDateReason::DecodeError
-                        } else {
-                            OutOfDateReason::IncompleteInitialInventory
-                        }
-                    }
-                };
-                let message = if detail.trim().is_empty() {
-                    "Capture became out of date; log in again for a fresh validated snapshot."
-                        .to_owned()
-                } else {
-                    detail
-                };
-                let contract_account = account
-                    .as_ref()
-                    .map(to_contract_account)
-                    .or_else(|| self.current_status.account.clone());
-                let next_status = StatusMessage {
-                    protocol_version: PROTOCOL_VERSION,
-                    run_id: self.run_id.clone(),
-                    capture_session,
-                    state: SessionState::OutOfDate,
-                    account: contract_account,
-                    latest_seq: (self.seq > 0).then_some(self.seq),
-                    reason: Some(mapped_reason),
-                    message: Some(message),
-                    requires_new_login: Some(true),
-                };
-                self.publish_status_if_changed(next_status);
-            }
-        }
-    }
-
-    fn publish_status_if_changed(&mut self, next_status: StatusMessage) {
-        if self.current_status == next_status {
-            return;
-        }
-        let msg = ServerMessage::Status(next_status.clone());
-        let Ok(payload) = prepare_publication(&msg, !self.clients.is_empty()) else {
-            tracing::error!("invalid status transition suppressed");
-            return;
-        };
-        self.current_status = next_status;
-        if let Some(payload) = payload {
-            self.broadcast(payload);
-        }
-    }
-
-    fn handle_snapshot(
-        &mut self,
-        capture_session: u64,
-        account: InternalVerified,
-        inventory: ValidatedInventory,
-    ) {
-        if capture_session == 0 || capture_session < self.capture_session {
-            return;
-        }
-        let next_seq = if capture_session > self.capture_session {
-            1
-        } else {
-            self.seq + 1
-        };
-        let next_status = StatusMessage {
-            protocol_version: PROTOCOL_VERSION,
-            run_id: self.run_id.clone(),
-            capture_session,
-            state: SessionState::Ready,
-            account: Some(AccountIdentity::Verified(to_contract_verified(&account))),
-            latest_seq: Some(next_seq),
-            reason: None,
-            message: None,
-            requires_new_login: None,
-        };
-        let snapshot_msg = self.snapshot_message(capture_session, next_seq, &account, &inventory);
-        let status_msg = ServerMessage::Status(next_status.clone());
-        let Ok(status) = prepare_publication(&status_msg, !self.clients.is_empty()) else {
-            tracing::error!("invalid ready status suppressed");
-            return;
-        };
+        let messages = self.projection.apply(event);
+        // If broadcasting the status evicts the active tab, its successor gets
+        // the current snapshot right away, so only this one may get the next.
         let active = self.active_client_id.clone();
-        let Ok(snapshot) = prepare_publication(&snapshot_msg, active.is_some()) else {
-            tracing::error!("invalid snapshot suppressed");
-            return;
-        };
-
-        self.capture_session = capture_session;
-        self.seq = next_seq;
-        self.verified_account = Some(account);
-        self.validated_inventory = Some(inventory);
-        self.current_status = next_status;
-
-        if let Some(status) = status {
-            self.broadcast(status);
-        }
-        // If that broadcast evicted the active tab, its successor already got a snapshot.
-        if let (Some(id), Some(snapshot)) = (active, snapshot) {
-            self.send_payload(&id, snapshot);
+        for message in messages {
+            match (&message, &active) {
+                (ServerMessage::Status(_), _) if !self.clients.is_empty() => {
+                    if let Some(payload) = encode_validated(&message) {
+                        self.broadcast(payload);
+                    }
+                }
+                (ServerMessage::Status(_), _) | (_, None) => {}
+                (ServerMessage::AccountData(_), Some(id)) if !self.wants_account_data(id) => {}
+                (_, Some(id)) => {
+                    if let Some(payload) = encode_validated(&message) {
+                        self.send_payload(id, payload);
+                    }
+                }
+            }
         }
     }
 
-    fn handle_delta(&mut self, capture_session: u64, delta: InventoryDelta) {
-        if capture_session != self.capture_session
-            || self.current_status.state != SessionState::Ready
-            || delta.is_empty()
-        {
-            return;
-        }
-        let Some(account) = self.verified_account.as_ref() else {
-            return;
-        };
-        let Some(current_inventory) = self.validated_inventory.as_mut() else {
-            return;
-        };
-
-        let base_seq = self.seq;
-        if base_seq == 0 {
-            return;
-        }
-        let next_seq = base_seq + 1;
-
-        let contract_account = AccountIdentity::Verified(to_contract_verified(account));
-        let delta_msg = ServerMessage::Delta(DeltaMessage {
-            protocol_version: PROTOCOL_VERSION,
-            run_id: self.run_id.clone(),
-            capture_session,
-            base_seq,
-            seq: next_seq,
-            account: contract_account,
-            discs: SectionDelta {
-                upsert: delta.upserted_discs.iter().map(to_live_disc).collect(),
-                remove: delta
-                    .removed_discs
-                    .iter()
-                    .map(|uid| format!("disc:{uid}"))
-                    .collect(),
-            },
-            wengines: SectionDelta {
-                upsert: delta
-                    .upserted_wengines
-                    .iter()
-                    .map(to_live_wengine)
-                    .collect(),
-                remove: delta
-                    .removed_wengines
-                    .iter()
-                    .map(|uid| format!("wengine:{uid}"))
-                    .collect(),
-            },
-            agents: SectionDelta {
-                upsert: delta.upserted_agents.iter().map(to_live_agent).collect(),
-                remove: delta.removed_agents.clone(),
-            },
-        });
-        let active = self.active_client_id.clone();
-        let Ok(payload) = prepare_publication(&delta_msg, active.is_some()) else {
-            tracing::error!("invalid delta suppressed");
-            return;
-        };
-
-        // A failed send can promote another client immediately. Its snapshot must
-        // include this validated delta and match the new sequence.
-        apply_delta(current_inventory, delta);
-        self.seq = next_seq;
-        self.current_status.latest_seq = Some(next_seq);
-
-        if let (Some(id), Some(payload)) = (active, payload) {
-            self.send_payload(&id, payload);
-        }
+    fn wants_account_data(&self, client_id: &str) -> bool {
+        self.clients
+            .get(client_id)
+            .is_some_and(|client| client.wants_account_data)
     }
 
     fn shutdown_all_clients(&mut self) {
@@ -1510,111 +1111,6 @@ impl CoordinatorState {
                 let _ = client.stream.shutdown(Shutdown::Both);
             }
         }
-    }
-}
-
-fn apply_delta(inventory: &mut ValidatedInventory, delta: InventoryDelta) {
-    for disc in delta.upserted_discs {
-        inventory.discs.insert(disc.uid, disc);
-    }
-    for uid in &delta.removed_discs {
-        inventory.discs.remove(uid);
-    }
-    for wengine in delta.upserted_wengines {
-        inventory.wengines.insert(wengine.uid, wengine);
-    }
-    for uid in &delta.removed_wengines {
-        inventory.wengines.remove(uid);
-    }
-    for agent in delta.upserted_agents {
-        inventory.agents.insert(agent.game_id, agent);
-    }
-    if !delta.removed_agents.is_empty() {
-        let removed: HashSet<&str> = delta.removed_agents.iter().map(String::as_str).collect();
-        inventory
-            .agents
-            .retain(|_, agent| !removed.contains(agent.key.as_str()));
-    }
-}
-
-fn to_contract_verified(account: &InternalVerified) -> VerifiedAccount {
-    VerifiedAccount {
-        id: account.id(),
-        region: account.region.clone(),
-        uid: account.uid,
-    }
-}
-
-fn map_unverifiable_reason(reason: InternalUnverifiableReason) -> UnverifiableReason {
-    match reason {
-        InternalUnverifiableReason::MissingAccountUid => UnverifiableReason::MissingAccountUid,
-        InternalUnverifiableReason::FallbackLoginCommand => {
-            UnverifiableReason::FallbackLoginCommand
-        }
-        InternalUnverifiableReason::ProtocolMismatch => UnverifiableReason::ProtocolMismatch,
-    }
-}
-
-fn to_contract_account(account: &InternalAccount) -> AccountIdentity {
-    match account {
-        InternalAccount::Verified(verified) => {
-            AccountIdentity::Verified(to_contract_verified(verified))
-        }
-        InternalAccount::Unverifiable { reason, message } => {
-            AccountIdentity::Unverifiable(UnverifiableAccount {
-                reason: map_unverifiable_reason(*reason),
-                message: if message.trim().is_empty() {
-                    "Account identity could not be verified.".to_owned()
-                } else {
-                    message.clone()
-                },
-            })
-        }
-    }
-}
-
-fn to_live_disc(disc: &ValidatedDisc) -> LiveDisc {
-    LiveDisc {
-        id: disc.live_id(),
-        set_key: disc.set_key.clone(),
-        slot_key: disc.slot_key,
-        level: disc.level,
-        rarity: disc.rarity,
-        main_stat_key: disc.main_stat_key,
-        location: disc.location.clone(),
-        substats: disc.substats.clone(),
-        lock: disc.lock,
-        trash: disc.trash,
-    }
-}
-
-fn to_live_wengine(wengine: &ValidatedWengine) -> LiveWengine {
-    LiveWengine {
-        id: wengine.live_id(),
-        key: wengine.key.clone(),
-        level: wengine.level,
-        modification: wengine.modification,
-        phase: wengine.phase,
-        location: wengine.location.clone(),
-        lock: wengine.lock,
-    }
-}
-
-fn to_live_agent(agent: &ValidatedAgent) -> LiveAgent {
-    LiveAgent {
-        id: agent.key.clone(),
-        key: agent.key.clone(),
-        specialty: agent.specialty,
-        level: agent.level,
-        promotion: agent.promotion,
-        mindscape: agent.mindscape,
-        core: agent.core,
-        basic: agent.basic,
-        special: agent.special,
-        dodge: agent.dodge,
-        chain: agent.chain,
-        assist: agent.assist,
-        potential: agent.potential,
     }
 }
 
@@ -1669,11 +1165,13 @@ mod tests {
         AccountIdentity as InternalAccount, VerifiedAccount as InternalVerified,
     };
     use crate::data::{SyncUpdate, WeaponInfo};
-    use crate::inventory::{InventoryEvent, LiveTracker};
+    use crate::export::InventoryDelta;
+    use crate::inventory::{InventoryEvent, LiveHealth, LiveTracker};
     use crate::testutil::{connect_client, recv_server_msg, test_agent, test_disc, test_wengine};
+    use live_import_contract::account_data::AccountData;
     use live_import_contract::{
-        AccountIdentity as ContractAccount, ErrorCode, LeaseRole, ResyncReason,
-        ResyncRequestMessage, ServerMessage,
+        AccountIdentity as ContractAccount, ErrorCode, LeaseRole, OutOfDateReason, ResyncReason,
+        ResyncRequestMessage, ServerMessage, UnverifiableReason,
     };
     use serde_json::json;
     use std::io::{Read, Write};

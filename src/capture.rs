@@ -50,6 +50,19 @@ pub trait DatagramSource {
     fn finish(&mut self) -> Result<(), CaptureError>;
 }
 
+fn from_pktmon(payload: &pktmon::PacketPayload) -> Option<frame::UdpDatagram> {
+    use frame::FrameKind;
+    use pktmon::PacketPayload;
+    let (kind, bytes) = match payload {
+        PacketPayload::Ethernet(bytes) => (FrameKind::Ethernet, bytes),
+        PacketPayload::IP(bytes) => (FrameKind::Ip, bytes),
+        PacketPayload::UDP(bytes) | PacketPayload::L4Payload(bytes) => (FrameKind::Udp, bytes),
+        PacketPayload::Unknown(bytes) => (FrameKind::Unknown, bytes),
+        _ => return None,
+    };
+    frame::from_captured(kind, bytes)
+}
+
 pub struct LiveSource {
     capture: pktmon::Capture,
     supplement: Option<npcap::Supplement>,
@@ -128,7 +141,7 @@ impl DatagramSource for LiveSource {
                 Duration::from_millis(250)
             };
             match self.capture.next_packet_timeout(timeout) {
-                Ok(packet) => frame::from_pktmon(&packet.payload),
+                Ok(packet) => from_pktmon(&packet.payload),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => self.pending.take(),
                 Err(e) => return Err(CaptureError::Backend(e.to_string())),
             }
@@ -219,6 +232,33 @@ impl<S: DatagramSource, W: Write> DatagramSource for Recording<S, W> {
 mod tests {
     use super::*;
     use crate::testutil::{ScriptedSource, fixture};
+
+    #[test]
+    fn pktmon_payload_types_preserve_direction_and_data() {
+        use pktmon::PacketPayload;
+        let mut udp = [50000u16, frame::GAME_PORT, 15, 0]
+            .map(u16::to_be_bytes)
+            .concat();
+        udp.extend_from_slice(b"payload");
+        let mut ip = vec![0x45, 0, 0, 35, 0, 0, 0, 0, 64, 17, 0, 0];
+        ip.extend_from_slice(&[1, 1, 1, 1, 2, 2, 2, 2]);
+        ip.extend_from_slice(&udp);
+        let mut ethernet = vec![0; 12];
+        ethernet.extend_from_slice(&[0x08, 0x00]);
+        ethernet.extend_from_slice(&ip);
+        for payload in [
+            PacketPayload::Ethernet(ethernet),
+            PacketPayload::IP(ip.clone()),
+            PacketPayload::UDP(udp.clone()),
+            PacketPayload::L4Payload(udp.clone()),
+            PacketPayload::Unknown(ip),
+        ] {
+            let datagram = from_pktmon(&payload).unwrap();
+            assert_eq!(datagram.direction, frame::Direction::Outgoing);
+            assert_eq!(datagram.payload, b"payload");
+        }
+        assert!(from_pktmon(&PacketPayload::TCP(udp)).is_none());
+    }
 
     /// A disk that refuses every write and remembers being flushed.
     struct FullDisk {

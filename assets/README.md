@@ -8,7 +8,7 @@ copyright and license notices for the bundled data are in
 The protocol pair `datamine.json` / `nap.json` comes from
 [zzz_packet_capture](https://github.com/AleXu224/zzz_packet_capture) revision
 `f86c1876ae03b2ffe6ccd4b043a944d11c8dfb8d`, targeting game 3.4.
-The static client RSA key is maintained separately in `src/crypto/rsa.rs`.
+The static client RSA key is maintained separately in `crates/fetcher-core/src/crypto/rsa.rs`.
 The `protocol-pair` crate (`crates/protocol-pair`) parses the pair and checks
 that its halves agree; the app and `cargo xtask update-assets` share that check.
 

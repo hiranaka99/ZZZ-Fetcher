@@ -153,7 +153,7 @@ fn parse_level(
 }
 
 /// Test-only encoder for wire-format round trips and synthetic messages.
-#[cfg(test)]
+#[cfg(any(test, feature = "testutil"))]
 pub fn serialize(fields: &[UfsField]) -> Vec<u8> {
     let mut out = Vec::new();
     for f in fields {
@@ -162,7 +162,7 @@ pub fn serialize(fields: &[UfsField]) -> Vec<u8> {
     out
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testutil"))]
 fn write_field(out: &mut Vec<u8>, f: &UfsField) {
     match &f.value {
         FieldValue::Varint(v) => {
@@ -198,13 +198,13 @@ fn write_field(out: &mut Vec<u8>, f: &UfsField) {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn write_tag(out: &mut Vec<u8>, number: u32, wire_type: u8) {
+#[cfg(any(test, feature = "testutil"))]
+pub fn write_tag(out: &mut Vec<u8>, number: u32, wire_type: u8) {
     write_varint(out, ((number as u64) << 3) | wire_type as u64);
 }
 
-#[cfg(test)]
-pub(crate) fn write_varint(out: &mut Vec<u8>, mut v: u64) {
+#[cfg(any(test, feature = "testutil"))]
+pub fn write_varint(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let b = (v & 0x7F) as u8;
         v >>= 7;

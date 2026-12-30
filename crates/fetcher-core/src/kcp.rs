@@ -370,7 +370,7 @@ fn pop_message(stream: &mut Stream) -> Option<Vec<u8>> {
     None
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testutil"))]
 pub mod testutil {
     use super::{CMD_PUSH, ConnectionId, HEADER_SIZE};
 

@@ -59,8 +59,8 @@ pub fn decrypt_pkcs1v15(ciphertext: &[u8]) -> Option<Vec<u8>> {
     Some(rest[sep + 1..].to_vec())
 }
 
-#[cfg(test)]
-pub(crate) mod testutil {
+#[cfg(any(test, feature = "testutil"))]
+pub mod testutil {
     use super::*;
     pub const PUBLIC_EXPONENT: u64 = 65_537;
 

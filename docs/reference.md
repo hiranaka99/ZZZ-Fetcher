@@ -238,7 +238,7 @@ key. An inventory protocol change may still require updating the bundled assets.
 
 Protocol field numbers, command IDs and region seeds live in
 `assets/datamine.json`; `nap.json` provides field types and XOR constants.
-The static RSA key is in `src/crypto/rsa.rs`. Optimizer metadata lives in
+The static RSA key is in `crates/fetcher-core/src/crypto/rsa.rs`. Optimizer metadata lives in
 `characterMap.json`, `discIdMap.json`, and `wengineIdMap.json`.
 `assets/lock.json` pins their sources and checksums. See
 [asset maintenance](../assets/README.md) for reproducible refresh commands.

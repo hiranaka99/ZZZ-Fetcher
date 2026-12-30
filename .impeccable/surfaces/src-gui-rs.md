@@ -2,7 +2,7 @@
 version: 1
 slug: "src-gui-rs"
 primary_target: "src/gui.rs"
-related_targets: ["src/gui/view.rs","src/gui/board.rs","src/gui/kit.rs","src/gui/theme.rs","src/gui/settings_view.rs","src/pipeline.rs"]
+related_targets: ["src/gui/view.rs","src/gui/board.rs","src/gui/kit.rs","src/gui/theme.rs","src/gui/settings_view.rs","crates/fetcher-core/src/pipeline.rs"]
 ---
 
 # Desktop capture surface

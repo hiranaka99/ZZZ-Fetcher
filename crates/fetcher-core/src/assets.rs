@@ -19,7 +19,7 @@ struct LockMetadata<'a> {
 
 fn lock_metadata() -> &'static LockMetadata<'static> {
     static META: LazyLock<LockMetadata<'static>> = LazyLock::new(|| {
-        serde_json::from_str::<LockMetadata<'_>>(include_str!("../assets/lock.json"))
+        serde_json::from_str::<LockMetadata<'_>>(include_str!("../../../assets/lock.json"))
             .expect("invalid version metadata in assets/lock.json")
     });
     &META
@@ -41,8 +41,8 @@ pub fn optimizer_version() -> &'static str {
 pub fn embedded_pair() -> &'static ProtocolPair {
     static PAIR: LazyLock<ProtocolPair> = LazyLock::new(|| {
         ProtocolPair::parse(
-            include_bytes!("../assets/datamine.json"),
-            include_bytes!("../assets/nap.json"),
+            include_bytes!("../../../assets/datamine.json"),
+            include_bytes!("../../../assets/nap.json"),
         )
         .unwrap_or_else(|err| panic!("bundled protocol pair is inconsistent: {err}"))
     });
@@ -71,11 +71,11 @@ impl IdMaps {
     /// The embedded ID maps, parsed once.
     pub fn get() -> &'static Self {
         static MAPS: LazyLock<IdMaps> = LazyLock::new(|| IdMaps {
-            characters: serde_json::from_str(include_str!("../assets/characterMap.json"))
+            characters: serde_json::from_str(include_str!("../../../assets/characterMap.json"))
                 .expect("invalid character metadata"),
-            disc_sets: serde_json::from_str(include_str!("../assets/discIdMap.json"))
+            disc_sets: serde_json::from_str(include_str!("../../../assets/discIdMap.json"))
                 .expect("invalid disc IDs"),
-            wengines: serde_json::from_str(include_str!("../assets/wengineIdMap.json"))
+            wengines: serde_json::from_str(include_str!("../../../assets/wengineIdMap.json"))
                 .expect("invalid W-Engine IDs"),
         });
         &MAPS
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn pinned_versions_load_from_lock() {
         let lock: serde_json::Value =
-            serde_json::from_str(include_str!("../assets/lock.json")).unwrap();
+            serde_json::from_str(include_str!("../../../assets/lock.json")).unwrap();
         assert_eq!(super::game_version(), lock["gameVersion"].as_str().unwrap());
         assert_eq!(
             super::optimizer_version(),

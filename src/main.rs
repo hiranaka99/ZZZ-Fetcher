@@ -6,33 +6,23 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod account_data;
-mod assets;
 mod capture;
-mod crypto;
-mod data;
 mod destinations;
-mod export;
-mod frame;
 #[cfg(windows)]
 mod gui;
-mod inventory;
-mod kcp;
 mod live_server;
 mod logging;
-mod persist;
-mod pipeline;
+use fetcher_core::{account_data, assets, export, frame, inventory, pipeline, update_notice};
+#[cfg(test)]
+use fetcher_core::{crypto, data, kcp, proto};
+use fetcher_export::{persist, saved_pulls};
 #[cfg(windows)]
 mod platform;
 mod preferences;
-mod proto;
 mod pull_history;
 mod run;
-mod saved_pulls;
 #[cfg(test)]
 mod testutil;
-mod update_notice;
-mod wire;
 
 use clap::Parser;
 use std::process::ExitCode;
