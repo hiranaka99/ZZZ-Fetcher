@@ -105,8 +105,10 @@ impl Handshake {
     /// target: the correct pad must make it parse as valid protobuf.
     ///
     /// Returns the seed delta (seconds from the anchor) that worked, and the pad.
+    /// None if several do: a wrong pad can make a short message parse by
+    /// chance, and the next message tells them apart.
     fn find_pad(&self, raw_body: &[u8], window_secs: i64) -> Option<(i64, Pad)> {
-        (-window_secs..=window_secs).find_map(|delta| {
+        let mut fitting = (-window_secs..=window_secs).filter_map(|delta| {
             let time = self.anchor.checked_add(delta)?;
             let client_key = crandom::client_rand_key(crandom::seed_from_unix_seconds(time));
             let pad = mt64::generate_pad(self.server_key ^ client_key, true);
@@ -124,7 +126,9 @@ impl Handshake {
                 return None;
             }
             Some((delta, pad))
-        })
+        });
+        let found = fitting.next()?;
+        fitting.next().is_none().then_some(found)
     }
 
     /// Hold a frame until the pad is known, then try to derive the pad from it.
@@ -570,5 +574,33 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_wrong_key_that_fits_the_first_message_by_chance_is_not_accepted() {
+        let mut wrong = 0;
+        let mut unknown = 0;
+        for login in 0..300 {
+            let anchor = 1_766_000_000 + login;
+            let (_, first, pad) = session_body(11, anchor);
+            let mut second = b"\x08\x01\x12\x24an unrelated message of the same login".to_vec();
+            second.truncate(2 + 2 + 0x24);
+            mt64::xor_with_pad(&mut second, &pad);
+            let mut handshake = Handshake {
+                region: "Europe".into(),
+                server_key: 11,
+                anchor,
+                pending: VecDeque::new(),
+            };
+            let found = [first, second]
+                .into_iter()
+                .find_map(|body| handshake.buffer(RawFrame { cmd: 1, body }, 10));
+            match found {
+                Some(found) if found == pad => {}
+                Some(_) => wrong += 1,
+                None => unknown += 1,
+            }
+        }
+        assert_eq!((wrong, unknown), (0, 0), "of 300 logins");
     }
 }
