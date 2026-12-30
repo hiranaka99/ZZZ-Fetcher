@@ -4,7 +4,7 @@ use std::{
     os::windows::ffi::OsStringExt,
     ptr::slice_from_raw_parts,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::Duration,
@@ -26,6 +26,7 @@ struct MonitorContext {
     sender: mpsc::Sender<Packet>,
     missed_reads: AtomicU64,
     missed_writes: AtomicU64,
+    ended: AtomicBool,
 
     #[cfg(feature = "tokio")]
     notify: Option<std::sync::Weak<tokio::sync::Notify>>,
@@ -54,10 +55,18 @@ pub struct RealTimeBackend {
 }
 
 extern "system" fn event_callback(
-    _context: *mut c_void,
+    context: *mut c_void,
     event_info: *const c_api::PacketMonitorStreamEventInfo,
     event_kind: c_api::PacketMonitorStreamEventKind,
 ) {
+    if matches!(
+        event_kind,
+        c_api::PacketMonitorStreamEventKind::PacketMonitorStreamEventStopped
+            | c_api::PacketMonitorStreamEventKind::PacketMonitorStreamEventFatalError
+    ) && let Some(context) = unsafe { (context as UserContext).as_ref() }
+    {
+        context.ended.store(true, Ordering::Relaxed);
+    }
     match event_kind {
         c_api::PacketMonitorStreamEventKind::PacketMonitorStreamEventStarted => {
             let info = unsafe { &(*event_info).stream_start_info };
@@ -198,15 +207,25 @@ extern "system" fn data_callback(
 
 impl RealTimeBackend {
     pub fn new() -> std::io::Result<Self> {
-        Self::open(false)
+        Self::open(false, true)
     }
 
     pub fn new_network_interfaces() -> std::io::Result<Self> {
-        Self::open(true)
+        Self::open(true, true)
+    }
+
+    /// For a service. Windows sends console logoff events to services for any
+    /// user, so the hook would close handles that are still in use.
+    pub fn new_network_interfaces_without_hook() -> std::io::Result<Self> {
+        Self::open(true, false)
     }
 
     pub fn network_interfaces_only(&self) -> bool {
         self.network_interfaces_only
+    }
+
+    pub fn ended(&self) -> bool {
+        self.context.ended.load(Ordering::Relaxed)
     }
 
     pub fn loss(&self) -> crate::CaptureLoss {
@@ -216,7 +235,7 @@ impl RealTimeBackend {
         }
     }
 
-    fn open(network_interfaces_only: bool) -> std::io::Result<Self> {
+    fn open(network_interfaces_only: bool, shutdown_hook: bool) -> std::io::Result<Self> {
         let api = c_api::PacketMonitorApi::new()?;
 
         #[cfg(feature = "tokio")]
@@ -242,6 +261,7 @@ impl RealTimeBackend {
             sender,
             missed_reads: AtomicU64::new(0),
             missed_writes: AtomicU64::new(0),
+            ended: AtomicBool::new(false),
 
             #[cfg(feature = "tokio")]
             notify: notify.clone().map(|n| std::sync::Arc::downgrade(&n)),
@@ -279,13 +299,15 @@ impl RealTimeBackend {
             backend.select_network_interfaces()?;
         }
 
-        install_shutdown_hook(move || {
-            if let Ok(api) = c_api::PacketMonitorApi::new() {
-                (api.close_realtime_stream)(stream);
-                (api.close_session_handle)(session);
-                (api.uninitialize)(handle);
-            }
-        });
+        if shutdown_hook {
+            install_shutdown_hook(move || {
+                if let Ok(api) = c_api::PacketMonitorApi::new() {
+                    (api.close_realtime_stream)(stream);
+                    (api.close_session_handle)(session);
+                    (api.uninitialize)(handle);
+                }
+            });
+        }
 
         (backend.api.attach_output_to_session)(session, stream).ok()?;
         Ok(backend)

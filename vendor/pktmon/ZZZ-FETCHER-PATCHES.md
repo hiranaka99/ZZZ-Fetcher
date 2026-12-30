@@ -13,6 +13,10 @@ unrestricted realtime session, then the original legacy backend.
 Local changes:
 
 - Add the explicit interface-selection constructor and scope query.
+- Add `Capture::new_realtime_network_interfaces()` for Zenless
+  Companion's Windows service: interface-only realtime capture or an error, with no fallback. The
+  legacy backend stops any capture already running. It skips the console
+  shutdown hook, which would close live handles when any user logs off.
 - Use Windows `SIZE_T` for source enumeration, correct the data-source union's
   8-byte alignment, and use the Windows `system` calling convention.
 - Select non-hidden NIC sources using aligned, bounded RAII storage. An error
@@ -21,6 +25,9 @@ Local changes:
   to report capture loss even when native callback logs lack a thread subscriber.
 - Avoid mutable context aliases and panic on channel disconnection in the native
   packet callback. Keep callback loss reporting free of synchronous log writes.
+- Expose `Capture::ended()`, set when Windows stops the realtime stream or
+  reports a fatal stream error, so that service can end a capture instead of
+  waiting for packets that never come.
 - Enable `async-stream` only with the `tokio` feature that uses it. The app
   uses synchronous capture.
 

@@ -280,6 +280,28 @@ impl Capture {
         })
     }
 
+    /// Realtime capture of network interfaces only, or an error. Never falls
+    /// back: the legacy backend stops any capture already running, and an
+    /// unrestricted session sees every networking component. For a service,
+    /// so no console shutdown hook is installed.
+    pub fn new_realtime_network_interfaces() -> io::Result<Self> {
+        Ok(Self {
+            backend: DispatchCaptureBackend::RealTime(
+                RealTimeBackend::new_network_interfaces_without_hook()?,
+            ),
+            running: false,
+        })
+    }
+
+    /// Whether Windows stopped the realtime stream or it failed. No more
+    /// packets will arrive.
+    pub fn ended(&self) -> bool {
+        match &self.backend {
+            DispatchCaptureBackend::RealTime(backend) => backend.ended(),
+            DispatchCaptureBackend::Legacy(_) => false,
+        }
+    }
+
     /// Loss counters from the realtime ring buffer.
     pub fn loss(&self) -> Option<CaptureLoss> {
         match &self.backend {
