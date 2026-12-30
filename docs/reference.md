@@ -100,8 +100,10 @@ receiving game packets, reassembling messages, recovering the login and session
 keys, and collecting inventory.
 
 The `KCP:` log line separates incoming/outgoing messages and buffered fragments.
-Fetcher gives late packets 150 ms to fill a gap before skipping data the game
-has already acknowledged. It discards incomplete messages. Live Import can
+Fetcher processes in-order messages immediately. It allows 500 ms for late
+packets to fill a gap before skipping data the game has already acknowledged.
+If capture ends first or the receive buffer fills up, Fetcher checks for
+gaps immediately. It discards incomplete messages. Live Import can
 continue when the missing fragments belong entirely to one identified
 non-inventory message. A gap that could include a login or inventory change
 pauses updates until a fresh complete inventory arrives.

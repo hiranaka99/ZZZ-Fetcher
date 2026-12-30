@@ -114,6 +114,12 @@ impl Pipeline {
         self.process_events(events, chrono::Utc::now().timestamp());
     }
 
+    /// No more datagrams can arrive. Resolve acknowledged gaps before
+    /// publishing the last status and selecting a backup, without sleeping.
+    pub fn finish_pending(&mut self) {
+        self.poll_pending(std::time::Instant::now() + crate::kcp::REORDER_WINDOW);
+    }
+
     fn process_events(&mut self, events: Vec<KcpEvent>, arrival_unix: i64) {
         for event in events {
             match event {
@@ -985,17 +991,26 @@ mod tests {
     fn late_capture_after_peer_ack_keeps_live_import_current() {
         let (mut pipeline, mut builder) = live_pipeline();
         let (conn, anchor) = (builder.conn, builder.anchor);
-        let late = builder.player_sync(&[(101, 31042, 0)], &[], &[]);
+        let late = builder.player_sync(&[], &[(56, 12001, 1)], &[(1021, 50, 56, &[100])]);
         let next = builder.player_sync(&[(102, 31043, 0)], &[], &[]);
         pipeline.feed_datagram(Direction::Incoming, &next, anchor);
         let ack = crate::kcp::testutil::ack(conn, 0, builder.next_sn);
         pipeline.feed_datagram(Direction::Outgoing, &ack, anchor);
+        // PktMon can still be delivering the first update after a quiet poll.
+        pipeline.poll_pending(std::time::Instant::now() + std::time::Duration::from_millis(250));
         assert!(pipeline.drain_live_events().is_empty());
         pipeline.feed_datagram(Direction::Incoming, &late, anchor);
         pipeline.feed_datagram(Direction::Incoming, &next, anchor);
         pipeline.feed_datagram(Direction::Incoming, &late, anchor);
         assert_eq!(pipeline.tracker().health(), &LiveHealth::Live);
-        assert_eq!(pipeline.tracker().last_good().unwrap().discs.len(), 3);
+        let inventory = pipeline.tracker().last_good().unwrap();
+        assert!(inventory.wengines[&55].location.is_empty());
+        assert_eq!(
+            inventory.wengines[&56].location,
+            inventory.discs[&100].location
+        );
+        assert!(!inventory.wengines[&56].location.is_empty());
+        assert!(inventory.discs.contains_key(&102));
         assert!(matches!(
             pipeline.drain_live_events().as_slice(),
             [LiveEvent::Delta { .. }, LiveEvent::Delta { .. }]

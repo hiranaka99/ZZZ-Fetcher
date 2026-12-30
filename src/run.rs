@@ -1302,6 +1302,37 @@ mod tests {
     }
 
     #[test]
+    fn ending_during_reordering_marks_the_backup_stale() {
+        let scratch = Scratch::new("live-gap-at-end");
+        let opts = live_options(&scratch);
+        let mut game = europe_session(5, 0x1111_2222_3333_4444);
+        let login = game.complete_polls(Some(4242), 100, 55);
+        let _missing = game.player_sync(&[(101, 31042, 0)], &[], &[]);
+        let next = game.player_sync(&[(102, 31043, 0)], &[], &[]);
+        let ack = Poll::Datagram(TimedDatagram {
+            direction: crate::frame::Direction::Outgoing,
+            timestamp: game.anchor,
+            payload: crate::kcp::testutil::ack(game.conn, 0, game.next_sn),
+        });
+        let later = LiveSessionBuilder::incoming_poll(game.anchor, next);
+        let source = ScriptedSource::new(login.into_iter().chain([Ok(ack), Ok(later)]));
+        let mut last = None;
+        run(
+            &opts,
+            || Ok(source),
+            &AtomicBool::new(false),
+            |snap| {
+                last = snap.live;
+            },
+        )
+        .unwrap();
+        let last = last.unwrap();
+        assert!(matches!(last.health, LiveHealth::OutOfDate { .. }));
+        assert!(last.has_backup_candidate);
+        assert_eq!(saved(&opts.out)["discs"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
     fn live_import_capture_gap_within_same_login_saves_last_good_snapshot() {
         let scratch = Scratch::new("live-gap-same-login");
         let opts = live_options(&scratch);
