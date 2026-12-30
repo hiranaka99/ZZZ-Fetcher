@@ -1,5 +1,15 @@
 # Changelog
 
+## version 2.0.1
+
+- Fixed captures that read nothing after some logins. The app could settle on a
+  wrong session key when several fit the game's first message. It now waits for
+  the next message to tell them apart.
+- Pulls in your saved file are safer. The app reads that file again just before
+  replacing it, so pulls that were added during the capture are kept. A damaged
+  file, or one with two different pulls under the same ID, is first copied to
+  `<name>-old-pulls.json`.
+
 ## version 2.0.0
 
 - With Live Import, the log shows what you change in the game while you play, such
