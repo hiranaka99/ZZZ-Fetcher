@@ -196,6 +196,7 @@ pub(super) fn capture(
             progress(snapshot(pipeline, live_server, history.as_deref()));
         }
     };
+    pipeline.finish_pending();
     forward_live_events(pipeline, live_server);
     account_data.send(pipeline, live_server);
     progress(snapshot(pipeline, live_server, history.as_deref()));

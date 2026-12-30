@@ -23,7 +23,7 @@ const CMD_WINS: u8 = 84;
 const MAX_RCV_BUF: usize = 1024;
 // PktMon can deliver the game's ACK before the incoming packet it acknowledges.
 // Only wait on holes, never on a contiguous message.
-const REORDER_WINDOW: Duration = Duration::from_millis(150);
+pub(crate) const REORDER_WINDOW: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
 struct Segment {
