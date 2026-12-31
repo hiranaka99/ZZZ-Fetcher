@@ -8,11 +8,11 @@
 //! The key stands for the player's account. It is held in memory only and must
 //! never reach a log, an error message or a file.
 
-use crate::export::RarityCounts;
-use crate::pipeline::Pipeline;
-use crate::saved_pulls::SavedPulls;
+use fetcher_core::export::RarityCounts;
+use fetcher_core::pipeline::Pipeline;
 pub use fetcher_core::pull_history::Status;
 use fetcher_core::pull_history::{AccessKey, HISTORY_APP, Pull};
+use fetcher_export::saved_pulls::SavedPulls;
 use protocol_pair::ProtocolPair;
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -593,12 +593,13 @@ fn transport(error: &ureq::Error) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testutil"))]
+#[allow(clippy::missing_panics_doc)]
 pub mod testutil {
     use super::*;
-    use crate::assets::embedded_pair;
-    use crate::proto::{FieldValue, UfsField};
-    use crate::testutil::LiveSessionBuilder;
+    use fetcher_core::assets::embedded_pair;
+    use fetcher_core::proto::{FieldValue, UfsField};
+    use fetcher_core::testutil::LiveSessionBuilder;
     use serde_json::json;
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
@@ -712,10 +713,11 @@ pub mod testutil {
 mod tests {
     use super::testutil::{HistoryServer, Query, key_message};
     use super::*;
-    use crate::frame::Direction;
-    use crate::kcp::ConnectionId;
-    use crate::pipeline::CaptureSessionConfig;
-    use crate::testutil::{LiveSessionBuilder, LogSink};
+    use fetcher_core::assets::embedded_pair;
+    use fetcher_core::frame::Direction;
+    use fetcher_core::kcp::ConnectionId;
+    use fetcher_core::pipeline::CaptureSessionConfig;
+    use fetcher_core::testutil::{LiveSessionBuilder, LogSink};
     use serde_json::{Value, json};
     use std::sync::atomic::AtomicUsize;
 
@@ -806,8 +808,11 @@ mod tests {
 
     fn logged(run: impl FnOnce()) -> String {
         let sink = LogSink::default();
-        let (first, second) = (sink.clone(), sink.clone());
-        let subscriber = crate::logging::subscriber(move || first.clone(), move || second.clone());
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish();
         tracing::subscriber::with_default(subscriber, run);
         sink.text()
     }
@@ -1044,7 +1049,7 @@ mod tests {
 
     #[test]
     fn every_bundled_region_has_a_history_server() {
-        for region in crate::run::regions() {
+        for (region, _) in embedded_pair().regions() {
             assert!(Region::of(region).is_some(), "{region}");
         }
     }

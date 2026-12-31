@@ -16,10 +16,10 @@ use fetcher_core::{account_data, assets, export, frame, inventory, pipeline, upd
 #[cfg(test)]
 use fetcher_core::{crypto, data, kcp, proto};
 use fetcher_export::{persist, saved_pulls};
+use fetcher_history as pull_history;
 #[cfg(windows)]
 mod platform;
 mod preferences;
-mod pull_history;
 mod run;
 #[cfg(test)]
 mod testutil;

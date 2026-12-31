@@ -6,7 +6,7 @@ license = "MIT"
 description = "Drive disc / agent / wengine fetcher for Zenless Zone Zero via pktmon, exporting zenless-optimizer compatible ZOD JSON"
 
 [workspace]
-members = ["xtask", "crates/protocol-pair", "crates/live-import-contract", "crates/fetcher-core", "crates/fetcher-export"]
+members = ["xtask", "crates/protocol-pair", "crates/live-import-contract", "crates/fetcher-core", "crates/fetcher-export", "crates/fetcher-history"]
 # Vendored upstream crate: patched minimally (see its ZZZ-FETCHER-PATCHES.md), not linted.
 exclude = ["vendor/pktmon"]
 # Plain `cargo build`/`cargo run` stay app-only; use `--workspace` or `-p xtask` for tooling.
@@ -34,6 +34,7 @@ clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
 fetcher-core = { path = "crates/fetcher-core" }
 fetcher-export = { path = "crates/fetcher-export" }
+fetcher-history = { path = "crates/fetcher-history" }
 live-import-contract = { path = "crates/live-import-contract" }
 pktmon = { version = "0.6.2", path = "vendor/pktmon" }
 protocol-pair = { path = "crates/protocol-pair" }
@@ -45,8 +46,6 @@ tracing = "0.1"
 tracing-log = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-# Windows' own TLS keeps the executable small and needs no C toolchain.
-ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.8"
@@ -57,6 +56,7 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System
 
 [dev-dependencies]
 fetcher-core = { path = "crates/fetcher-core", features = ["testutil"] }
+fetcher-history = { path = "crates/fetcher-history", features = ["testutil"] }
 
 [build-dependencies]
 embed-resource = "3"
