@@ -13,10 +13,11 @@ use std::ops::RangeInclusive;
 /// Default brute-force window around the anchor time (seconds).
 pub const DEFAULT_BRUTE_WINDOW: i64 = 10;
 
-/// Body sizes worth an RSA probe when the login command ID is not the bundled
-/// one. The server key alone needs 175 bytes (a tag, a two-byte length and
-/// the 172 base64 characters of an RSA-1024 block); real responses are far
-/// below the upper bound.
+/// Body sizes worth an RSA probe, also under the bundled login command: a body
+/// of several megabytes could name tens of thousands of keys to try. The server
+/// key alone needs 175 bytes (a tag, a two-byte length and the 172 base64
+/// characters of an RSA-1024 block); real responses are far below the upper
+/// bound.
 const LOGIN_BODY_LEN: RangeInclusive<usize> = 175..=8192;
 
 #[derive(Debug, Clone)]
@@ -118,18 +119,20 @@ impl CaptureSession {
         let new_connection = self.active_connection != Some(connection);
         // A game update can renumber the login command. Until key recovery
         // starts on this connection, probe any plausibly sized body.
-        let plausible =
-            (new_connection || !self.recovery.authed()) && LOGIN_BODY_LEN.contains(&raw.body.len());
-        if !expected && !plausible {
+        let plausible = LOGIN_BODY_LEN.contains(&raw.body.len());
+        if !expected && !(plausible && (new_connection || !self.recovery.authed())) {
             return None;
         }
         let anchor = self.config.anchor_override.unwrap_or(arrival_unix);
-        let Some((login, account)) = KeyRecovery::from_login_frame(
-            self.pair,
-            self.config.region_filter.as_deref(),
-            raw,
-            anchor,
-        ) else {
+        let login = plausible.then(|| {
+            KeyRecovery::from_login_frame(
+                self.pair,
+                self.config.region_filter.as_deref(),
+                raw,
+                anchor,
+            )
+        });
+        let Some((login, account)) = login.flatten() else {
             if expected {
                 tracing::warn!(
                     "login response could not be validated; check region/protocol compatibility"
@@ -665,6 +668,45 @@ mod tests {
         assert_eq!(released.len(), 256);
         let cmds: Vec<u16> = released.iter().map(|f| f.cmd).collect();
         assert_eq!(cmds, (6..=261).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_oversized_login_is_never_probed_and_a_real_one_still_works() {
+        let anchor: i64 = 1_750_000_000;
+        let mut session = CaptureSession::new(CaptureSessionConfig::default());
+        let seed = embedded_pair()
+            .regions()
+            .find(|(name, _)| *name == "Europe")
+            .unwrap()
+            .1;
+        let initial_pad = mt64::generate_pad(seed, false);
+        // A valid login followed by an unknown field of `padding` bytes.
+        let padded = |padding: usize| {
+            let mut body = login_body("Europe", 0x1111);
+            mt64::xor_with_pad(&mut body, &initial_pad);
+            write_tag(&mut body, 1000, 2);
+            write_varint(&mut body, padding as u64);
+            body.resize(body.len() + padding, 0);
+            mt64::xor_with_pad(&mut body, &initial_pad);
+            body
+        };
+        for cmd in [login_cmd(), 60000] {
+            let raw = RawFrame {
+                cmd,
+                body: padded(LOGIN_BODY_LEN.end() + 1),
+            };
+            assert_eq!(session.accept(conn(1), raw, anchor), FrameOutcome::Ignored);
+            assert_eq!(session.phase(), Phase::WaitingForLogin);
+        }
+        // Only its size was wrong. Real logins carry far less than this.
+        let raw = RawFrame {
+            cmd: login_cmd(),
+            body: padded(7000),
+        };
+        assert!(matches!(
+            session.accept(conn(1), raw, anchor),
+            FrameOutcome::Login(Some(_))
+        ));
     }
 
     #[test]

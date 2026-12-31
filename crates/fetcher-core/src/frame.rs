@@ -5,6 +5,8 @@
 //! ports, which is all we need: the game server listens on a fixed port, so
 //! `dst_port == GAME_PORT` identifies client->server traffic.
 
+use std::net::IpAddr;
+
 /// ZZZ game server UDP port (global).
 pub const GAME_PORT: u16 = 20501;
 
@@ -158,6 +160,31 @@ pub fn from_captured(kind: FrameKind, bytes: &[u8]) -> Option<UdpDatagram> {
     datagram_from_ports(ports)
 }
 
+/// Source and destination address of a packet that [`from_captured`] accepts.
+/// `None` for one without an IP header, whose sender is unknown.
+#[must_use]
+pub fn captured_addresses(kind: FrameKind, bytes: &[u8]) -> Option<(IpAddr, IpAddr)> {
+    let packet = match kind {
+        FrameKind::Udp => return None,
+        FrameKind::Ip => bytes,
+        FrameKind::Ethernet => bytes.get(14..)?,
+        // The same order as `to_datagram`.
+        FrameKind::Unknown if parse_ethernet(bytes).is_some() => bytes.get(14..)?,
+        FrameKind::Unknown => bytes,
+    };
+    fn address<const N: usize>(packet: &[u8], at: usize) -> Option<IpAddr>
+    where
+        IpAddr: From<[u8; N]>,
+    {
+        Some(<[u8; N]>::try_from(packet.get(at..at + N)?).ok()?.into())
+    }
+    match packet.first()? >> 4 {
+        4 => Some((address::<4>(packet, 12)?, address::<4>(packet, 16)?)),
+        6 => Some((address::<16>(packet, 8)?, address::<16>(packet, 24)?)),
+        _ => None,
+    }
+}
+
 fn datagram_from_ports(
     (src_port, dst_port, udp_payload): (u16, u16, &[u8]),
 ) -> Option<UdpDatagram> {
@@ -276,6 +303,30 @@ mod tests {
             assert_eq!(datagram.payload, b"payload");
         }
         assert!(from_captured(FrameKind::Udp, &[0; 7]).is_none());
+    }
+
+    #[test]
+    fn addresses_come_from_the_ip_header() {
+        let ip = ipv4_udp([192, 168, 1, 2], [203, 0, 113, 5], 50000, GAME_PORT, b"x");
+        let ethernet = ethernet_frame(&ip, 0x0800);
+        let expected = Some(([192, 168, 1, 2].into(), [203, 0, 113, 5].into()));
+        for (kind, bytes) in [
+            (FrameKind::Ethernet, &ethernet),
+            (FrameKind::Unknown, &ethernet),
+            (FrameKind::Ip, &ip),
+            (FrameKind::Unknown, &ip),
+        ] {
+            assert_eq!(captured_addresses(kind, bytes), expected);
+        }
+        let mut v6 = vec![0; 40];
+        v6[0] = 0x60;
+        v6[23] = 1;
+        v6[39] = 2;
+        let expected = Some(("::1".parse().unwrap(), "::2".parse().unwrap()));
+        assert_eq!(captured_addresses(FrameKind::Ip, &v6), expected);
+        assert_eq!(captured_addresses(FrameKind::Udp, &ip[20..]), None);
+        assert_eq!(captured_addresses(FrameKind::Ip, &ip[..19]), None);
+        assert_eq!(captured_addresses(FrameKind::Ethernet, &[0; 14]), None);
     }
 
     #[test]

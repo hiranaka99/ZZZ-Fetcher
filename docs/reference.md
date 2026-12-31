@@ -129,10 +129,11 @@ the repository and use only synthetic data for test fixtures.
 
 ## How capture works
 
-1. **Capture** — PktMon reads the game's UDP port `20501`. If Npcap is
-   installed and available, Fetcher also listens for incoming packets from
-   that port using Npcap. The log shows when this extra capture is active.
-   Diagnostic recordings may include both copies of a packet.
+1. **Capture** — PktMon reads UDP port `20501`, the port of the game's servers.
+   If Npcap is installed and available, Fetcher also reads that port using
+   Npcap. The log shows when this extra capture is active. Only the game's own
+   traffic is decoded or recorded (see [below](#only-the-games-traffic)).
+   Diagnostic recordings may include both copies of an incoming packet.
 2. **Reassembly** — KCP stream reassembly per direction, then message framing
    (12-byte header + XORed protobuf body).
 3. **Crypto** — the server's random key arrives RSA-encrypted in
@@ -148,6 +149,27 @@ the repository and use only synthetic data for test fixtures.
    snapshots/deltas streamed over `ws://127.0.0.1:23314/ws` in opt-in Live
    Import mode (see [Live Import contract](live-import-contract.md) and
    [gameplay verification](live-import-gameplay-verification.md)).
+
+### Only the game's traffic
+
+Other programs and devices can use port `20501` too, and a login can be made up
+from public data. So Fetcher ignores every packet unless:
+
+- **Outgoing:** it leaves one of this PC's addresses from a port that only
+  `ZenlessZoneZero.exe` holds, in the Windows session where Fetcher runs. Approving
+  the administrator prompt with another account doesn't change the session. If
+  Fetcher runs without a session, as some scheduled tasks do, the game may run in any.
+- **Incoming:** the game wrote to its sender from the same port before. A reply
+  that is seen first waits up to two seconds for that packet.
+
+The game must run on this PC under its usual name. Traffic that another program
+sends for it isn't read, such as from a relay tool, an Android emulator or a
+virtual machine. The log names up to five programs whose traffic was ignored.
+
+Someone on the local network who also forges the addresses in their packets can
+still get past these checks. As a second barrier, the number of connections and
+the amount of data waiting for a missing packet are limited. The connection of
+the current login is never dropped to stay within them.
 
 ## Account data in the export
 

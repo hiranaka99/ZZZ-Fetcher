@@ -184,6 +184,7 @@ impl Pipeline {
                     if let Some(retired) = started.retired_connection {
                         self.kcp.forget(retired);
                     }
+                    self.kcp.protect(connection);
                     self.inventory = Inventory::default();
                     self.account_data = AccountData::default();
                     self.history_key = None;
@@ -589,6 +590,28 @@ mod tests {
         assert!(pipeline.complete());
         assert_eq!(counts(&pipeline), (0, 0, 0));
         assert_eq!(pipeline.snapshot().stage, CaptureStage::Complete);
+    }
+
+    #[test]
+    fn made_up_connections_never_push_out_the_active_one() {
+        let fixture = fixture();
+        let mut pipeline = Pipeline::new(CaptureSessionConfig::default(), false);
+        for datagram in &fixture.datagrams[..5] {
+            pipeline.feed_datagram(datagram.direction, &datagram.payload, fixture.anchor);
+        }
+        for conversation in 100..1100 {
+            let connection = ConnectionId {
+                conversation,
+                token: 9,
+            };
+            let made_up = crate::kcp::testutil::push(connection, 0, 1, b"x");
+            pipeline.feed_datagram(Direction::Incoming, &made_up, fixture.anchor);
+        }
+        for datagram in &fixture.datagrams[5..] {
+            pipeline.feed_datagram(datagram.direction, &datagram.payload, fixture.anchor);
+        }
+        assert!(pipeline.complete());
+        assert_eq!(export(&pipeline), fixture.expected);
     }
 
     fn pipeline_with_retired_fragment(fixture: &crate::testutil::Fixture) -> Pipeline {

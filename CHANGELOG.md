@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Fetcher now reads only the game's own traffic. Before, a web page or another
+  device on your network could send it a made-up login, which could replace your
+  real one and put false gear into an export or Live Import. The game must run
+  on this PC as `ZenlessZoneZero.exe`.
+- Traffic made to look like many connections or very large messages can no longer
+  fill the memory or stall the capture.
+
 ## version 2.0.2
 
 - Live Import is less likely to pause and show **Out of date** after a gear

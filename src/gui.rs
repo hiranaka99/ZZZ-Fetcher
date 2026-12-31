@@ -294,7 +294,7 @@ impl Desktop {
                     self.settings.close_with_game = false;
                     self.notice = Some(format!(
                         "Cannot watch for {}, so the app will not close with the game: {error}",
-                        game_watch::GAME_EXE
+                        crate::capture::GAME_EXE
                     ));
                 }
             },

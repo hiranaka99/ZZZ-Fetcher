@@ -1,10 +1,19 @@
 //! Datagram sources: live capture yields timestamped datagrams, and a
 //! recording saves them as they pass.
 use crate::frame;
+use std::collections::VecDeque;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+mod filter;
 mod npcap;
+mod ports;
+mod processes;
+
+use filter::{GameFilter, Packet};
+
+/// The game client's executable, the same in every region.
+pub const GAME_EXE: &str = "ZenlessZoneZero.exe";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -50,7 +59,7 @@ pub trait DatagramSource {
     fn finish(&mut self) -> Result<(), CaptureError>;
 }
 
-fn from_pktmon(payload: &pktmon::PacketPayload) -> Option<frame::UdpDatagram> {
+fn from_pktmon(payload: &pktmon::PacketPayload) -> Option<Packet> {
     use frame::FrameKind;
     use pktmon::PacketPayload;
     let (kind, bytes) = match payload {
@@ -60,13 +69,15 @@ fn from_pktmon(payload: &pktmon::PacketPayload) -> Option<frame::UdpDatagram> {
         PacketPayload::Unknown(bytes) => (FrameKind::Unknown, bytes),
         _ => return None,
     };
-    frame::from_captured(kind, bytes)
+    Packet::parse(kind, bytes)
 }
 
 pub struct LiveSource {
     capture: pktmon::Capture,
     supplement: Option<npcap::Supplement>,
-    pending: Option<frame::UdpDatagram>,
+    pending: Option<Packet>,
+    filter: GameFilter,
+    ready: VecDeque<TimedDatagram>,
     logged_loss: pktmon::CaptureLoss,
     reported_loss: pktmon::CaptureLoss,
     loss_warning_at: Option<Instant>,
@@ -90,7 +101,7 @@ impl LiveSource {
             .start()
             .map_err(|e| CaptureError::Backend(e.to_string()))?;
         tracing::info!(
-            "capturing UDP port {} -- log into the game (inventory arrives during login without opening screens)",
+            "capturing the traffic of {GAME_EXE} on UDP port {} -- log into the game (inventory arrives during login without opening screens)",
             frame::GAME_PORT
         );
         tracing::info!(
@@ -105,6 +116,8 @@ impl LiveSource {
             capture,
             supplement,
             pending: None,
+            filter: GameFilter::new(GAME_EXE),
+            ready: VecDeque::new(),
             logged_loss: pktmon::CaptureLoss::default(),
             reported_loss: pktmon::CaptureLoss::default(),
             loss_warning_at: None,
@@ -127,9 +140,12 @@ impl DatagramSource for LiveSource {
             self.logged_loss = loss;
             self.loss_warning_at = Some(Instant::now());
         }
+        if let Some(datagram) = self.ready.pop_front() {
+            return Ok(Poll::Datagram(datagram));
+        }
         // Alternate during bursts so neither source can starve the other.
         // KCP suppresses duplicate segments using the connection and sequence.
-        let datagram = if let Some(pending) = self.pending.take() {
+        let packet = if let Some(pending) = self.pending.take() {
             Some(pending)
         } else {
             self.pending = self.supplement.as_mut().and_then(npcap::Supplement::poll);
@@ -146,13 +162,10 @@ impl DatagramSource for LiveSource {
                 Err(e) => return Err(CaptureError::Backend(e.to_string())),
             }
         };
-        Ok(datagram.map_or(Poll::Idle, |datagram| {
-            Poll::Datagram(TimedDatagram {
-                direction: datagram.direction,
-                timestamp: chrono::Utc::now().timestamp(),
-                payload: datagram.payload,
-            })
-        }))
+        if let Some(packet) = packet {
+            self.ready.extend(self.filter.admit(packet, Instant::now()));
+        }
+        Ok(self.ready.pop_front().map_or(Poll::Idle, Poll::Datagram))
     }
     fn take_capture_loss(&mut self) -> Option<String> {
         let loss = self.capture.loss()?;
@@ -249,15 +262,20 @@ mod tests {
         for payload in [
             PacketPayload::Ethernet(ethernet),
             PacketPayload::IP(ip.clone()),
-            PacketPayload::UDP(udp.clone()),
-            PacketPayload::L4Payload(udp.clone()),
             PacketPayload::Unknown(ip),
         ] {
-            let datagram = from_pktmon(&payload).unwrap();
-            assert_eq!(datagram.direction, frame::Direction::Outgoing);
-            assert_eq!(datagram.payload, b"payload");
+            let packet = from_pktmon(&payload).unwrap();
+            assert_eq!(packet.datagram.direction, frame::Direction::Outgoing);
+            assert_eq!(packet.datagram.payload, b"payload");
         }
-        assert!(from_pktmon(&PacketPayload::TCP(udp)).is_none());
+        // Copies without an IP header do not say who sent them.
+        for payload in [
+            PacketPayload::UDP(udp.clone()),
+            PacketPayload::L4Payload(udp.clone()),
+            PacketPayload::TCP(udp),
+        ] {
+            assert!(from_pktmon(&payload).is_none());
+        }
     }
 
     /// A disk that refuses every write and remembers being flushed.
