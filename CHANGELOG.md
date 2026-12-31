@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## version 2.0.3
 
 - Fetcher now reads only the game's own traffic. Before, a web page or another
   device on your network could send it a made-up login, which could replace your
