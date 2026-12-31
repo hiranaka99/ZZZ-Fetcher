@@ -69,6 +69,9 @@ impl AccountIdentity {
 type Pad = [u8; mt64::PAD_SIZE];
 
 const MAX_PENDING_FRAMES: usize = 256;
+/// Frames are held for a moment after login. The whole of the game's data
+/// for an account takes a few megabytes.
+const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
 /// Shorter bodies parse as protobuf under too many wrong pads to verify a key.
 const MIN_PROBE_BODY: usize = 32;
 
@@ -133,8 +136,11 @@ impl Handshake {
 
     /// Hold a frame until the pad is known, then try to derive the pad from it.
     fn buffer(&mut self, raw: RawFrame, window_secs: i64) -> Option<Pad> {
-        if self.pending.len() == MAX_PENDING_FRAMES {
-            self.pending.pop_front();
+        let mut bytes: usize = self.pending.iter().map(|held| held.body.len()).sum();
+        while self.pending.len() == MAX_PENDING_FRAMES
+            || (bytes + raw.body.len() > MAX_PENDING_BYTES && !self.pending.is_empty())
+        {
+            bytes -= self.pending.pop_front().map_or(0, |held| held.body.len());
             tracing::warn!("dropping oldest buffered message during key recovery");
         }
         let found = (raw.body.len() >= MIN_PROBE_BODY)
@@ -443,6 +449,25 @@ mod tests {
             [1, 2, 3, 4]
         );
         assert_eq!(recovery.active_pad(), Some(&pad));
+    }
+
+    #[test]
+    fn frames_held_for_the_key_are_limited_in_size() {
+        let mut handshake = Handshake {
+            region: "Europe".into(),
+            server_key: 1,
+            anchor: 0,
+            pending: VecDeque::new(),
+        };
+        for cmd in 0..40 {
+            let raw = RawFrame {
+                cmd,
+                body: vec![0xFF; MAX_PENDING_BYTES / 16],
+            };
+            assert!(handshake.buffer(raw, 0).is_none());
+        }
+        assert_eq!(handshake.pending.len(), 16);
+        assert_eq!(handshake.pending.back().unwrap().cmd, 39);
     }
 
     #[test]

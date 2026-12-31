@@ -21,6 +21,16 @@ const CMD_PUSH: u8 = 81;
 /// (84) all carry the sender's cumulative acknowledgement.
 const CMD_WINS: u8 = 84;
 const MAX_RCV_BUF: usize = 1024;
+/// Bytes one stream may hold while it waits for a missing segment. A full
+/// buffer of the game's segments, which fit in an ordinary network packet,
+/// stays below 2 MiB.
+const MAX_RCV_BYTES: usize = 4 * 1024 * 1024;
+/// The game uses one connection at a time, and a login replaces it.
+const MAX_CONNECTIONS: usize = 64;
+/// Bytes held for all connections other than the protected one. Whenever this
+/// is exceeded, the largest holds over 512 KiB, more than any message the game
+/// can split into 256 segments. A login being received is never the largest.
+const MAX_UNPROTECTED_BYTES: usize = 32 * 1024 * 1024;
 // PktMon can deliver the game's ACK before the incoming packet it acknowledges.
 // Only wait on holes, never on a contiguous message.
 pub(crate) const REORDER_WINDOW: Duration = Duration::from_millis(500);
@@ -37,6 +47,8 @@ struct Segment {
 struct Stream {
     rcv_buf: BTreeMap<u32, Segment>,
     rcv_queue: VecDeque<Segment>,
+    /// Data held in both of the above.
+    bytes: usize,
     rcv_nxt: u32,
     rcv_nxt_known: bool,
     last_delivered: Option<u32>,
@@ -48,6 +60,34 @@ struct Stream {
 impl Stream {
     fn buffered(&self) -> usize {
         self.rcv_buf.len() + self.rcv_queue.len()
+    }
+}
+
+/// Both directions of one connection.
+#[derive(Debug, Default)]
+struct Connection {
+    incoming: Stream,
+    outgoing: Stream,
+    heard_incoming: bool,
+    heard_outgoing: bool,
+    /// Position in the order of arrival of its latest segment.
+    last_heard: u64,
+}
+
+impl Connection {
+    fn stream(&self, direction: Direction) -> &Stream {
+        match direction {
+            Direction::Incoming => &self.incoming,
+            Direction::Outgoing => &self.outgoing,
+        }
+    }
+
+    fn heard_both_ways(&self) -> bool {
+        self.heard_incoming && self.heard_outgoing
+    }
+
+    fn buffered_bytes(&self) -> usize {
+        self.incoming.bytes + self.outgoing.bytes
     }
 }
 
@@ -80,11 +120,14 @@ pub struct Diagnostics {
     pub discarded_fragments: u64,
 }
 
-/// Independent reassembly state per connection and direction.
+/// Independent reassembly state per connection and direction. Connection IDs
+/// come from the network, so both their number and their data are limited.
 #[derive(Debug, Default)]
 pub struct KcpStreams {
-    incoming: BTreeMap<ConnectionId, Stream>,
-    outgoing: BTreeMap<ConnectionId, Stream>,
+    connections: BTreeMap<ConnectionId, Connection>,
+    protected: Option<ConnectionId>,
+    heard: u64,
+    dropped: u64,
 }
 
 impl KcpStreams {
@@ -97,11 +140,6 @@ impl KcpStreams {
     /// fully reassembled messages and capture gaps in stream order.
     pub fn receive(&mut self, data: &[u8], direction: Direction) -> Vec<KcpEvent> {
         let now = Instant::now();
-        let (streams, peers) = match direction {
-            Direction::Incoming => (&mut self.incoming, &mut self.outgoing),
-            Direction::Outgoing => (&mut self.outgoing, &mut self.incoming),
-        };
-
         let mut offset = 0;
         while data.len() - offset >= HEADER_SIZE {
             let h = &data[offset..offset + HEADER_SIZE];
@@ -123,7 +161,7 @@ impl KcpStreams {
                 // UNA is the sender's next expected sequence in the opposite
                 // direction. Below it, missing capture segments have already
                 // reached the game and will not be retransmitted by KCP.
-                let peer = peers.entry(connection).or_default();
+                let (stream, peer) = self.heard_from(connection, direction);
                 if peer
                     .peer_una
                     .is_none_or(|old| una.wrapping_sub(old).cast_signed() > 0)
@@ -131,7 +169,6 @@ impl KcpStreams {
                     peer.peer_una = Some(una);
                 }
                 if cmd == CMD_PUSH && len > 0 {
-                    let stream = streams.entry(connection).or_default();
                     let payload = data[offset + HEADER_SIZE..offset + HEADER_SIZE + len].to_vec();
                     push_segment(
                         stream,
@@ -148,17 +185,89 @@ impl KcpStreams {
             offset += HEADER_SIZE + len;
         }
 
-        self.drain(now)
+        let events = self.drain(now);
+        self.limit_bytes();
+        events
+    }
+
+    /// Never drop this connection to make room for others. Pass the one whose
+    /// login is active. It replaces the connection protected before.
+    pub fn protect(&mut self, connection: ConnectionId) {
+        self.protected = Some(connection);
+    }
+
+    /// The stream a segment belongs to, then the opposite one.
+    fn heard_from(
+        &mut self,
+        connection: ConnectionId,
+        direction: Direction,
+    ) -> (&mut Stream, &mut Stream) {
+        if !self.connections.contains_key(&connection) && self.connections.len() >= MAX_CONNECTIONS
+        {
+            // Made-up IDs are not answered, so drop those first.
+            let oldest = self
+                .unprotected()
+                .min_by_key(|(_, known)| (known.heard_both_ways(), known.last_heard))
+                .map(|(id, _)| id);
+            self.drop_for_room(oldest);
+        }
+        self.heard += 1;
+        let known = self.connections.entry(connection).or_default();
+        known.last_heard = self.heard;
+        match direction {
+            Direction::Incoming => {
+                known.heard_incoming = true;
+                (&mut known.incoming, &mut known.outgoing)
+            }
+            Direction::Outgoing => {
+                known.heard_outgoing = true;
+                (&mut known.outgoing, &mut known.incoming)
+            }
+        }
+    }
+
+    fn unprotected(&self) -> impl Iterator<Item = (ConnectionId, &Connection)> {
+        self.connections
+            .iter()
+            .map(|(&id, known)| (id, known))
+            .filter(|(id, _)| self.protected != Some(*id))
+    }
+
+    fn limit_bytes(&mut self) {
+        loop {
+            let sizes = self
+                .unprotected()
+                .map(|(id, known)| (known.buffered_bytes(), id));
+            let (total, largest) = sizes.fold((0, None), |(total, largest), size| {
+                (total + size.0, largest.max(Some(size)))
+            });
+            if total <= MAX_UNPROTECTED_BYTES {
+                return;
+            }
+            self.drop_for_room(largest.map(|(_, id)| id));
+        }
+    }
+
+    fn drop_for_room(&mut self, connection: Option<ConnectionId>) {
+        let Some(connection) = connection else {
+            return;
+        };
+        self.forget(connection);
+        // Once is enough: whoever makes up connections could fill the log too.
+        if self.dropped == 0 {
+            tracing::warn!("too many game connections at once; dropping the least likely ones");
+        }
+        self.dropped += 1;
     }
 
     /// Also called on idle polls so an acknowledged hole cannot stall a quiet stream.
     pub fn drain(&mut self, now: Instant) -> Vec<KcpEvent> {
         let mut events = Vec::new();
-        for (direction, streams) in [
-            (Direction::Incoming, &mut self.incoming),
-            (Direction::Outgoing, &mut self.outgoing),
-        ] {
-            for (&connection, stream) in streams {
+        for (&connection, known) in &mut self.connections {
+            for (direction, stream) in [
+                (Direction::Incoming, &mut known.incoming),
+                (Direction::Outgoing, &mut known.outgoing),
+            ] {
                 drain_available(stream, connection, direction, now, &mut events);
             }
         }
@@ -167,16 +276,13 @@ impl KcpStreams {
 
     /// Drop any reassembly streams held for `connection` in both directions.
     pub fn forget(&mut self, connection: ConnectionId) {
-        self.incoming.remove(&connection);
-        self.outgoing.remove(&connection);
+        self.connections.remove(&connection);
     }
 
     fn stream(&self, connection: ConnectionId, direction: Direction) -> Option<&Stream> {
-        let streams = match direction {
-            Direction::Incoming => &self.incoming,
-            Direction::Outgoing => &self.outgoing,
-        };
-        streams.get(&connection)
+        self.connections
+            .get(&connection)
+            .map(|known| known.stream(direction))
     }
 
     /// Count buffered fragments held for `connection` in `direction`.
@@ -195,24 +301,16 @@ impl KcpStreams {
     }
 
     pub fn diagnostics(&self) -> Diagnostics {
-        let buffered =
-            |streams: &BTreeMap<ConnectionId, Stream>| streams.values().map(Stream::buffered).sum();
-        Diagnostics {
-            buffered_incoming: buffered(&self.incoming),
-            buffered_outgoing: buffered(&self.outgoing),
-            recovered_gaps: self
-                .incoming
-                .values()
-                .chain(self.outgoing.values())
-                .map(|s| s.recovered_gaps)
-                .sum(),
-            discarded_fragments: self
-                .incoming
-                .values()
-                .chain(self.outgoing.values())
-                .map(|s| s.discarded_fragments)
-                .sum(),
+        let mut all = Diagnostics::default();
+        for known in self.connections.values() {
+            all.buffered_incoming += known.incoming.buffered();
+            all.buffered_outgoing += known.outgoing.buffered();
+            for stream in [&known.incoming, &known.outgoing] {
+                all.recovered_gaps += stream.recovered_gaps;
+                all.discarded_fragments += stream.discarded_fragments;
+            }
         }
+        all
     }
 }
 
@@ -242,6 +340,7 @@ fn push_segment(stream: &mut Stream, segment: Segment) {
         }
         stream.rcv_nxt = sn;
     }
+    stream.bytes += segment.data.len();
     stream.rcv_buf.insert(sn, segment);
     promote(stream);
 }
@@ -272,7 +371,7 @@ fn drain_available(
         else {
             break;
         };
-        let overflow = stream.rcv_buf.len() > MAX_RCV_BUF;
+        let overflow = stream.rcv_buf.len() > MAX_RCV_BUF || stream.bytes > MAX_RCV_BYTES;
         if !overflow && now.duration_since(oldest.received_at) < REORDER_WINDOW {
             break;
         }
@@ -322,6 +421,7 @@ fn drain_available(
         stream
             .rcv_buf
             .retain(|&sn, _| sn.wrapping_sub(next).cast_signed() >= 0);
+        stream.bytes = stream.rcv_buf.values().map(|seg| seg.data.len()).sum();
         let discarded = before - stream.rcv_buf.len();
         stream.recovered_gaps += 1;
         stream.discarded_fragments += discarded as u64;
@@ -355,7 +455,10 @@ fn pop_message(stream: &mut Stream) -> Option<Vec<u8>> {
 
         if !complete {
             // Corrupted sequence — drop the head and resync.
-            stream.last_delivered = stream.rcv_queue.pop_front().map(|seg| seg.sn);
+            if let Some(head) = stream.rcv_queue.pop_front() {
+                stream.last_delivered = Some(head.sn);
+                stream.bytes -= head.data.len();
+            }
             continue;
         }
 
@@ -365,6 +468,7 @@ fn pop_message(stream: &mut Stream) -> Option<Vec<u8>> {
         for segment in segments {
             payload.extend_from_slice(&segment.data);
         }
+        stream.bytes -= payload.len();
         return Some(payload);
     }
     None
@@ -659,6 +763,7 @@ mod tests {
             KcpEvent::Message { payload, .. }
         ] if first == b"damaged first" && payload == b"whole inventory"));
         assert_eq!(kcp.diagnostics().discarded_fragments, 2);
+        assert_eq!(kcp.connections[&CONN_A].buffered_bytes(), 0);
     }
 
     #[test]
@@ -734,7 +839,7 @@ mod tests {
         let m = kcp.receive_payloads(&out1, Direction::Outgoing);
         assert_eq!(m, vec![b"done".to_vec()]);
         // Incoming still holds its lone fragment, waiting for the partner.
-        assert_eq!(kcp.incoming[&CONN_A].rcv_queue.len(), 1);
+        assert_eq!(kcp.connections[&CONN_A].incoming.rcv_queue.len(), 1);
     }
 
     #[test]
@@ -770,7 +875,7 @@ mod tests {
         // After resync, rcv_nxt points into a gap. Pushing exactly the next
         // expected sn must be accepted and emitted (the buffer already holds
         // the following segment, which is promoted alongside it).
-        let next_sn = kcp.incoming[&CONN_A].rcv_nxt;
+        let next_sn = kcp.connections[&CONN_A].incoming.rcv_nxt;
         let d = push(CONN_A, next_sn, 0, b"next");
         let m = kcp.receive_payloads(&d, Direction::Incoming);
         assert!(m.iter().any(|x| x == b"next"));
@@ -837,5 +942,89 @@ mod tests {
 
         kcp.forget(CONN_B);
         assert_eq!(kcp.recovered_gaps(CONN_B, Direction::Incoming), 0);
+    }
+
+    fn numbered(conversation: u32) -> ConnectionId {
+        ConnectionId {
+            conversation,
+            token: 77,
+        }
+    }
+
+    #[test]
+    fn a_flood_of_connections_spares_the_active_one_and_one_being_answered() {
+        let mut kcp = KcpStreams::new();
+        // The active connection has been quiet since the flood began.
+        kcp.receive(&push(CONN_A, 0, 1, b"active "), Direction::Incoming);
+        kcp.protect(CONN_A);
+        // The game has just asked for a new login and got half of the answer.
+        kcp.receive(&push(CONN_B, 0, 0, b"request"), Direction::Outgoing);
+        kcp.receive(&push(CONN_B, 0, 1, b"new "), Direction::Incoming);
+        for id in 0..10_000 {
+            kcp.receive(&push(numbered(id), 0, 1, &[0; 1000]), Direction::Incoming);
+            assert!(kcp.connections.len() <= MAX_CONNECTIONS);
+        }
+        // Many IDs in one datagram are no way around the limit.
+        let packed: Vec<u8> = (0..2000).flat_map(|id| ack(numbered(id), 0, 0)).collect();
+        kcp.receive(&packed, Direction::Incoming);
+        assert_eq!(kcp.connections.len(), MAX_CONNECTIONS);
+        for (connection, whole) in [(CONN_A, &b"active login"[..]), (CONN_B, b"new login")] {
+            assert_eq!(
+                kcp.receive_payloads(&push(connection, 1, 0, b"login"), Direction::Incoming),
+                vec![whole.to_vec()]
+            );
+        }
+    }
+
+    #[test]
+    fn connections_after_a_flood_are_still_read() {
+        let mut kcp = KcpStreams::new();
+        // Even if every made-up connection was answered.
+        for id in 0..1000 {
+            kcp.receive(&push(numbered(id), 0, 1, b"x"), Direction::Incoming);
+            kcp.receive(&ack(numbered(id), 0, 1), Direction::Outgoing);
+        }
+        kcp.receive(&push(CONN_A, 0, 1, b"new "), Direction::Incoming);
+        assert_eq!(
+            kcp.receive_payloads(&push(CONN_A, 1, 0, b"login"), Direction::Incoming),
+            vec![b"new login".to_vec()]
+        );
+    }
+
+    #[test]
+    fn buffered_bytes_are_limited_and_a_login_in_progress_survives() {
+        static HUGE: [u8; 60_000] = [0; 60_000];
+        let mut kcp = KcpStreams::new();
+        kcp.receive(&push(CONN_A, 0, 1, b"new "), Direction::Incoming);
+        for sn in 0..200 {
+            for id in 0..20 {
+                // Never complete: the countdown starts at its highest value.
+                let frg = 255 - u8::try_from(sn).unwrap();
+                kcp.receive(&push(numbered(id), sn, frg, &HUGE), Direction::Incoming);
+                let held: usize = kcp
+                    .connections
+                    .values()
+                    .map(Connection::buffered_bytes)
+                    .sum();
+                assert!(held <= MAX_UNPROTECTED_BYTES);
+            }
+        }
+        assert_eq!(
+            kcp.receive_payloads(&push(CONN_A, 1, 0, b"login"), Direction::Incoming),
+            vec![b"new login".to_vec()]
+        );
+    }
+
+    #[test]
+    fn out_of_order_data_of_the_protected_connection_is_limited() {
+        static HUGE: [u8; 60_000] = [0; 60_000];
+        let mut kcp = KcpStreams::new();
+        kcp.protect(CONN_A);
+        kcp.receive(&push(CONN_A, 0, 0, b"login"), Direction::Incoming);
+        for sn in 1..500 {
+            kcp.receive(&push(CONN_A, sn * 2, 0, &HUGE), Direction::Incoming);
+            assert!(kcp.connections[&CONN_A].buffered_bytes() <= MAX_RCV_BYTES);
+        }
+        assert!(kcp.recovered_gaps(CONN_A, Direction::Incoming) > 0);
     }
 }

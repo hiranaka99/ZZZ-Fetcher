@@ -1,4 +1,5 @@
 //! Notices when Zenless Zone Zero exits, for "Close ZZZ-Fetcher when the game closes".
+use crate::capture::GAME_EXE;
 use eframe::egui;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,8 +7,6 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
-/// The game client's executable, the same in every region.
-pub const GAME_EXE: &str = "ZenlessZoneZero.exe";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Watches the game from its own thread, which ends when this is dropped.

@@ -1,7 +1,11 @@
 //! Optional second copy of incoming game traffic. PktMon can miss packets
 //! acknowledged by the game even when its native loss counters stay at zero.
 //! Use an installed Npcap only, with no link-time or installation requirement.
-use crate::frame;
+//!
+//! Outgoing packets are read only to learn which servers the game writes to.
+//! Decoding them could acknowledge a packet that PktMon has yet to deliver.
+use super::filter::Packet;
+use crate::frame::{self, FrameKind};
 use libloading::os::windows::{
     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
 };
@@ -70,7 +74,7 @@ fn library() -> Option<Library> {
 impl Supplement {
     pub(super) fn open() -> Option<Self> {
         let lib = library()?;
-        let filter = CString::new(format!("udp src port {}", frame::GAME_PORT)).ok()?;
+        let filter = CString::new(format!("udp port {}", frame::GAME_PORT)).ok()?;
         let mut error = [0 as c_char; 256];
         let mut devices = ptr::null_mut();
         let mut handles = VecDeque::new();
@@ -161,7 +165,7 @@ impl Supplement {
         }
     }
 
-    pub(super) fn poll(&mut self) -> Option<frame::UdpDatagram> {
+    pub(super) fn poll(&mut self) -> Option<Packet> {
         for _ in 0..self.handles.len() {
             let handle = self.handles.pop_front()?;
             let mut header = ptr::null();
@@ -180,10 +184,9 @@ impl Supplement {
                 // read on this handle. The parser copies the UDP payload.
                 let packet =
                     unsafe { std::slice::from_raw_parts(data, (*header).captured as usize) };
-                if let Some(datagram) = frame::to_datagram(packet)
-                    && datagram.direction == frame::Direction::Incoming
-                {
-                    return Some(datagram);
+                if let Some(mut packet) = Packet::parse(FrameKind::Ethernet, packet) {
+                    packet.evidence_only = packet.datagram.direction == frame::Direction::Outgoing;
+                    return Some(packet);
                 }
             }
         }
