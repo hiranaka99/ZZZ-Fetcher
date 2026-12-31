@@ -1284,6 +1284,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fetcher-history"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "fetcher-core",
+ "fetcher-export",
+ "protocol-pair",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+]
+
+[[package]]
 name = "filtra"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4994,6 +5010,7 @@ dependencies = [
  "embed-resource",
  "fetcher-core",
  "fetcher-export",
+ "fetcher-history",
  "libloading",
  "live-import-contract",
  "pktmon",
@@ -5008,6 +5025,5 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "tungstenite",
- "ureq",
  "windows-sys 0.101.0",
 ]

@@ -7,3 +7,5 @@ That service lives in the [zenless-companion](https://github.com/hiranaka99/zenl
 Fetcher itself stays a single executable without an installer. It is opened for one capture and closed again, so a prompt is acceptable. In return it works on Windows 10, needs no installation and has every feature.
 
 We built and dropped an installed Fetcher that captured through its own copy of the service. It saved one prompt. Pull history and recordings need the raw packets and the access key, so its service had to hand them to the window, and any program in the player's Windows session could then have asked for them. Companion's service offers validated inventory only.
+
+**Update, 31 December 2026:** Companion dropped its service and installer before release. Its app now asks for administrator rights itself and [reads the traffic through a second copy of its executable](https://github.com/hiranaka99/zenless-companion/pull/175). Nothing is handed to other programs, so it can also offer pull history. `fetcher-history` is a crate of its own for that reason. Fetcher stays portable as described here.

@@ -1,0 +1,30 @@
+[package]
+name = "fetcher-history"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Asks HoYoverse for the player's pull history with the key the game received"
+
+[lints]
+workspace = true
+
+[features]
+# A history server on this computer, for the tests of crates that use this one.
+testutil = ["fetcher-core/testutil"]
+
+[dependencies]
+chrono = "0.4"
+fetcher-core = { path = "../fetcher-core" }
+fetcher-export = { path = "../fetcher-export" }
+protocol-pair = { path = "../protocol-pair" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+# Windows' own TLS keeps the executable small and needs no C toolchain.
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+
+[dev-dependencies]
+fetcher-core = { path = "../fetcher-core", features = ["testutil"] }
+tracing-subscriber = "0.3"
