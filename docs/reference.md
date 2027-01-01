@@ -130,10 +130,12 @@ the repository and use only synthetic data for test fixtures.
 ## How capture works
 
 1. **Capture** — PktMon reads UDP port `20501`, the port of the game's servers.
-   If Npcap is installed and available, Fetcher also reads that port using
-   Npcap. The log shows when this extra capture is active. Only the game's own
-   traffic is decoded or recorded (see [below](#only-the-games-traffic)).
-   Diagnostic recordings may include both copies of an incoming packet.
+   PktMon can skip a packet without reporting it, so Fetcher reads incoming
+   packets from Windows' raw sockets too. These see IPv4 only, and a firewall can
+   hide packets from them. If Npcap is installed and available, Fetcher also reads
+   the port using Npcap. The log shows which of these are active. Only the game's
+   own traffic is decoded or recorded (see [below](#only-the-games-traffic)).
+   Diagnostic recordings may include several copies of an incoming packet.
 2. **Reassembly** — KCP stream reassembly per direction, then message framing
    (12-byte header + XORed protobuf body).
 3. **Crypto** — the server's random key arrives RSA-encrypted in

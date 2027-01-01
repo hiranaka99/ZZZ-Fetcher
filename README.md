@@ -133,8 +133,9 @@ bundled data. Your installed game version may differ. See the
 ## Privacy and account risk
 
 ZZZ-Fetcher needs administrator access to use Windows Packet Monitor (PktMon).
-If Npcap is already installed, Fetcher also uses it to catch incoming game
-packets that PktMon can miss. No extra installation is required.
+PktMon can miss incoming game packets, so Fetcher also reads them from raw
+sockets, which are built into Windows, and from Npcap if it is already installed.
+No extra installation is required.
 It decodes and records only packets between the game and the servers it contacts,
 not those of other programs. See
 [how it tells them apart](docs/reference.md#only-the-games-traffic).

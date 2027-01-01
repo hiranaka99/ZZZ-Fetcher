@@ -24,8 +24,8 @@ use windows_sys::Win32::{
     Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC},
 };
 
-/// A reply can be seen before the packet it answers: Npcap delivers at once,
-/// while PktMon on Windows 10 delivers about once a second.
+/// A reply can be seen before the packet it answers: raw sockets and Npcap
+/// deliver at once, while PktMon on Windows 10 delivers about once a second.
 const HOLD: Duration = Duration::from_secs(2);
 const MAX_HELD: usize = 512;
 /// The game writes to its server all the time, so one dropped here returns.
@@ -200,7 +200,7 @@ impl GameFilter {
 }
 
 /// Every IPv4 and IPv6 address assigned to this PC.
-fn local_addresses() -> io::Result<HashSet<IpAddr>> {
+pub(super) fn local_addresses() -> io::Result<HashSet<IpAddr>> {
     let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = null_mut();
     // SAFETY: table is writable and receives a buffer that is freed below.
     let status = unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &mut table) };

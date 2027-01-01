@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Live Import pauses with **Out of date** less often. Windows Packet Monitor
+  sometimes skips a packet without reporting it. Fetcher now reads a second copy
+  of incoming game packets in another way that is built into Windows, so Npcap is
+  no longer needed for that.
+- A flood of packets on the game's port can no longer fill the memory on
+  Windows 11.
+
 ## version 2.0.3
 
 - Fetcher now reads only the game's own traffic. Before, a web page or another

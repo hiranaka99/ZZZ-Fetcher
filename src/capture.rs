@@ -9,6 +9,7 @@ mod filter;
 mod npcap;
 mod ports;
 mod processes;
+mod raw;
 
 use filter::{GameFilter, Packet};
 
@@ -72,9 +73,39 @@ fn from_pktmon(payload: &pktmon::PacketPayload) -> Option<Packet> {
     Packet::parse(kind, bytes)
 }
 
+/// Other copies of what the server sends, for the packets PktMon misses.
+struct Supplements {
+    raw: Option<raw::Raw>,
+    npcap: Option<npcap::Supplement>,
+}
+impl Supplements {
+    fn open() -> Self {
+        let raw = raw::Raw::open()
+            .inspect_err(|error| tracing::warn!("raw sockets are unavailable: {error}"));
+        Self {
+            raw: raw.ok(),
+            npcap: npcap::Supplement::open(),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.raw.is_some() || self.npcap.is_some()
+    }
+
+    fn poll(&mut self) -> Option<Packet> {
+        let npcap = self.npcap.as_mut().and_then(npcap::Supplement::poll);
+        npcap.or_else(|| self.raw.as_mut()?.poll())
+    }
+
+    fn close(&mut self) {
+        self.raw = None;
+        self.npcap = None;
+    }
+}
+
 pub struct LiveSource {
     capture: pktmon::Capture,
-    supplement: Option<npcap::Supplement>,
+    supplements: Supplements,
     pending: Option<Packet>,
     filter: GameFilter,
     ready: VecDeque<TimedDatagram>,
@@ -96,7 +127,7 @@ impl LiveSource {
                 ..Default::default()
             })
             .map_err(|e| CaptureError::Backend(e.to_string()))?;
-        let supplement = npcap::Supplement::open();
+        let supplements = Supplements::open();
         capture
             .start()
             .map_err(|e| CaptureError::Backend(e.to_string()))?;
@@ -114,7 +145,7 @@ impl LiveSource {
         );
         Ok(Self {
             capture,
-            supplement,
+            supplements,
             pending: None,
             filter: GameFilter::new(GAME_EXE),
             ready: VecDeque::new(),
@@ -148,10 +179,10 @@ impl DatagramSource for LiveSource {
         let packet = if let Some(pending) = self.pending.take() {
             Some(pending)
         } else {
-            self.pending = self.supplement.as_mut().and_then(npcap::Supplement::poll);
+            self.pending = self.supplements.poll();
             let timeout = if self.pending.is_some() {
                 Duration::ZERO
-            } else if self.supplement.is_some() {
+            } else if self.supplements.any() {
                 Duration::from_millis(25)
             } else {
                 Duration::from_millis(250)
@@ -179,7 +210,7 @@ impl DatagramSource for LiveSource {
         ))
     }
     fn finish(&mut self) -> Result<(), CaptureError> {
-        self.supplement = None;
+        self.supplements.close();
         let stopped = self
             .capture
             .stop()

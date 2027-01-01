@@ -115,7 +115,8 @@ pub struct Packet {
     pub payload: PacketPayload,
 }
 
-/// Packet losses reported by the realtime capture ring, not by the network.
+/// Packets lost by the realtime capture ring or because the app read too
+/// slowly, not by the network.
 /// The legacy backend does not expose these counters.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureLoss {

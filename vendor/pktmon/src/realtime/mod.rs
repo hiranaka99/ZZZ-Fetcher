@@ -20,10 +20,14 @@ use crate::{
 
 mod c_api;
 mod c_filter;
+mod queue;
+
+/// Waiting packets, beyond what Windows buffers itself.
+const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 struct MonitorContext {
-    sender: mpsc::Sender<Packet>,
+    sender: queue::Sender,
     missed_reads: AtomicU64,
     missed_writes: AtomicU64,
     ended: AtomicBool,
@@ -42,7 +46,7 @@ pub struct RealTimeBackend {
     session: c_api::PacketMonitorSession,
     stream: c_api::PacketMonitorRealTimeStream,
 
-    receiver: mpsc::Receiver<Packet>,
+    receiver: queue::Receiver,
 
     #[allow(dead_code)]
     context: Box<MonitorContext>,
@@ -191,8 +195,10 @@ extern "system" fn data_callback(
 
     // let sender = context.sender.clone();
     // trace!("lock time: {:?}", start.elapsed().as_nanos());
-    // Never unwind across the native callback boundary during shutdown.
-    let _ = context.sender.send(packet);
+    // Never wait or unwind across the native callback boundary.
+    if !context.sender.send(packet) {
+        context.missed_reads.fetch_add(1, Ordering::Relaxed);
+    }
     // trace!("send time: {:?}", start.elapsed().as_nanos());
 
     #[cfg(feature = "tokio")]
@@ -255,7 +261,7 @@ impl RealTimeBackend {
 
         trace!("Created session {:?}", session);
 
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = queue::queue(QUEUE_BYTES);
 
         let context_box = Box::new(MonitorContext {
             sender,
