@@ -23,6 +23,9 @@ Local changes:
   after partial selection drops the session before the unrestricted retry.
 - Expose realtime missed-read/write counters through atomics, allowing the app
   to report capture loss even when native callback logs lack a thread subscriber.
+- Let at most 64 MiB of realtime packets wait for the app, and count those beyond
+  it as missed reads. Before, a flood of packets could fill the memory. The legacy
+  backend still has no limit, because it has no counter to report such a loss.
 - Avoid mutable context aliases and panic on channel disconnection in the native
   packet callback. Keep callback loss reporting free of synchronous log writes.
 - Expose `Capture::ended()`, set when Windows stops the realtime stream or
