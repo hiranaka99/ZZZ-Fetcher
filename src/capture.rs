@@ -10,6 +10,7 @@ mod npcap;
 mod ports;
 mod processes;
 mod raw;
+mod servers;
 
 use filter::{GameFilter, Packet};
 
@@ -182,6 +183,8 @@ impl DatagramSource for LiveSource {
             self.pending = self.supplements.poll();
             let timeout = if self.pending.is_some() {
                 Duration::ZERO
+            } else if self.filter.is_waiting() {
+                Duration::from_millis(10)
             } else if self.supplements.any() {
                 Duration::from_millis(25)
             } else {
@@ -193,12 +196,19 @@ impl DatagramSource for LiveSource {
                 Err(e) => return Err(CaptureError::Backend(e.to_string())),
             }
         };
-        if let Some(packet) = packet {
-            self.ready.extend(self.filter.admit(packet, Instant::now()));
-        }
+        let now = Instant::now();
+        self.ready.extend(match packet {
+            Some(packet) => self.filter.admit(packet, now),
+            None => self.filter.settled(now),
+        });
         Ok(self.ready.pop_front().map_or(Poll::Idle, Poll::Datagram))
     }
     fn take_capture_loss(&mut self) -> Option<String> {
+        let lost = self.filter.take_lost();
+        if lost > 0 {
+            tracing::warn!("too much traffic on the game's port: {lost} of its packets lost");
+            return Some(format!("too much other traffic: {lost} missed packets"));
+        }
         let loss = self.capture.loss()?;
         if loss == self.reported_loss {
             return None;

@@ -30,7 +30,7 @@ mod review {
     pub fn capture_when_settled(_: &egui::Context) {}
 }
 
-use crate::pipeline::CaptureSnapshot;
+use crate::pipeline::{CaptureSnapshot, CaptureStage};
 use crate::preferences::Preferences;
 use crate::run::{Options, RunReport};
 use board::Stop;
@@ -142,6 +142,8 @@ struct Desktop {
     /// after the run ends.
     progress: CaptureSnapshot,
     elapsed: Duration,
+    /// The run's clock when the current login began to wait for its inventory.
+    collecting_since: Option<Duration>,
     /// When each stage of the latest run arrived, in board order.
     arrivals: [Option<Arrival>; Stop::ALL.len()],
     /// Reading the guide is already on disk and need not be written again.
@@ -193,6 +195,7 @@ impl Desktop {
             run_sites: String::new(),
             progress: CaptureSnapshot::default(),
             elapsed: Duration::ZERO,
+            collecting_since: None,
             log: LogView::default(),
             log_path: None,
             notice: None,
@@ -246,6 +249,7 @@ impl Desktop {
         self.progress = CaptureSnapshot::default();
         self.arrivals = Default::default();
         self.elapsed = Duration::ZERO;
+        self.collecting_since = None;
         self.run_number += 1;
         self.run_live_import = options.live_import;
         self.run_pull_history = options.pull_history;
@@ -333,10 +337,16 @@ impl Desktop {
                     && progress.capture_session > self.progress.capture_session
                 {
                     self.arrivals = Default::default();
+                    self.collecting_since = None;
                 }
                 self.progress = progress;
                 if self.frozen_clock.is_none() {
                     self.elapsed = worker.elapsed();
+                }
+                if self.progress.stage == CaptureStage::CollectingInventory {
+                    self.collecting_since.get_or_insert(self.elapsed);
+                } else {
+                    self.collecting_since = None;
                 }
                 for stop in Stop::ALL {
                     if view::reached(&self.progress, stop) {
@@ -460,7 +470,7 @@ impl Drop for Desktop {
 mod tests {
     use super::*;
     use crate::inventory::{LiveHealth, PerSection, Section};
-    use crate::pipeline::{CaptureStage, LiveSnapshot};
+    use crate::pipeline::LiveSnapshot;
     use crate::testutil::Flag;
     use std::sync::{Arc, Mutex, atomic::Ordering, mpsc};
     use std::time::Instant;

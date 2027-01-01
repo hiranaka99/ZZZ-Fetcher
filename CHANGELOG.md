@@ -8,6 +8,13 @@
   no longer needed for that.
 - A flood of packets on the game's port can no longer fill the memory on
   Windows 11.
+- Other programs that use the game's port, or a VPN that just connected, can no
+  longer make Fetcher miss the first packets of a login.
+- Fetcher ignores replies meant for another device that shares this PC's
+  connection. It also stops listening to a server the game no longer writes to.
+- If a login brings no full inventory within 15 seconds, the app now asks you to
+  log in again. The game can reconnect without sending it, such as after your PC
+  wakes from sleep.
 
 ## version 2.0.3
 
