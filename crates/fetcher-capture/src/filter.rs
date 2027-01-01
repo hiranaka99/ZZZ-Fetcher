@@ -121,6 +121,8 @@ pub struct GameFilter {
     waiting: VecDeque<(Instant, Parsed)>,
     waiting_bytes: usize,
     waiting_ports: HashMap<u16, usize>,
+    /// Those that the game wrote to in packets that wait.
+    waiting_servers: HashSet<Server>,
     /// The game's packets that found no room, in total.
     lost: u64,
     servers: Servers,
@@ -172,6 +174,7 @@ impl GameFilter {
             waiting: VecDeque::new(),
             waiting_bytes: 0,
             waiting_ports: HashMap::new(),
+            waiting_servers: HashSet::new(),
             lost: 0,
             servers: Servers::default(),
             named: HashSet::new(),
@@ -192,14 +195,20 @@ impl GameFilter {
         };
         let mut admitted = Vec::new();
         let vouched = since(self.listed, now) < REFRESH && self.is_the_games(&packet, now);
-        if vouched && !self.waiting_ports.contains_key(&packet.local_port) {
+        // Where a closed port still counts, an old list must not make another
+        // program's server known: the next one may name nobody any more.
+        let known = self.servers.knows(packet.server(), now);
+        let certain = vouched && (known || !self.late || packet.direction == Direction::Incoming);
+        if certain && !self.waiting_ports.contains_key(&packet.local_port) {
             self.pass(packet, now, &mut admitted);
         } else {
             // Anyone can send to the game's port, so a stranger's packets
             // neither get the room kept for the game nor count as lost.
-            let sure = vouched
-                && (packet.direction == Direction::Outgoing
-                    || self.servers.knows(packet.server(), now));
+            let server = packet.server();
+            if vouched && packet.direction == Direction::Outgoing {
+                self.waiting_servers.insert(server);
+            }
+            let sure = vouched && (known || self.waiting_servers.contains(&server));
             self.wait(packet, sure, now);
         }
         admitted.extend(self.settled(now));
@@ -240,6 +249,7 @@ impl GameFilter {
             });
         self.waiting_bytes = 0;
         self.waiting_ports.clear();
+        self.waiting_servers.clear();
         let mut admitted = Vec::new();
         for (at, packet) in std::mem::take(&mut self.waiting) {
             if self.is_the_games(&packet, at) {
@@ -853,6 +863,49 @@ mod tests {
         assert!(clock.admit(reply(SERVER, GAME, b"real"), 3).is_empty());
         assert_eq!(clock.settled(50), [b"real"]);
         assert_eq!(clock.filter.lost(), 0);
+    }
+
+    #[test]
+    fn a_new_servers_first_reply_finds_room_in_a_full_queue() {
+        let mut clock = Clock::new(&Windows::new(&[GAME]));
+        assert_eq!(clock.admit(sent(GAME, b"hello"), 0), [b"hello"]);
+        for _ in 0..50_000 {
+            let other = packet((SERVER, GAME_PORT), (NEIGHBOR, GAME), &[7; 1200]);
+            assert!(clock.admit(other, 1).is_empty());
+        }
+        let hello = packet((PC, GAME), (NEXT_SERVER, GAME_PORT), b"next");
+        assert!(clock.admit(hello, 2).is_empty());
+        let first = reply(NEXT_SERVER, GAME, b"first");
+        assert!(clock.admit(first, 3).is_empty());
+        assert_eq!(clock.settled(50), [&b"next"[..], b"first"]);
+    }
+
+    #[test]
+    fn a_port_taken_over_for_a_moment_makes_no_server_known() {
+        let windows = Windows::new(&[GAME]);
+        let mut clock = Clock::new(&windows);
+        clock.filter.late = true;
+        // The first one makes Windows list the ports.
+        assert!(clock.admit(sent(GAME, b"1"), 0).len() == 1);
+        let other = Seen {
+            supplement: true,
+            ..packet((PC, GAME), (WEB_SERVER, GAME_PORT), b"other")
+        };
+        // Another program uses the port between two lists.
+        assert!(clock.admit(other, 10).is_empty());
+        windows.close(GAME);
+        assert!(clock.settled(60).is_empty());
+        let forged = reply(WEB_SERVER, GAME, b"forged");
+        assert!(clock.admit(forged, 70).is_empty());
+        assert!(
+            !clock
+                .filter
+                .servers
+                .knows((GAME, WEB_SERVER.into()), clock.start)
+        );
+        // The game's own server still counts there.
+        assert!(clock.admit(reply(SERVER, GAME, b"2"), 80).is_empty());
+        assert_eq!(clock.settled(120), [b"2"]);
     }
 
     #[test]

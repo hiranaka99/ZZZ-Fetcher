@@ -494,7 +494,7 @@ mod tests {
         assert!(!pipeline.complete());
 
         let connection = crate::kcp::testutil::connection_of(&datagrams[0].payload);
-        let ack = crate::kcp::testutil::ack(connection, 0, 13);
+        let ack = crate::kcp::testutil::ack(connection, 0, 6);
         pipeline.feed_datagram(Direction::Outgoing, &ack, anchor);
         pipeline.poll_pending(std::time::Instant::now() + std::time::Duration::from_secs(1));
         assert_eq!(pipeline.snapshot().stage, CaptureStage::Complete);

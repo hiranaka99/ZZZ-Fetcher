@@ -15,9 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const BATCH: usize = 256;
 /// How long PktMon is waited for while the other sources may have a packet.
 const SUPPLEMENT_WAIT: Duration = Duration::from_millis(25);
-/// PktMon's packets in a row while another source has one ready.
-const PKTMON_TURNS: usize = 8;
-/// The same wait while packets wait for the filter's decision.
+/// The same while packets wait for the filter's decision.
 const DECISION_WAIT: Duration = Duration::from_millis(10);
 
 /// A packet that may belong to anyone.
@@ -174,22 +172,19 @@ fn from_pktmon(payload: PacketPayload) -> Option<Seen> {
     })
 }
 
-/// Whose packet is next. PktMon comes first, because the decoder starts a
-/// connection at the first reply it gets: if a supplement missed that one, its
-/// next would make PktMon's copy look old. But a burst from PktMon must not hold
-/// up the others either. The decoder drops the second copy of a packet.
+/// Alternates, so that a burst from one cannot hold up the other. The decoder
+/// puts the packets in order and drops the second copy of each.
 struct Turns<T> {
-    /// From a supplement, until PktMon has had its turns.
+    /// From a supplement, while PktMon has its turn.
     ready: Option<T>,
-    /// How many of PktMon's went before it.
-    passed: usize,
+    supplement_next: bool,
 }
 
 impl<T> Default for Turns<T> {
     fn default() -> Self {
         Self {
             ready: None,
-            passed: 0,
+            supplement_next: false,
         }
     }
 }
@@ -205,13 +200,13 @@ impl<T> Turns<T> {
         if self.ready.is_none() {
             self.ready = supplement();
         }
-        if self.passed < PKTMON_TURNS
+        if (self.ready.is_none() || !self.supplement_next)
             && let Some(packet) = pktmon(self.ready.is_none())?
         {
-            self.passed += usize::from(self.ready.is_some());
+            self.supplement_next = self.ready.is_some();
             return Ok(Some(packet));
         }
-        self.passed = 0;
+        self.supplement_next = false;
         Ok(self.ready.take().or_else(supplement))
     }
 }
@@ -272,6 +267,10 @@ impl<S: Source> Filtered<S> {
 mod tests {
     use super::*;
     use crate::filter::testing::{GAME, NEIGHBOR, SERVER, reply, sent};
+    use fetcher_core::frame::from_captured;
+    use fetcher_core::kcp::ConnectionId;
+    use fetcher_core::pipeline::{CaptureSessionConfig, Pipeline};
+    use fetcher_core::testutil::LiveSessionBuilder;
 
     #[test]
     fn pktmon_payload_types_keep_their_kind_and_bytes() {
@@ -290,42 +289,85 @@ mod tests {
         assert!(from_pktmon(PacketPayload::TCP(bytes)).is_none());
     }
 
-    /// What comes out of two sources that hold these packets, until both are
-    /// empty. PktMon may only wait once nothing else is ready.
-    fn order(supplement: &[u32], pktmon: &[u32]) -> Vec<u32> {
-        let mut supplement: VecDeque<_> = supplement.iter().copied().collect();
-        let mut pktmon: VecDeque<_> = pktmon.iter().copied().collect();
-        let mut turns = Turns::default();
-        let mut order = Vec::new();
-        loop {
-            let left = supplement.len();
-            let packet = turns.take(
-                || supplement.pop_front(),
+    /// PktMon and a supplement that hold these packets.
+    struct Two {
+        pktmon: VecDeque<Seen>,
+        supplement: VecDeque<Seen>,
+        turns: Turns<Seen>,
+    }
+
+    impl Source for Two {
+        fn poll(&mut self, _: Duration) -> io::Result<Option<Seen>> {
+            let left = self.supplement.len();
+            self.turns.take(
+                || self.supplement.pop_front(),
                 |wait| {
                     assert!(!wait || left == 0, "{left} were ready");
-                    Ok(pktmon.pop_front())
+                    Ok(self.pktmon.pop_front())
                 },
-            );
-            match packet.unwrap() {
-                Some(packet) => order.push(packet),
-                None => return order,
-            }
+            )
+        }
+
+        fn loss(&self) -> Loss {
+            Loss::default()
         }
     }
 
     #[test]
-    fn a_reply_that_only_pktmon_has_comes_before_later_ones() {
-        // The game's own packet is 0, and only PktMon delivers it.
-        assert_eq!(order(&[2, 3], &[0, 1, 2, 3]), [0, 1, 2, 3, 2, 3]);
+    fn a_login_survives_whatever_one_source_missed() {
+        let id = ConnectionId {
+            conversation: 1,
+            token: 1,
+        };
+        // Other packets before PktMon's replies, and who missed how many.
+        for (before, pktmon_missed, supplement_missed) in
+            (0..12).flat_map(|before| (0..3).flat_map(move |n| [(before, n, 0), (before, 0, n)]))
+        {
+            let mut game = LiveSessionBuilder::new(id, "Europe", 1, 1_766_000_000);
+            let replies = game.complete_packets(Some(42), 1, 2);
+            let copy = |missed: usize, supplement| {
+                let replies = replies.iter().skip(missed);
+                replies.map(move |payload| Seen {
+                    supplement,
+                    ..reply(SERVER, GAME, payload)
+                })
+            };
+            let mut pktmon = VecDeque::from([sent(GAME, b"hello")]);
+            pktmon.extend((0..before).map(|_| sent(GAME + 1, b"other")));
+            pktmon.extend(copy(pktmon_missed, false));
+            let source = Two {
+                pktmon,
+                supplement: copy(supplement_missed, true).collect(),
+                turns: Turns::default(),
+            };
+            let filter = GameFilter::with_ports([GAME], [[192, 168, 1, 2].into()]);
+            let mut filtered = Filtered::new(source, filter);
+            let mut pipeline = Pipeline::new(CaptureSessionConfig::default(), true);
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_millis(5)
+                || filtered.filter.is_waiting()
+                || !filtered.source.pktmon.is_empty()
+            {
+                if let Some(packet) = filtered.poll(Duration::ZERO).unwrap() {
+                    let datagram = from_captured(packet.kind, &packet.bytes).unwrap();
+                    pipeline.feed_datagram(datagram.direction, &datagram.payload, 1_766_000_000);
+                }
+            }
+            pipeline.poll_pending(Instant::now() + Duration::from_secs(1));
+            assert!(
+                pipeline.complete() && pipeline.capture_session_number() == 1,
+                "{before} before; missed {pktmon_missed} and {supplement_missed}"
+            );
+        }
     }
 
     #[test]
     fn a_burst_from_pktmon_leaves_the_supplements_their_turn() {
-        let burst: Vec<_> = (100..120).collect();
-        let order = order(&[1, 2], &burst);
-        let at = |packet| order.iter().position(|&it| it == packet).unwrap();
-        assert_eq!((at(1), at(2)), (PKTMON_TURNS, 2 * PKTMON_TURNS + 1));
-        assert_eq!(order.len(), 22);
+        let (mut supplement, mut pktmon) = (vec!["s2", "s1"], vec!["p3", "p2", "p1"]);
+        let mut turns = Turns::default();
+        let mut take = || turns.take(|| supplement.pop(), |_| Ok(pktmon.pop()));
+        let order: Vec<_> = std::iter::from_fn(|| take().unwrap()).collect();
+        assert_eq!(order, ["p1", "s1", "p2", "s2", "p3"]);
     }
 
     #[test]

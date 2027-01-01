@@ -1541,6 +1541,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&base_opts.out).unwrap(), "keep-me");
 
         // Failed write: nonexistent parent directory
+        let mut b = europe_session(7, 0x2222_3333_4444_5555);
         let missing_dir_opts = Options {
             out: scratch.0.join("missing-subdir").join("export.json"),
             ..base_opts.clone()
@@ -1562,6 +1563,7 @@ mod tests {
             out: ro_path.clone(),
             ..base_opts.clone()
         };
+        let mut b = europe_session(7, 0x2222_3333_4444_5555);
         let ro_res = run_source(
             &ro_opts,
             ScriptedSource::new(b.complete_polls(Some(777), 100, 55)),

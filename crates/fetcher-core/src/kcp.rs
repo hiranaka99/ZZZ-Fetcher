@@ -32,7 +32,8 @@ const MAX_CONNECTIONS: usize = 64;
 /// can split into 256 segments. A login being received is never the largest.
 const MAX_UNPROTECTED_BYTES: usize = 32 * 1024 * 1024;
 // PktMon can deliver the game's ACK before the incoming packet it acknowledges.
-// Only wait on holes, never on a contiguous message.
+// Only wait on holes, which may also be before the first segment, never on a
+// contiguous message.
 pub(crate) const REORDER_WINDOW: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
@@ -52,6 +53,8 @@ struct Stream {
     rcv_nxt: u32,
     rcv_nxt_known: bool,
     last_delivered: Option<u32>,
+    /// When the first segment arrived, while earlier ones may still follow.
+    starting: Option<Instant>,
     peer_una: Option<u32>,
     recovered_gaps: u64,
     discarded_fragments: u64,
@@ -60,6 +63,21 @@ struct Stream {
 impl Stream {
     fn buffered(&self) -> usize {
         self.rcv_buf.len() + self.rcv_queue.len()
+    }
+
+    fn overflows(&self) -> bool {
+        self.rcv_buf.len() > MAX_RCV_BUF || self.bytes > MAX_RCV_BYTES
+    }
+
+    /// Whether to wait for segments before the first one seen. The capture has
+    /// several sources, and the one that delivers first may have missed the
+    /// beginning of the login. Nothing comes before segment 0.
+    fn may_start_earlier(&self, now: Instant) -> bool {
+        self.starting
+            .is_some_and(|at| now.saturating_duration_since(at) < REORDER_WINDOW)
+            && self.rcv_queue.front().is_some_and(|first| first.sn != 0)
+            && self.rcv_queue.len() <= MAX_RCV_BUF
+            && !self.overflows()
     }
 }
 
@@ -327,6 +345,7 @@ fn push_segment(stream: &mut Stream, segment: Segment) {
     if !stream.rcv_nxt_known {
         stream.rcv_nxt = sn;
         stream.rcv_nxt_known = true;
+        stream.starting = Some(segment.received_at);
     }
 
     let diff = sn.wrapping_sub(stream.rcv_nxt).cast_signed();
@@ -356,6 +375,10 @@ fn drain_available(
     now: Instant,
     events: &mut Vec<KcpEvent>,
 ) {
+    if stream.may_start_earlier(now) {
+        return;
+    }
+    stream.starting = None;
     loop {
         while let Some(payload) = pop_message(stream) {
             events.push(KcpEvent::Message {
@@ -371,7 +394,7 @@ fn drain_available(
         else {
             break;
         };
-        let overflow = stream.rcv_buf.len() > MAX_RCV_BUF || stream.bytes > MAX_RCV_BYTES;
+        let overflow = stream.overflows();
         if !overflow && now.duration_since(oldest.received_at) < REORDER_WINDOW {
             break;
         }
@@ -560,7 +583,14 @@ mod tests {
 
     impl KcpStreams {
         fn receive_payloads(&mut self, data: &[u8], direction: Direction) -> Vec<Vec<u8>> {
-            self.receive(data, direction)
+            let mut events = self.receive(data, direction);
+            // Most tests start at a segment other than 0.
+            for known in self.connections.values_mut() {
+                known.incoming.starting = None;
+                known.outgoing.starting = None;
+            }
+            events.extend(self.drain(Instant::now()));
+            events
                 .into_iter()
                 .filter_map(|event| match event {
                     KcpEvent::Message { payload, .. } => Some(payload),
@@ -699,6 +729,31 @@ mod tests {
     }
 
     #[test]
+    fn a_login_waits_for_the_segments_before_the_first_one_seen() {
+        for start in [0, 1, 700] {
+            let segment = |number: u8| push(CONN_A, start + u32::from(number), 0, &[number]);
+            let mut kcp = KcpStreams::new();
+            let mut events = Vec::new();
+            for number in [2, 1, 2, 0, 1, 3] {
+                events.extend(kcp.receive(&segment(number), Direction::Incoming));
+            }
+            // Nothing can come before segment 0, so that one ends the wait.
+            assert_eq!(events.len(), if start == 0 { 4 } else { 0 });
+            events.extend(kcp.drain(Instant::now() + REORDER_WINDOW));
+            let payloads: Vec<_> = events
+                .iter()
+                .map(|event| match event {
+                    KcpEvent::Message { payload, .. } => payload[0],
+                    KcpEvent::Gap { .. } => panic!("there is no gap"),
+                })
+                .collect();
+            assert_eq!(payloads, [0, 1, 2, 3], "{start}");
+            // From then on, messages are not held up.
+            assert_eq!(kcp.receive(&segment(4), Direction::Incoming).len(), 1);
+        }
+    }
+
+    #[test]
     fn invalid_fragment_countdown_drops_only_the_head() {
         let mut kcp = KcpStreams::new();
         let mut datagram = push(CONN_A, 7, 2, b"damaged");
@@ -813,6 +868,7 @@ mod tests {
             &push(CONN_A, u32::MAX - 1, 0, b"login"),
             Direction::Incoming,
         );
+        assert_eq!(kcp.drain(Instant::now() + REORDER_WINDOW).len(), 1);
         assert!(
             kcp.receive(&ack(CONN_A, 0, 1), Direction::Outgoing)
                 .is_empty()
