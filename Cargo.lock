@@ -1258,6 +1258,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fetcher-capture"
+version = "0.1.0"
+dependencies = [
+ "fetcher-core",
+ "libloading",
+ "pktmon",
+ "tracing",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "fetcher-core"
 version = "0.1.0"
 dependencies = [
@@ -5008,12 +5019,11 @@ dependencies = [
  "ctrlc",
  "eframe",
  "embed-resource",
+ "fetcher-capture",
  "fetcher-core",
  "fetcher-export",
  "fetcher-history",
- "libloading",
  "live-import-contract",
- "pktmon",
  "png",
  "protocol-pair",
  "rfd",

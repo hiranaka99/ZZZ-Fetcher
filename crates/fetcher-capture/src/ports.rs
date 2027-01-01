@@ -30,8 +30,9 @@ pub(super) struct Ports {
 }
 
 impl Ports {
-    /// `program` is the file name of the game's executable.
-    pub(super) fn list(program: &str) -> io::Result<Self> {
+    /// `program` is the file name of the game's executable. It counts in this
+    /// Windows session, or in any.
+    pub(super) fn list(program: &str, session: Option<u32>) -> io::Result<Self> {
         let v4 = udp_owners(AF_INET, |row: MIB_UDPROW_OWNER_PID| {
             (row.dwLocalPort, row.dwOwningPid)
         })?;
@@ -42,21 +43,13 @@ impl Ports {
             .into_iter()
             .map(|process| (process.id, process))
             .collect();
-        // The player's session. An administrator prompt keeps it, also when
-        // another account approves it. Session 0 has no player: Fetcher was
-        // started by a service or a scheduled task there, so any session's
-        // game counts.
-        let session = processes
-            .get(&std::process::id())
-            .map(|own| own.session)
-            .ok_or(io::ErrorKind::NotFound)?;
         Ok(Self {
             v4: holders(program, v4, &processes, session),
             v6: holders(program, v6, &processes, session),
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutil"))]
     pub(super) fn of(v4: impl IntoIterator<Item = (u16, Owner)>) -> Self {
         Self {
             v4: v4.into_iter().collect(),
@@ -78,14 +71,14 @@ fn holders(
     program: &str,
     sockets: Vec<(u16, u32)>,
     processes: &HashMap<u32, Process>,
-    session: u32,
+    session: Option<u32>,
 ) -> HashMap<u16, Owner> {
     let mut holders = HashMap::new();
     for (port, id) in sockets {
         let owner = match processes.get(&id) {
             Some(process)
                 if process.name.eq_ignore_ascii_case(program)
-                    && (session == 0 || process.session == session) =>
+                    && session.is_none_or(|session| process.session == session) =>
             {
                 Owner::Game
             }
@@ -172,18 +165,21 @@ mod tests {
         let program = me().to_uppercase();
         let (_v6, v6) = open(V6);
         let (socket, v4) = open(V4);
-        let ports = Ports::list(&program).unwrap();
+        let ports = Ports::list(&program, None).unwrap();
         assert_eq!(ports.owner(V4, v4), &Owner::Game);
         assert_eq!(ports.owner(V6, v6), &Owner::Game);
         drop(socket);
-        assert_ne!(Ports::list(&program).unwrap().owner(V4, v4), &Owner::Game);
+        assert_ne!(
+            Ports::list(&program, None).unwrap().owner(V4, v4),
+            &Owner::Game
+        );
     }
 
     // Such as a browser, which contacts any server a web page names.
     #[test]
     fn another_programs_port_is_not_the_games() {
         let (_socket, port) = open(V4);
-        let ports = Ports::list("ZenlessZoneZero.exe").unwrap();
+        let ports = Ports::list(crate::GAME_EXE, None).unwrap();
         assert_eq!(ports.owner(V4, port), &Owner::Other(me()));
     }
 
@@ -210,14 +206,14 @@ mod tests {
             ]
         };
         let browser = Owner::Other("browser.exe".into());
-        let listed = holders("game.exe", sockets(), &processes, 1);
+        let listed = holders("game.exe", sockets(), &processes, Some(1));
         assert_eq!(listed[&10], Owner::Game);
         assert_eq!(listed[&20], Owner::Other("Game.exe".into()));
         assert_eq!(listed[&30], browser);
         assert_eq!(listed[&40], browser);
         assert_eq!(listed[&50], Owner::Other(String::new()));
-        // Fetcher runs as a scheduled task without a desktop.
-        let listed = holders("game.exe", sockets(), &processes, 0);
+        // Without a session, as for a scheduled task.
+        let listed = holders("game.exe", sockets(), &processes, None);
         assert_eq!(listed[&20], Owner::Game);
         assert_eq!(listed[&40], browser);
     }

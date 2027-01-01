@@ -9,8 +9,9 @@
 //!
 //! Only replies are passed on. An outgoing packet from here could acknowledge
 //! one that PktMon has yet to deliver.
-use super::filter::{Packet, local_addresses};
-use crate::frame::{FrameKind, GAME_PORT};
+use crate::filter::local_addresses;
+use crate::source::Seen;
+use fetcher_core::frame::{FrameKind, GAME_PORT};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
@@ -31,7 +32,7 @@ use windows_sys::Win32::Networking::WinSock::{
 const SOCKET_BUFFER: i32 = 8 * 1024 * 1024;
 /// Far above what the game's server sends.
 const MAX_PACKET: usize = 16 * 1024;
-/// Packets waiting to be decoded, 4 MiB at most. Any beyond it wait in their
+/// Packets waiting for the filter, 4 MiB at most. Any beyond it wait in their
 /// socket's buffer.
 const WAITING: usize = 256;
 /// How often to look for addresses that came or went, as with a VPN.
@@ -77,8 +78,9 @@ impl Raw {
     }
 
     /// The next waiting packet. Never blocks.
-    pub(super) fn poll(&mut self) -> Option<Packet> {
-        Packet::parse(FrameKind::Ip, &self.packets.try_recv().ok()?)
+    pub(super) fn poll(&mut self) -> Option<Seen> {
+        let packet = self.packets.try_recv().ok()?;
+        Some(Seen::supplement(FrameKind::Ip, packet))
     }
 }
 
@@ -385,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reader_waiting_for_the_decoder_ends_with_it() {
+    fn a_reader_waiting_for_the_filter_ends_with_it() {
         let (sender, packets) = sync_channel(1);
         let socket = silent(PC).unwrap();
         let to = socket.local_addr().unwrap();

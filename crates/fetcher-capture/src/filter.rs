@@ -13,10 +13,12 @@
 //!
 //! This does not stop someone on the local network who also forges the
 //! addresses in their packets.
-use super::TimedDatagram;
-use super::ports::{Owner, Ports};
-use super::servers::{Server, Servers};
-use crate::frame::{self, Direction, FrameKind};
+use crate::ports::{Owner, Ports};
+use crate::processes::processes;
+use crate::servers::{Server, Servers};
+use crate::source::Seen;
+use crate::{GAME_EXE, Packet, Session};
+use fetcher_core::frame::{self, Direction};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::IpAddr;
@@ -44,51 +46,46 @@ const MAX_WAITING: usize = 32 * 1024 * 1024;
 const MAX_WAITING_UNKNOWN: usize = MAX_WAITING / 4 * 3;
 const MAX_WAITING_BUSY: usize = MAX_WAITING / 2;
 const FEW: usize = 8;
-/// What a waiting packet takes up besides its payload, rounded up.
+/// What a waiting packet takes up besides its bytes, rounded up.
 const OVERHEAD: usize = 256;
 /// Other programs named in the log.
 const MAX_NAMED: usize = 5;
 
-/// A packet from or to the game server's port, not yet known to be the game's.
-#[derive(Debug)]
-pub(super) struct Packet {
-    pub from: IpAddr,
-    pub to: IpAddr,
-    pub local_port: u16,
-    pub datagram: TimedDatagram,
-    /// Shows whom the game writes to, but another copy of it gets decoded.
-    pub evidence_only: bool,
+/// A packet from or to the game server's port, with what decides on it.
+struct Parsed {
+    from: IpAddr,
+    to: IpAddr,
+    direction: Direction,
+    local_port: u16,
+    seen: Seen,
 }
 
-impl Packet {
+impl Parsed {
     /// None for other traffic and for packets without an IP header, whose
     /// sender is unknown. A network adapter always reports one.
-    pub(super) fn parse(kind: FrameKind, bytes: &[u8]) -> Option<Self> {
-        let datagram = frame::from_captured(kind, bytes)?;
-        let (from, to) = frame::captured_addresses(kind, bytes)?;
+    fn new(seen: Seen) -> Option<Self> {
+        let Packet { kind, bytes, .. } = &seen.packet;
+        let datagram = frame::from_captured(*kind, bytes)?;
+        let (from, to) = frame::captured_addresses(*kind, bytes)?;
         Some(Self {
             from,
             to,
+            direction: datagram.direction,
             local_port: datagram.local_port,
-            datagram: TimedDatagram {
-                direction: datagram.direction,
-                timestamp: chrono::Utc::now().timestamp(),
-                payload: datagram.payload,
-            },
-            evidence_only: false,
+            seen,
         })
     }
 
     /// The address on this PC's side, if the packet is this PC's at all.
     fn own(&self) -> IpAddr {
-        match self.datagram.direction {
+        match self.direction {
             Direction::Outgoing => self.from,
             Direction::Incoming => self.to,
         }
     }
 
     fn server(&self) -> Server {
-        let server = match self.datagram.direction {
+        let server = match self.direction {
             Direction::Outgoing => self.to,
             Direction::Incoming => self.from,
         };
@@ -96,7 +93,7 @@ impl Packet {
     }
 
     fn size(&self) -> usize {
-        self.datagram.payload.len() + OVERHEAD
+        self.seen.packet.bytes.len() + OVERHEAD
     }
 }
 
@@ -110,17 +107,21 @@ struct Player {
 
 type List = Box<dyn FnMut() -> io::Result<Player>>;
 
-pub(super) struct GameFilter {
+/// Decides which packets are the game's.
+pub struct GameFilter {
     list: List,
+    /// Packets can arrive a second after they were sent, so the last ones of a
+    /// port count even if the game has closed it since.
+    late: bool,
     player: Player,
     /// When Windows last answered, and when it was last asked.
     listed: Option<Instant>,
     asked: Option<Instant>,
     /// With when each arrived.
-    waiting: VecDeque<(Instant, Packet)>,
+    waiting: VecDeque<(Instant, Parsed)>,
     waiting_bytes: usize,
     waiting_ports: HashMap<u16, usize>,
-    /// Packets the current list vouched for that found no room.
+    /// Packets the current list vouched for that found no room, in total.
     lost: u64,
     servers: Servers,
     named: HashSet<String>,
@@ -128,19 +129,43 @@ pub(super) struct GameFilter {
 }
 
 impl GameFilter {
-    pub(super) fn new(program: &str) -> Self {
-        let program = program.to_owned();
-        Self::with(Box::new(move || {
-            Ok(Player {
-                ports: Ports::list(&program)?,
-                addresses: local_addresses()?,
-            })
-        }))
+    /// `late` if the capture can deliver packets a second after they were sent.
+    pub(crate) fn new(session: Session, late: bool) -> io::Result<Self> {
+        let session = resolve(session)?;
+        Ok(Self::with(
+            late,
+            Box::new(move || {
+                Ok(Player {
+                    ports: Ports::list(GAME_EXE, session)?,
+                    addresses: local_addresses()?,
+                })
+            }),
+        ))
     }
 
-    fn with(list: List) -> Self {
+    /// For a PC with these addresses, on which the game holds these ports.
+    #[cfg(any(test, feature = "testutil"))]
+    pub fn with_ports(
+        ports: impl IntoIterator<Item = u16>,
+        addresses: impl IntoIterator<Item = IpAddr>,
+    ) -> Self {
+        let ports: Vec<_> = ports.into_iter().map(|port| (port, Owner::Game)).collect();
+        let addresses: HashSet<_> = addresses.into_iter().collect();
+        Self::with(
+            false,
+            Box::new(move || {
+                Ok(Player {
+                    ports: Ports::of(ports.clone()),
+                    addresses: addresses.clone(),
+                })
+            }),
+        )
+    }
+
+    fn with(late: bool, list: List) -> Self {
         Self {
             list,
+            late,
             player: Player::default(),
             listed: None,
             asked: None,
@@ -154,9 +179,17 @@ impl GameFilter {
         }
     }
 
-    /// Takes a packet and returns the datagrams that may be decoded now. Those
-    /// of the same port stay in order.
-    pub(super) fn admit(&mut self, packet: Packet, now: Instant) -> Vec<TimedDatagram> {
+    /// Takes a packet of PktMon and returns those that may be decoded now.
+    /// Packets of the same port stay in order.
+    pub fn admit(&mut self, packet: Packet, now: Instant) -> Vec<Packet> {
+        let supplement = false;
+        self.judge(Seen { packet, supplement }, now)
+    }
+
+    pub(crate) fn judge(&mut self, seen: Seen, now: Instant) -> Vec<Packet> {
+        let Some(packet) = Parsed::new(seen) else {
+            return self.settled(now);
+        };
         let mut admitted = Vec::new();
         let vouched = since(self.listed, now) < REFRESH && self.is_the_games(&packet, now);
         if vouched && !self.waiting_ports.contains_key(&packet.local_port) {
@@ -169,12 +202,12 @@ impl GameFilter {
     }
 
     /// Whether packets wait for [`Self::settled`].
-    pub(super) fn is_waiting(&self) -> bool {
+    pub(crate) fn is_waiting(&self) -> bool {
         !self.waiting.is_empty()
     }
 
     /// Decides on what waits, unless Windows was asked just before.
-    pub(super) fn settled(&mut self, now: Instant) -> Vec<TimedDatagram> {
+    pub fn settled(&mut self, now: Instant) -> Vec<Packet> {
         if self.waiting.is_empty() || since(self.asked, now) < GAP {
             return Vec::new();
         }
@@ -194,7 +227,11 @@ impl GameFilter {
         self.listed = Some(now);
         let ports = &self.player.ports;
         self.servers
-            .retain(|(port, server)| !matches!(ports.owner(server, port), Owner::Other(_)));
+            .retain(|(port, server)| match ports.owner(server, port) {
+                Owner::Game => true,
+                Owner::Nobody => self.late,
+                Owner::Other(_) => false,
+            });
         self.waiting_bytes = 0;
         self.waiting_ports.clear();
         let mut admitted = Vec::new();
@@ -208,37 +245,36 @@ impl GameFilter {
         admitted
     }
 
-    /// How many of the game's packets found no room since the last call.
-    pub(super) fn take_lost(&mut self) -> u64 {
-        std::mem::take(&mut self.lost)
+    /// How many of the game's packets found no room so far.
+    pub(crate) fn lost(&self) -> u64 {
+        self.lost
     }
 
     /// What the current list says. `at` is when the packet arrived.
-    fn is_the_games(&self, packet: &Packet, at: Instant) -> bool {
+    fn is_the_games(&self, packet: &Parsed, at: Instant) -> bool {
         let own = packet.own();
         self.player.addresses.contains(&own)
             && match self.player.ports.owner(own, packet.local_port) {
                 Owner::Game => true,
-                // The game has closed the port since. Its last packets still count.
-                Owner::Nobody => self.servers.knows(packet.server(), at),
+                Owner::Nobody => self.late && self.servers.knows(packet.server(), at),
                 Owner::Other(_) => false,
             }
     }
 
     /// `at` is when the packet arrived, even if it waited since.
-    fn pass(&mut self, packet: Packet, at: Instant, admitted: &mut Vec<TimedDatagram>) {
+    fn pass(&mut self, packet: Parsed, at: Instant, admitted: &mut Vec<Packet>) {
         let server = packet.server();
-        if packet.datagram.direction == Direction::Incoming {
-            admitted.extend(self.servers.reply(server, packet.datagram, at));
+        if packet.direction == Direction::Incoming {
+            admitted.extend(self.servers.reply(server, packet.seen.packet, at));
             return;
         }
-        if !packet.evidence_only {
-            admitted.push(packet.datagram);
+        if !packet.seen.supplement {
+            admitted.push(packet.seen.packet);
         }
         admitted.extend(self.servers.written(server, at));
     }
 
-    fn wait(&mut self, packet: Packet, vouched: bool, now: Instant) {
+    fn wait(&mut self, packet: Parsed, vouched: bool, now: Instant) {
         let port = packet.local_port;
         let count = self.waiting_ports.get(&port).copied().unwrap_or(0);
         let limit = if vouched {
@@ -274,9 +310,9 @@ impl GameFilter {
     }
 
     /// Logs which other program on this PC a refused packet came from.
-    fn name_sender(&mut self, packet: &Packet) {
+    fn name_sender(&mut self, packet: &Parsed) {
         if self.named.len() == MAX_NAMED
-            || packet.datagram.direction == Direction::Incoming
+            || packet.direction == Direction::Incoming
             || !self.player.addresses.contains(&packet.from)
         {
             return;
@@ -299,12 +335,27 @@ impl GameFilter {
     }
 }
 
+/// The Windows session in which the game counts, or None for any. An
+/// administrator prompt keeps the session, also if another account approves it.
+fn resolve(session: Session) -> io::Result<Option<u32>> {
+    let (id, any) = match session {
+        Session::Own => (std::process::id(), true),
+        Session::Of(process) => (process, false),
+    };
+    let process = processes()?.into_iter().find(|process| process.id == id);
+    match process.ok_or(io::ErrorKind::NotFound)?.session {
+        0 if any => Ok(None),
+        0 => Err(io::ErrorKind::PermissionDenied.into()),
+        session => Ok(Some(session)),
+    }
+}
+
 fn since(at: Option<Instant>, now: Instant) -> Duration {
     at.map_or(Duration::MAX, |at| now.saturating_duration_since(at))
 }
 
 /// Every IPv4 and IPv6 address assigned to this PC.
-pub(super) fn local_addresses() -> io::Result<HashSet<IpAddr>> {
+pub(crate) fn local_addresses() -> io::Result<HashSet<IpAddr>> {
     let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = null_mut();
     // SAFETY: table is writable and receives a buffer that is freed below.
     let status = unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &mut table) };
@@ -332,25 +383,63 @@ pub(super) fn local_addresses() -> io::Result<HashSet<IpAddr>> {
     }
 }
 
+/// Made-up packets between a PC and others.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use fetcher_core::frame::{FrameKind, GAME_PORT};
+
+    pub(crate) const PC: [u8; 4] = [192, 168, 1, 2];
+    pub(crate) const SERVER: [u8; 4] = [203, 0, 113, 5];
+    pub(crate) const NEIGHBOR: [u8; 4] = [192, 168, 1, 66];
+    pub(crate) const GAME: u16 = 50_000;
+
+    pub(crate) fn packet(from: ([u8; 4], u16), to: ([u8; 4], u16), payload: &[u8]) -> Seen {
+        let length = |header: usize| u16::try_from(payload.len() + header).unwrap();
+        let mut bytes = vec![0x45, 0];
+        bytes.extend(length(28).to_be_bytes());
+        bytes.extend([0, 0, 0, 0, 64, 17, 0, 0]);
+        bytes.extend(from.0);
+        bytes.extend(to.0);
+        for word in [from.1, to.1, length(8), 0] {
+            bytes.extend(word.to_be_bytes());
+        }
+        bytes.extend(payload);
+        Seen {
+            packet: Packet {
+                kind: FrameKind::Ip,
+                bytes,
+                timestamp: 0,
+            },
+            supplement: false,
+        }
+    }
+
+    pub(crate) fn sent(port: u16, payload: &[u8]) -> Seen {
+        packet((PC, port), (SERVER, GAME_PORT), payload)
+    }
+
+    pub(crate) fn reply(from: [u8; 4], port: u16, payload: &[u8]) -> Seen {
+        packet((from, GAME_PORT), (PC, port), payload)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::servers::{MAX_HELD, MAX_SERVERS};
+    use super::testing::*;
     use super::*;
-    use crate::frame::GAME_PORT;
-    use crate::kcp::ConnectionId;
-    use crate::pipeline::{CaptureSessionConfig, Pipeline};
-    use crate::testutil::LiveSessionBuilder;
+    use crate::servers::{MAX_HELD, MAX_SERVERS};
+    use fetcher_core::frame::{FrameKind, GAME_PORT};
+    use fetcher_core::kcp::ConnectionId;
+    use fetcher_core::pipeline::{CaptureSessionConfig, Pipeline};
+    use fetcher_core::testutil::LiveSessionBuilder;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::net::UdpSocket;
     use std::rc::Rc;
 
-    const PC: [u8; 4] = [192, 168, 1, 2];
-    const SERVER: [u8; 4] = [203, 0, 113, 5];
     const NEXT_SERVER: [u8; 4] = [203, 0, 113, 6];
     const WEB_SERVER: [u8; 4] = [198, 51, 100, 9];
-    const NEIGHBOR: [u8; 4] = [192, 168, 1, 66];
-    const GAME: u16 = 50_000;
     const NEXT_GAME: u16 = 50_001;
     const BROWSER: u16 = 60_000;
     const ANCHOR: i64 = 1_766_000_000;
@@ -388,9 +477,9 @@ mod tests {
             self.0.borrow_mut().fails = fails;
         }
 
-        fn filter(&self) -> GameFilter {
+        fn filter(&self, late: bool) -> GameFilter {
             let windows = self.clone();
-            GameFilter::with(Box::new(move || {
+            let list = move || {
                 let mut listed = windows.0.borrow_mut();
                 listed.asked += 1;
                 if listed.fails {
@@ -400,7 +489,8 @@ mod tests {
                     ports: Ports::of(listed.ports.clone()),
                     addresses: listed.addresses.iter().map(|&it| it.into()).collect(),
                 })
-            }))
+            };
+            GameFilter::with(late, Box::new(list))
         }
     }
 
@@ -421,20 +511,21 @@ mod tests {
             let windows = Windows::new(&[GAME, NEXT_GAME]);
             windows.open(BROWSER, browser());
             Self {
-                filter: windows.filter(),
+                filter: windows.filter(true),
                 windows,
                 pipeline: Pipeline::new(CaptureSessionConfig::default(), true),
                 now: Instant::now(),
             }
         }
 
-        /// How many datagrams reached the decoder.
-        fn see(&mut self, mut packet: Packet, evidence_only: bool) -> usize {
-            packet.evidence_only = evidence_only;
-            let admitted = self.filter.admit(packet, self.now);
+        /// How many packets reached the decoder.
+        fn see(&mut self, mut seen: Seen, supplement: bool) -> usize {
+            seen.supplement = supplement;
+            let admitted = self.filter.judge(seen, self.now);
             // So that Windows can be asked about the next one.
             self.now += GAP;
-            for datagram in &admitted {
+            for packet in &admitted {
+                let datagram = frame::from_captured(packet.kind, &packet.bytes).unwrap();
                 self.pipeline
                     .feed_datagram(datagram.direction, &datagram.payload, ANCHOR);
             }
@@ -457,20 +548,6 @@ mod tests {
                 snapshot.discs,
             )
         }
-    }
-
-    fn packet(from: ([u8; 4], u16), to: ([u8; 4], u16), payload: &[u8]) -> Packet {
-        let length = |header: usize| u16::try_from(payload.len() + header).unwrap();
-        let mut bytes = vec![0x45, 0];
-        bytes.extend(length(28).to_be_bytes());
-        bytes.extend([0, 0, 0, 0, 64, 17, 0, 0]);
-        bytes.extend(from.0);
-        bytes.extend(to.0);
-        for word in [from.1, to.1, length(8), 0] {
-            bytes.extend(word.to_be_bytes());
-        }
-        bytes.extend(payload);
-        Packet::parse(FrameKind::Ip, &bytes).unwrap()
     }
 
     fn login(conversation: u32) -> LiveSessionBuilder {
@@ -554,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn npcap_copies_of_outgoing_packets_are_evidence_and_not_decoded() {
+    fn other_copies_of_what_the_game_sends_are_evidence_and_not_decoded() {
         let mut pc = Pc::new();
         assert_eq!(pc.receive(SERVER, GAME, b"reply"), 0);
         let hello = packet((PC, GAME), (SERVER, GAME_PORT), b"hello");
@@ -588,7 +665,7 @@ mod tests {
             // All at once, so that none of them expires.
             for port in [id, GAME] {
                 let forged = reply(NEIGHBOR, port, b"forged");
-                assert!(pc.filter.admit(forged, pc.now).is_empty());
+                assert!(pc.filter.judge(forged, pc.now).is_empty());
             }
         }
         assert_eq!(pc.filter.servers.counts().1, MAX_HELD);
@@ -618,15 +695,15 @@ mod tests {
     impl Clock {
         fn new(windows: &Windows) -> Self {
             Self {
-                filter: windows.filter(),
+                filter: windows.filter(false),
                 start: Instant::now(),
             }
         }
 
-        fn admit(&mut self, packet: Packet, at: u64) -> Vec<Vec<u8>> {
+        fn admit(&mut self, packet: Seen, at: u64) -> Vec<Vec<u8>> {
             payloads(
                 self.filter
-                    .admit(packet, self.start + Duration::from_millis(at)),
+                    .judge(packet, self.start + Duration::from_millis(at)),
             )
         }
 
@@ -635,16 +712,9 @@ mod tests {
         }
     }
 
-    fn payloads(datagrams: Vec<TimedDatagram>) -> Vec<Vec<u8>> {
-        datagrams.into_iter().map(|it| it.payload).collect()
-    }
-
-    fn sent(port: u16, payload: &[u8]) -> Packet {
-        packet((PC, port), (SERVER, GAME_PORT), payload)
-    }
-
-    fn reply(from: [u8; 4], port: u16, payload: &[u8]) -> Packet {
-        packet((from, GAME_PORT), (PC, port), payload)
+    fn payloads(packets: Vec<Packet>) -> Vec<Vec<u8>> {
+        let payload = |packet: Packet| packet.bytes[28..].to_vec();
+        packets.into_iter().map(payload).collect()
     }
 
     #[test]
@@ -750,13 +820,12 @@ mod tests {
         for payload in &replies {
             assert!(clock.admit(reply(SERVER, GAME, payload), 2).is_empty());
         }
-        assert_eq!(clock.filter.take_lost(), 0);
+        assert_eq!(clock.filter.lost(), 0);
         // Only the game's own traffic can fill the rest, and that is reported.
         for _ in 0..10_000 {
             clock.admit(reply(SERVER, GAME, &[7; 1200]), 3);
         }
-        assert!(clock.filter.take_lost() > 0);
-        assert_eq!(clock.filter.take_lost(), 0);
+        assert!(clock.filter.lost() > 0);
         assert!(clock.settled(50).starts_with(&replies));
     }
 
@@ -810,6 +879,46 @@ mod tests {
         // The server was last written to when that packet arrived.
         assert_eq!(clock.admit(reply(SERVER, GAME, b"a"), 30_999), [b"a"]);
         assert!(clock.admit(reply(SERVER, GAME, b"b"), 31_000).is_empty());
+    }
+
+    #[test]
+    fn a_closed_port_counts_only_where_packets_arrive_late() {
+        for late in [false, true] {
+            let windows = Windows::new(&[GAME]);
+            let mut clock = Clock::new(&windows);
+            clock.filter.late = late;
+            assert_eq!(clock.admit(sent(GAME, b"1"), 0), [b"1"]);
+            windows.close(GAME);
+            let last = clock.admit(reply(SERVER, GAME, b"2"), 1000);
+            assert_eq!(last.len(), usize::from(late));
+        }
+    }
+
+    #[test]
+    fn packets_without_an_ip_header_belong_to_nobody() {
+        let mut clock = Clock::new(&Windows::new(&[GAME]));
+        let mut udp = sent(GAME, b"hello");
+        udp.packet.kind = FrameKind::Udp;
+        udp.packet.bytes.drain(..20);
+        assert!(clock.admit(udp, 0).is_empty() && !clock.filter.is_waiting());
+    }
+
+    #[test]
+    fn the_services_session_has_no_player() {
+        let own = std::process::id();
+        let session = processes()
+            .unwrap()
+            .into_iter()
+            .find(|process| process.id == own)
+            .unwrap()
+            .session;
+        // Hosted CI runs in session 0.
+        let player = (session != 0).then_some(session);
+        assert_eq!(resolve(Session::Own).unwrap(), player);
+        assert_eq!(resolve(Session::Of(own)).ok().flatten(), player);
+        // Windows' own process.
+        let refused = resolve(Session::Of(4)).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

@@ -1,21 +1,11 @@
 //! Datagram sources: live capture yields timestamped datagrams, and a
 //! recording saves them as they pass.
 use crate::frame;
-use std::collections::VecDeque;
+use fetcher_capture::{Capture, Loss, Options, Session};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-mod filter;
-mod npcap;
-mod ports;
-mod processes;
-mod raw;
-mod servers;
-
-use filter::{GameFilter, Packet};
-
-/// The game client's executable, the same in every region.
-pub const GAME_EXE: &str = "ZenlessZoneZero.exe";
+pub use fetcher_capture::GAME_EXE;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -61,181 +51,84 @@ pub trait DatagramSource {
     fn finish(&mut self) -> Result<(), CaptureError>;
 }
 
-fn from_pktmon(payload: &pktmon::PacketPayload) -> Option<Packet> {
-    use frame::FrameKind;
-    use pktmon::PacketPayload;
-    let (kind, bytes) = match payload {
-        PacketPayload::Ethernet(bytes) => (FrameKind::Ethernet, bytes),
-        PacketPayload::IP(bytes) => (FrameKind::Ip, bytes),
-        PacketPayload::UDP(bytes) | PacketPayload::L4Payload(bytes) => (FrameKind::Udp, bytes),
-        PacketPayload::Unknown(bytes) => (FrameKind::Unknown, bytes),
-        _ => return None,
-    };
-    Packet::parse(kind, bytes)
-}
-
-/// Other copies of what the server sends, for the packets PktMon misses.
-struct Supplements {
-    raw: Option<raw::Raw>,
-    npcap: Option<npcap::Supplement>,
-}
-impl Supplements {
-    fn open() -> Self {
-        let raw = raw::Raw::open()
-            .inspect_err(|error| tracing::warn!("raw sockets are unavailable: {error}"));
-        Self {
-            raw: raw.ok(),
-            npcap: npcap::Supplement::open(),
-        }
-    }
-
-    fn any(&self) -> bool {
-        self.raw.is_some() || self.npcap.is_some()
-    }
-
-    fn poll(&mut self) -> Option<Packet> {
-        let npcap = self.npcap.as_mut().and_then(npcap::Supplement::poll);
-        npcap.or_else(|| self.raw.as_mut()?.poll())
-    }
-
-    fn close(&mut self) {
-        self.raw = None;
-        self.npcap = None;
-    }
-}
+/// How long to wait for a packet before the run does its other work.
+const WAIT: Duration = Duration::from_millis(250);
 
 pub struct LiveSource {
-    capture: pktmon::Capture,
-    supplements: Supplements,
-    pending: Option<Packet>,
-    filter: GameFilter,
-    ready: VecDeque<TimedDatagram>,
-    logged_loss: pktmon::CaptureLoss,
-    reported_loss: pktmon::CaptureLoss,
+    capture: Capture,
+    logged_loss: Loss,
+    reported_loss: Loss,
     loss_warning_at: Option<Instant>,
 }
 impl LiveSource {
     pub fn open() -> Result<Self, CaptureError> {
-        use pktmon::filter::{PktMonFilter, TransportProtocol};
-        let mut capture = pktmon::Capture::new_network_interfaces().map_err(|e| {
+        let capture = Capture::open(Options {
+            session: Session::Own,
+            compatibility: true,
+            npcap: true,
+        })
+        .map_err(|e| {
             CaptureError::Backend(format!("PktMon init failed; run as administrator: {e}"))
         })?;
-        capture
-            .add_filter(PktMonFilter {
-                name: "ZZZ game UDP".into(),
-                transport_protocol: Some(TransportProtocol::UDP),
-                port: pktmon::filter::OptionPair::Some(frame::GAME_PORT),
-                ..Default::default()
-            })
-            .map_err(|e| CaptureError::Backend(e.to_string()))?;
-        let supplements = Supplements::open();
-        capture
-            .start()
-            .map_err(|e| CaptureError::Backend(e.to_string()))?;
         tracing::info!(
             "capturing the traffic of {GAME_EXE} on UDP port {} -- log into the game (inventory arrives during login without opening screens)",
             frame::GAME_PORT
         );
-        tracing::info!(
-            "PktMon sources: {}",
-            if capture.network_interfaces_only() {
-                "network interfaces only"
-            } else {
-                "all components (compatibility fallback)"
-            }
-        );
         Ok(Self {
             capture,
-            supplements,
-            pending: None,
-            filter: GameFilter::new(GAME_EXE),
-            ready: VecDeque::new(),
-            logged_loss: pktmon::CaptureLoss::default(),
-            reported_loss: pktmon::CaptureLoss::default(),
+            logged_loss: Loss::default(),
+            reported_loss: Loss::default(),
             loss_warning_at: None,
         })
     }
 }
 impl DatagramSource for LiveSource {
     fn poll(&mut self) -> Result<Poll, CaptureError> {
-        if let Some(loss) = self.capture.loss()
-            && loss != self.logged_loss
+        let loss = self.capture.loss();
+        if loss != self.logged_loss
             && self
                 .loss_warning_at
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
         {
-            tracing::warn!(
-                "PktMon capture buffer loss: {} missed reads / {} missed writes; a fresh login may be needed",
-                loss.missed_reads,
-                loss.missed_writes
-            );
+            tracing::warn!("{}; a fresh login may be needed", describe(loss));
             self.logged_loss = loss;
             self.loss_warning_at = Some(Instant::now());
         }
-        if let Some(datagram) = self.ready.pop_front() {
-            return Ok(Poll::Datagram(datagram));
-        }
-        // Alternate during bursts so neither source can starve the other.
-        // KCP suppresses duplicate segments using the connection and sequence.
-        let packet = if let Some(pending) = self.pending.take() {
-            Some(pending)
-        } else {
-            self.pending = self.supplements.poll();
-            let timeout = if self.pending.is_some() {
-                Duration::ZERO
-            } else if self.filter.is_waiting() {
-                Duration::from_millis(10)
-            } else if self.supplements.any() {
-                Duration::from_millis(25)
-            } else {
-                Duration::from_millis(250)
-            };
-            match self.capture.next_packet_timeout(timeout) {
-                Ok(packet) => from_pktmon(&packet.payload),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => self.pending.take(),
-                Err(e) => return Err(CaptureError::Backend(e.to_string())),
-            }
-        };
-        let now = Instant::now();
-        self.ready.extend(match packet {
-            Some(packet) => self.filter.admit(packet, now),
-            None => self.filter.settled(now),
-        });
-        Ok(self.ready.pop_front().map_or(Poll::Idle, Poll::Datagram))
+        let packet = self
+            .capture
+            .poll(WAIT)
+            .map_err(|e| CaptureError::Backend(e.to_string()))?;
+        Ok(packet
+            .and_then(|packet| {
+                let datagram = frame::from_captured(packet.kind, &packet.bytes)?;
+                Some(Poll::Datagram(TimedDatagram {
+                    direction: datagram.direction,
+                    timestamp: packet.timestamp,
+                    payload: datagram.payload,
+                }))
+            })
+            .unwrap_or(Poll::Idle))
     }
     fn take_capture_loss(&mut self) -> Option<String> {
-        let lost = self.filter.take_lost();
-        if lost > 0 {
-            tracing::warn!("too much traffic on the game's port: {lost} of its packets lost");
-            return Some(format!("too much other traffic: {lost} missed packets"));
-        }
-        let loss = self.capture.loss()?;
+        let loss = self.capture.loss();
         if loss == self.reported_loss {
             return None;
         }
         self.reported_loss = loss;
-        Some(format!(
-            "PktMon capture buffer loss: {} missed reads / {} missed writes",
-            loss.missed_reads, loss.missed_writes
-        ))
+        Some(describe(loss))
     }
     fn finish(&mut self) -> Result<(), CaptureError> {
-        self.supplements.close();
-        let stopped = self
-            .capture
+        self.capture
             .stop()
-            .map_err(|e| CaptureError::Backend(e.to_string()));
-        if let Some(loss) = self.capture.loss() {
-            tracing::info!(
-                "PktMon buffer loss total: {} missed reads / {} missed writes",
-                loss.missed_reads,
-                loss.missed_writes
-            );
-        } else {
-            tracing::info!("PktMon buffer loss counters unavailable on the legacy backend");
-        }
-        stopped
+            .map_err(|e| CaptureError::Backend(e.to_string()))
     }
+}
+
+fn describe(loss: Loss) -> String {
+    format!(
+        "capture buffer loss: {} missed reads / {} missed writes",
+        loss.reads, loss.writes
+    )
 }
 
 /// Saves every datagram it passes on as one JSON line of a recording.
@@ -286,38 +179,6 @@ impl<S: DatagramSource, W: Write> DatagramSource for Recording<S, W> {
 mod tests {
     use super::*;
     use crate::testutil::{ScriptedSource, fixture};
-
-    #[test]
-    fn pktmon_payload_types_preserve_direction_and_data() {
-        use pktmon::PacketPayload;
-        let mut udp = [50000u16, frame::GAME_PORT, 15, 0]
-            .map(u16::to_be_bytes)
-            .concat();
-        udp.extend_from_slice(b"payload");
-        let mut ip = vec![0x45, 0, 0, 35, 0, 0, 0, 0, 64, 17, 0, 0];
-        ip.extend_from_slice(&[1, 1, 1, 1, 2, 2, 2, 2]);
-        ip.extend_from_slice(&udp);
-        let mut ethernet = vec![0; 12];
-        ethernet.extend_from_slice(&[0x08, 0x00]);
-        ethernet.extend_from_slice(&ip);
-        for payload in [
-            PacketPayload::Ethernet(ethernet),
-            PacketPayload::IP(ip.clone()),
-            PacketPayload::Unknown(ip),
-        ] {
-            let packet = from_pktmon(&payload).unwrap();
-            assert_eq!(packet.datagram.direction, frame::Direction::Outgoing);
-            assert_eq!(packet.datagram.payload, b"payload");
-        }
-        // Copies without an IP header do not say who sent them.
-        for payload in [
-            PacketPayload::UDP(udp.clone()),
-            PacketPayload::L4Payload(udp.clone()),
-            PacketPayload::TCP(udp),
-        ] {
-            assert!(from_pktmon(&payload).is_none());
-        }
-    }
 
     /// A disk that refuses every write and remembers being flushed.
     struct FullDisk {

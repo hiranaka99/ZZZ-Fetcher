@@ -12,6 +12,8 @@
   longer make Fetcher miss the first packets of a login.
 - Fetcher ignores replies meant for another device that shares this PC's
   connection. It also stops listening to a server the game no longer writes to.
+- If Windows ends the capture, Fetcher now stops and says so instead of waiting
+  for packets that never come.
 - If a login brings no full inventory within 15 seconds, the app now asks you to
   log in again. The game can reconnect without sending it, such as after your PC
   wakes from sleep.

@@ -22,7 +22,7 @@ Fetcher's output is read by [zenless-companion](https://github.com/hiranaka99/ze
 - Live Import: messages, allowed origins, port or protocol ([contract](docs/live-import-contract.md))
 - IDs, names or export rules in `assets/`, which come from a pinned optimizer commit ([refresh steps](assets/README.md))
 - text or docs that describe what the optimizer does
-- `fetcher-core`, `fetcher-export`, `fetcher-history` or the interface-only capture in `vendor/pktmon`, which Companion for Windows builds from a pinned commit of this repository ([ADR 0008](docs/adr/0008-keep-fetcher-portable.md)). It keeps working until the pin moves, so a decoding fix or new game data only reaches it once Companion updates the pin and releases
+- `fetcher-capture`, `fetcher-core`, `fetcher-export`, `fetcher-history` or `vendor/pktmon`, which Companion for Windows builds from a pinned commit of this repository ([ADR 0008](docs/adr/0008-keep-fetcher-portable.md)). It keeps working until the pin moves, so a capture or decoding fix or new game data only reaches it once Companion updates the pin and releases
 
 **Where to look:** `C:\Coding\zenless-companion` is a checkout shared by other sessions. Don't edit it or switch its branch. Run `git fetch origin` there and read `origin/master`. If it is missing, use GitHub.
 

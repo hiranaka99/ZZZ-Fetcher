@@ -1,0 +1,34 @@
+[package]
+name = "fetcher-capture"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Reads the traffic of the game on this PC, and only that, undecoded"
+
+[lints]
+workspace = true
+
+[features]
+# A filter with made-up ports, for the tests of crates that use this one.
+testutil = []
+
+[dependencies]
+fetcher-core = { path = "../fetcher-core" }
+libloading = "0.8"
+pktmon = { version = "0.6.2", path = "../../vendor/pktmon" }
+tracing = "0.1"
+windows-sys = { version = "0.101", features = [
+    "Wdk_System_SystemInformation",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_WindowsProgramming",
+] }
+
+[dev-dependencies]
+fetcher-core = { path = "../fetcher-core", features = ["testutil"] }

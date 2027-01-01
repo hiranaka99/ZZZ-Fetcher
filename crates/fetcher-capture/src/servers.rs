@@ -1,7 +1,7 @@
 //! The servers that the game writes to. Anyone on the same network can send
 //! packets that look like the game server's, so a reply counts only if the
 //! game wrote to its sender.
-use super::TimedDatagram;
+use crate::Packet;
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -26,7 +26,7 @@ pub(super) type Server = (u16, IpAddr);
 pub(super) struct Servers {
     /// With when it was last written to, the latest at the end.
     known: VecDeque<(Instant, Server)>,
-    held: VecDeque<(Instant, Server, TimedDatagram)>,
+    held: VecDeque<(Instant, Server, Packet)>,
 }
 
 impl Servers {
@@ -43,25 +43,20 @@ impl Servers {
     }
 
     /// The reply, if the game wrote to its sender. Otherwise it waits for that.
-    pub(super) fn reply(
-        &mut self,
-        server: Server,
-        datagram: TimedDatagram,
-        at: Instant,
-    ) -> Option<TimedDatagram> {
+    pub(super) fn reply(&mut self, server: Server, packet: Packet, at: Instant) -> Option<Packet> {
         self.expire(server.0, at);
         if self.knows(server, at) {
-            return Some(datagram);
+            return Some(packet);
         }
         if self.held.len() == MAX_HELD {
             self.held.pop_front();
         }
-        self.held.push_back((at, server, datagram));
+        self.held.push_back((at, server, packet));
         None
     }
 
     /// The game wrote to this server. Returns the replies that waited for it.
-    pub(super) fn written(&mut self, server: Server, at: Instant) -> Vec<TimedDatagram> {
+    pub(super) fn written(&mut self, server: Server, at: Instant) -> Vec<Packet> {
         self.expire(server.0, at);
         self.known.retain(|(_, known)| *known != server);
         if self.known.len() == MAX_SERVERS {
@@ -72,7 +67,7 @@ impl Servers {
             .into_iter()
             .partition::<VecDeque<_>, _>(|(_, from, _)| *from == server);
         self.held = held;
-        answers.into_iter().map(|(.., datagram)| datagram).collect()
+        answers.into_iter().map(|(.., packet)| packet).collect()
     }
 
     fn expire(&mut self, port: u16, at: Instant) {
@@ -95,20 +90,20 @@ fn recent(earlier: Instant, at: Instant, limit: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::Direction;
+    use fetcher_core::frame::FrameKind;
 
     const SERVER: Server = (5000, IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 5)));
 
-    fn datagram(number: u8) -> TimedDatagram {
-        TimedDatagram {
-            direction: Direction::Incoming,
+    fn packet(number: u8) -> Packet {
+        Packet {
+            kind: FrameKind::Ip,
+            bytes: vec![number],
             timestamp: 0,
-            payload: vec![number],
         }
     }
 
-    fn numbers(datagrams: impl IntoIterator<Item = TimedDatagram>) -> Vec<u8> {
-        datagrams.into_iter().map(|it| it.payload[0]).collect()
+    fn numbers(packets: impl IntoIterator<Item = Packet>) -> Vec<u8> {
+        packets.into_iter().map(|it| it.bytes[0]).collect()
     }
 
     #[test]
@@ -117,8 +112,8 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         assert!(servers.written(SERVER, at(0)).is_empty());
         assert!(servers.written(SERVER, at(20_000)).is_empty());
-        assert_eq!(numbers(servers.reply(SERVER, datagram(1), at(49_999))), [1]);
-        assert!(servers.reply(SERVER, datagram(2), at(50_000)).is_none());
+        assert_eq!(numbers(servers.reply(SERVER, packet(1), at(49_999))), [1]);
+        assert!(servers.reply(SERVER, packet(2), at(50_000)).is_none());
         assert_eq!(numbers(servers.written(SERVER, at(50_100))), [2]);
     }
 
@@ -126,7 +121,7 @@ mod tests {
     fn another_ports_packet_does_not_expire_an_early_reply() {
         let (mut servers, start) = (Servers::default(), Instant::now());
         let at = |ms| start + Duration::from_millis(ms);
-        assert!(servers.reply(SERVER, datagram(1), at(0)).is_none());
+        assert!(servers.reply(SERVER, packet(1), at(0)).is_none());
         assert!(servers.written((5001, SERVER.1), at(2500)).is_empty());
         // Sent right after the reply, but decided on later.
         assert_eq!(numbers(servers.written(SERVER, at(10))), [1]);

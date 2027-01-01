@@ -12,14 +12,15 @@ use windows_sys::{
 };
 
 #[derive(Debug)]
-pub(super) struct Process {
-    pub(super) id: u32,
-    pub(super) session: u32,
+pub struct Process {
+    pub id: u32,
+    /// The Windows session. Services run in 0, where no player is signed in.
+    pub session: u32,
     /// The executable's file name. Empty if Windows gives none.
-    pub(super) name: String,
+    pub name: String,
 }
 
-pub(super) fn processes() -> io::Result<Vec<Process>> {
+pub fn processes() -> io::Result<Vec<Process>> {
     // This native API may change or disappear. Resolve it at runtime as
     // required by the SDK. No DLL search path or caller input is involved.
     type Query = unsafe extern "system" fn(
