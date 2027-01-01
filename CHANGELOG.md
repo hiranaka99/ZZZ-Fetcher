@@ -8,10 +8,12 @@
   no longer needed for that.
 - A flood of packets on the game's port can no longer fill the memory on
   Windows 11.
-- Other programs that use the game's port, or a VPN that just connected, can no
-  longer make Fetcher miss the first packets of a login.
+- Fetcher no longer misses the first packets of a login because another program
+  uses the game's port or a VPN just connected. Only an extreme flood still can.
 - Fetcher ignores replies meant for another device that shares this PC's
   connection. It also stops listening to a server the game no longer writes to.
+- Fetcher loads Windows Packet Monitor only from Windows' own folder. Before, a
+  file with the same name next to `zzz-fetcher.exe` could run as administrator.
 - If Windows ends the capture, Fetcher now stops and says so instead of waiting
   for packets that never come.
 - If a login brings no full inventory within 15 seconds, the app now asks you to

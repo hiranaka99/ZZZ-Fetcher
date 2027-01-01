@@ -4,7 +4,7 @@ use windows::Win32::Foundation::{GetLastError, HMODULE};
 use windows::Win32::System::LibraryLoader::FreeLibrary;
 use windows::core as win;
 use windows::{
-    Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA},
+    Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExA},
     core::{HRESULT, PCWSTR},
     s,
 };
@@ -293,7 +293,7 @@ pub struct PacketMonitorApi {
 impl PacketMonitorApi {
     pub fn new() -> win::Result<Self> {
         unsafe {
-            let module = LoadLibraryA(s!("PktMonApi.dll"))?;
+            let module = LoadLibraryExA(s!("PktMonApi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
 
             macro_rules! get_proc_address {
                 ($name:expr) => {

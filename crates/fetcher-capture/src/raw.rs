@@ -7,8 +7,10 @@
 //! IPv4 only, and a firewall can hide packets from them, so PktMon stays. They
 //! need no installation, unlike Npcap.
 //!
-//! Only replies are passed on. An outgoing packet from here could acknowledge
-//! one that PktMon has yet to deliver.
+//! What the game sends is only needed where PktMon is late, as on Windows 10:
+//! it shows at once whom the game writes to, so that replies need not wait for
+//! PktMon. It is not decoded, because it could acknowledge a packet that
+//! PktMon has yet to deliver.
 use crate::filter::local_addresses;
 use crate::source::Seen;
 use fetcher_core::frame::{FrameKind, GAME_PORT};
@@ -46,14 +48,16 @@ pub(super) struct Raw {
 }
 
 impl Raw {
-    /// Reads what the game's server sends to any address of this PC. Addresses
-    /// that cannot be read are left to PktMon.
-    pub(super) fn open() -> io::Result<Self> {
+    /// Reads what the game's server sends to any address of this PC, and with
+    /// `outgoing` also what is sent to it. Addresses that cannot be read are
+    /// left to PktMon.
+    pub(super) fn open(outgoing: bool) -> io::Result<Self> {
         start_winsock()?;
         let (sender, packets) = sync_channel(WAITING);
         let (running, stopped) = channel();
         let mut readers = Readers {
             server_port: GAME_PORT,
+            outgoing,
             sender,
             open: open_socket,
             active: HashMap::new(),
@@ -102,6 +106,7 @@ impl Reader {
 
 struct Readers<Open> {
     server_port: u16,
+    outgoing: bool,
     sender: SyncSender<Vec<u8>>,
     open: Open,
     active: HashMap<Ipv4Addr, Reader>,
@@ -128,10 +133,11 @@ impl<Open: FnMut(Ipv4Addr) -> io::Result<UdpSocket>> Readers<Open> {
             };
             let stop = Arc::new(AtomicBool::new(false));
             let reader = Reader(Arc::clone(&stop));
-            let (port, sender) = (self.server_port, self.sender.clone());
+            let (port, outgoing) = (self.server_port, self.outgoing);
+            let sender = self.sender.clone();
             let thread = thread::Builder::new()
                 .name("raw-socket".into())
-                .spawn(move || read(&socket, (address, port), &sender, &stop));
+                .spawn(move || read(&socket, (address, port, outgoing), &sender, &stop));
             if thread.is_ok() {
                 self.active.insert(address, reader);
             }
@@ -141,7 +147,7 @@ impl<Open: FnMut(Ipv4Addr) -> io::Result<UdpSocket>> Readers<Open> {
 
 fn read(
     socket: &UdpSocket,
-    (address, port): (Ipv4Addr, u16),
+    (address, port, outgoing): (Ipv4Addr, u16, bool),
     sender: &SyncSender<Vec<u8>>,
     stop: &AtomicBool,
 ) {
@@ -150,8 +156,8 @@ fn read(
         match socket.recv(&mut buffer) {
             Ok(length) => {
                 // Waits while the queue is full, and fails once Raw is gone.
-                if let Some(reply) = reply(&buffer[..length], address, port)
-                    && sender.send(reply.to_vec()).is_err()
+                if let Some(packet) = wanted(&buffer[..length], address, port, outgoing)
+                    && sender.send(packet.to_vec()).is_err()
                 {
                     return;
                 }
@@ -167,8 +173,8 @@ fn read(
 }
 
 /// The packet, if it is one whole IPv4 UDP datagram from this port to this
-/// address. Everything else on the PC is dropped here.
-fn reply(packet: &[u8], address: Ipv4Addr, port: u16) -> Option<&[u8]> {
+/// address, or with `outgoing` also the other way. Everything else on the PC is dropped here.
+fn wanted(packet: &[u8], address: Ipv4Addr, port: u16, outgoing: bool) -> Option<&[u8]> {
     let word = |bytes: &[u8], at: usize| {
         let bytes = bytes.get(at..at + 2)?;
         Some(u16::from_be_bytes([bytes[0], bytes[1]]))
@@ -183,9 +189,10 @@ fn reply(packet: &[u8], address: Ipv4Addr, port: u16) -> Option<&[u8]> {
         && word(ip, 6)? & 0x3fff == 0
         && (8..=udp.len()).contains(&length)
         && packet.len() <= MAX_PACKET;
-    let wanted =
-        i32::from(ip[9]) == IPPROTO_UDP && ip[16..] == address.octets() && word(udp, 0)? == port;
-    (whole && wanted).then_some(packet)
+    let (from, to) = (&ip[12..16], &ip[16..]);
+    let wanted = (to == address.octets() && word(udp, 0)? == port)
+        || (outgoing && from == address.octets() && word(udp, 2)? == port);
+    (whole && i32::from(ip[9]) == IPPROTO_UDP && wanted).then_some(packet)
 }
 
 fn start_winsock() -> io::Result<()> {
@@ -295,8 +302,8 @@ mod tests {
 
     #[test]
     fn only_replies_from_the_server_port_are_kept() {
-        let passes = |packet: &[u8]| reply(packet, PC, PORT).is_some();
-        assert_eq!(reply(&good(), PC, PORT), Some(&good()[..]));
+        let passes = |packet: &[u8]| wanted(packet, PC, PORT, false).is_some();
+        assert_eq!(wanted(&good(), PC, PORT, false), Some(&good()[..]));
         assert!(passes(&packet((SERVER, PORT), (PC, 50000), 8, 4)));
         assert!(!passes(&packet((SERVER, 443), (PC, 50000), 0, 4)));
         // What the game sends, and what this PC sends from the same port.
@@ -308,14 +315,23 @@ mod tests {
     }
 
     #[test]
+    fn what_the_game_sends_is_kept_where_pktmon_is_late() {
+        let passes = |packet: &[u8]| wanted(packet, PC, PORT, true).is_some();
+        assert!(passes(&good()));
+        assert!(passes(&packet((PC, 50000), (SERVER, PORT), 0, 4)));
+        assert!(!passes(&packet((PC, PORT), (SERVER, 50000), 0, 4)));
+        assert!(!passes(&packet((SERVER, 50000), (PC, PORT), 0, 4)));
+    }
+
+    #[test]
     fn malformed_packets_are_refused() {
         let refused = |at: usize, bytes: &[u8]| {
             let mut bad = good();
             bad[at..at + bytes.len()].copy_from_slice(bytes);
-            assert_eq!(reply(&bad, PC, PORT), None, "{at}: {bytes:x?}");
+            assert_eq!(wanted(&bad, PC, PORT, true), None, "{at}: {bytes:x?}");
         };
         for length in 0..good().len() {
-            assert_eq!(reply(&good()[..length], PC, PORT), None, "{length}");
+            assert_eq!(wanted(&good()[..length], PC, PORT, true), None, "{length}");
         }
         for first in [0x00, 0x44, 0x65, 0x4f] {
             refused(0, &[first]);
@@ -335,11 +351,11 @@ mod tests {
     #[test]
     fn large_packets_are_refused_and_padding_is_cut() {
         let sized = |size: usize| packet((SERVER, PORT), (PC, 50000), 0, size - 28);
-        assert!(reply(&sized(MAX_PACKET), PC, PORT).is_some());
-        assert!(reply(&sized(MAX_PACKET + 1), PC, PORT).is_none());
+        assert!(wanted(&sized(MAX_PACKET), PC, PORT, false).is_some());
+        assert!(wanted(&sized(MAX_PACKET + 1), PC, PORT, false).is_none());
         let mut padded = good();
         padded.extend([0; 14]);
-        assert_eq!(reply(&padded, PC, PORT), Some(&good()[..]));
+        assert_eq!(wanted(&padded, PC, PORT, false), Some(&good()[..]));
     }
 
     /// A socket that stays silent, as one of a removed address does.
@@ -362,6 +378,7 @@ mod tests {
         let (sender, _packets) = sync_channel(1);
         let mut readers = Readers {
             server_port: PORT,
+            outgoing: false,
             sender,
             open: silent,
             active: HashMap::new(),
@@ -393,7 +410,7 @@ mod tests {
         let to = socket.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = Arc::downgrade(&stop);
-        thread::spawn(move || read(&socket, (PC, PORT), &sender, &stop));
+        thread::spawn(move || read(&socket, (PC, PORT, false), &sender, &stop));
         let source = UdpSocket::bind("127.0.0.1:0").unwrap();
         for _ in 0..3 {
             source.send_to(&good(), to).unwrap();
@@ -407,7 +424,7 @@ mod tests {
     // read. That must not stop the capture.
     #[test]
     fn opening_without_rights_leaves_pktmon_alone() {
-        let mut raw = Raw::open().unwrap();
+        let mut raw = Raw::open(false).unwrap();
         while raw.poll().is_some() {}
     }
 }

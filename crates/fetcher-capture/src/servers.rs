@@ -7,8 +7,9 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 /// A reply can be seen before the packet it answers: raw sockets and Npcap
-/// deliver at once, while PktMon on Windows 10 delivers about once a second.
-const HOLD: Duration = Duration::from_secs(2);
+/// deliver at once, while PktMon on Windows 10 can take over two seconds. A
+/// login whose first replies expire before the others is lost.
+const HOLD: Duration = Duration::from_secs(5);
 pub(super) const MAX_HELD: usize = 512;
 /// The game writes to its server all the time, so one dropped here returns.
 pub(super) const MAX_SERVERS: usize = 64;
@@ -122,7 +123,7 @@ mod tests {
         let (mut servers, start) = (Servers::default(), Instant::now());
         let at = |ms| start + Duration::from_millis(ms);
         assert!(servers.reply(SERVER, packet(1), at(0)).is_none());
-        assert!(servers.written((5001, SERVER.1), at(2500)).is_empty());
+        assert!(servers.written((5001, SERVER.1), at(5500)).is_empty());
         // Sent right after the reply, but decided on later.
         assert_eq!(numbers(servers.written(SERVER, at(10))), [1]);
     }

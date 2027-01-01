@@ -89,7 +89,7 @@ impl Desktop {
     /// The game logged in, but sends no inventory. It does not when it
     /// reconnects by itself, such as after the PC slept or a VPN connected.
     fn inventory_delayed(&self) -> bool {
-        self.collecting_since
+        self.awaiting_since
             .is_some_and(|since| self.elapsed.saturating_sub(since) >= INVENTORY_DELAY)
     }
 
@@ -128,8 +128,12 @@ impl Desktop {
                     LiveHealth::WaitingForLogin => {
                         ("Waiting for game login", "Log into the game now.")
                     }
+                    LiveHealth::RecoveringKey | LiveHealth::CollectingInventory
+                        if self.inventory_delayed() =>
+                    {
+                        DELAYED
+                    }
                     LiveHealth::RecoveringKey => ("Reading game login", "Keep the game open."),
-                    LiveHealth::CollectingInventory if self.inventory_delayed() => DELAYED,
                     LiveHealth::CollectingInventory => (
                         "Collecting initial inventory",
                         "You don't need to open any inventory screens.",
@@ -163,8 +167,12 @@ impl Desktop {
                     CaptureStage::WaitingForTraffic | CaptureStage::WaitingForLogin => {
                         ("Ready for game login", "Log into the game now.")
                     }
+                    CaptureStage::RecoveringKey | CaptureStage::CollectingInventory
+                        if self.inventory_delayed() =>
+                    {
+                        DELAYED
+                    }
                     CaptureStage::RecoveringKey => ("Reading game login", "Keep the game open."),
-                    CaptureStage::CollectingInventory if self.inventory_delayed() => DELAYED,
                     CaptureStage::CollectingInventory => (
                         "Collecting inventory",
                         "You don't need to open any inventory screens. Capture stops when everything arrives.",
@@ -1166,6 +1174,7 @@ mod tests {
                 }),
                 ..CaptureSnapshot::default()
             };
+            let reading = at(1, CaptureStage::RecoveringKey, LiveHealth::RecoveringKey);
             let collecting = |session| {
                 at(
                     session,
@@ -1174,7 +1183,7 @@ mod tests {
                 )
             };
             let mut desktop = desktop(live_import);
-            let (progress, _) = desktop.start_test_run(&ctx, collecting(1));
+            let (progress, _) = desktop.start_test_run(&ctx, reading);
             let hint = |desktop: &Desktop| {
                 let guidance = desktop.guidance();
                 assert_eq!(
@@ -1184,12 +1193,17 @@ mod tests {
                 guidance.status == "No full inventory yet"
             };
             let wait = |desktop: &mut Desktop, duration| {
-                desktop.elapsed = desktop.collecting_since.unwrap() + duration;
+                desktop.elapsed = desktop.awaiting_since.unwrap() + duration;
             };
             wait(&mut desktop, INVENTORY_DELAY - Duration::from_millis(1));
             assert!(!hint(&desktop));
             wait(&mut desktop, INVENTORY_DELAY);
             assert!(hint(&desktop));
+            // The key does not start the time again.
+            *progress.lock().unwrap() = collecting(1);
+            let since = desktop.awaiting_since;
+            desktop.poll(&ctx);
+            assert_eq!(desktop.awaiting_since, since);
 
             // Every login gets its own time, and the inventory ends the wait.
             *progress.lock().unwrap() = collecting(2);
@@ -1199,7 +1213,7 @@ mod tests {
             assert!(hint(&desktop));
             *progress.lock().unwrap() = at(2, CaptureStage::Complete, LiveHealth::Live);
             desktop.poll(&ctx);
-            assert!(desktop.collecting_since.is_none() && !hint(&desktop));
+            assert!(desktop.awaiting_since.is_none() && !hint(&desktop));
             desktop.request_stop();
             desktop.poll_to_end(&ctx);
         }

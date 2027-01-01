@@ -39,8 +39,8 @@ const REFRESH: Duration = Duration::from_secs(1);
 const GAP: Duration = Duration::from_millis(50);
 /// How long packets wait at most, such as while Windows gives no answer.
 const PATIENCE: Duration = Duration::from_secs(2);
-/// What may wait. The last quarter is for packets that the current list
-/// vouches for, and the one before it for ports with only a [`FEW`] waiting,
+/// What may wait. The last quarter is for packets that are the game's by the
+/// current list, and the one before it for ports with only a [`FEW`] waiting,
 /// so that busy ones cannot crowd out a login.
 const MAX_WAITING: usize = 32 * 1024 * 1024;
 const MAX_WAITING_UNKNOWN: usize = MAX_WAITING / 4 * 3;
@@ -110,7 +110,7 @@ type List = Box<dyn FnMut() -> io::Result<Player>>;
 /// Decides which packets are the game's.
 pub struct GameFilter {
     list: List,
-    /// Packets can arrive a second after they were sent, so the last ones of a
+    /// Packets can arrive a second or two after they were sent, so the last ones of a
     /// port count even if the game has closed it since.
     late: bool,
     player: Player,
@@ -121,7 +121,7 @@ pub struct GameFilter {
     waiting: VecDeque<(Instant, Parsed)>,
     waiting_bytes: usize,
     waiting_ports: HashMap<u16, usize>,
-    /// Packets the current list vouched for that found no room, in total.
+    /// The game's packets that found no room, in total.
     lost: u64,
     servers: Servers,
     named: HashSet<String>,
@@ -129,7 +129,7 @@ pub struct GameFilter {
 }
 
 impl GameFilter {
-    /// `late` if the capture can deliver packets a second after they were sent.
+    /// `late` if the capture can deliver packets a second or two after they were sent.
     pub(crate) fn new(session: Session, late: bool) -> io::Result<Self> {
         let session = resolve(session)?;
         Ok(Self::with(
@@ -195,7 +195,12 @@ impl GameFilter {
         if vouched && !self.waiting_ports.contains_key(&packet.local_port) {
             self.pass(packet, now, &mut admitted);
         } else {
-            self.wait(packet, vouched, now);
+            // Anyone can send to the game's port, so a stranger's packets
+            // neither get the room kept for the game nor count as lost.
+            let sure = vouched
+                && (packet.direction == Direction::Outgoing
+                    || self.servers.knows(packet.server(), now));
+            self.wait(packet, sure, now);
         }
         admitted.extend(self.settled(now));
         admitted
@@ -212,8 +217,9 @@ impl GameFilter {
             return Vec::new();
         }
         self.asked = Some(now);
+        let asking = Instant::now();
         let list = (self.list)();
-        self.give_up(now);
+        self.give_up(now + asking.elapsed());
         match list {
             Ok(player) => self.player = player,
             Err(error) => {
@@ -271,13 +277,17 @@ impl GameFilter {
         if !packet.seen.supplement {
             admitted.push(packet.seen.packet);
         }
-        admitted.extend(self.servers.written(server, at));
+        // On a port that the game has closed, nothing shows who sent this.
+        let owner = self.player.ports.owner(packet.from, packet.local_port);
+        if matches!(owner, Owner::Game) {
+            admitted.extend(self.servers.written(server, at));
+        }
     }
 
-    fn wait(&mut self, packet: Parsed, vouched: bool, now: Instant) {
+    fn wait(&mut self, packet: Parsed, sure: bool, now: Instant) {
         let port = packet.local_port;
         let count = self.waiting_ports.get(&port).copied().unwrap_or(0);
-        let limit = if vouched {
+        let limit = if sure {
             MAX_WAITING
         } else if count < FEW {
             MAX_WAITING_UNKNOWN
@@ -288,7 +298,7 @@ impl GameFilter {
             self.waiting_ports.insert(port, count + 1);
             self.waiting_bytes += packet.size();
             self.waiting.push_back((now, packet));
-        } else if vouched {
+        } else if sure {
             self.lost += 1;
         }
     }
@@ -620,13 +630,13 @@ mod tests {
         for payload in &packets {
             assert_eq!(pc.receive(SERVER, GAME, payload), 0);
         }
-        // PktMon on Windows 10 delivers up to a second later than Npcap.
-        pc.now += Duration::from_millis(1200);
+        // PktMon on Windows 10 delivers that much later than raw sockets.
+        pc.now += Duration::from_millis(2500);
         assert_eq!(pc.send(GAME, SERVER, b"hello"), 1 + packets.len());
         assert_eq!(pc.session(), (1, true, 1));
         // But a reply is not kept for long.
         pc.receive(NEXT_SERVER, GAME, b"old");
-        pc.now += Duration::from_secs(2);
+        pc.now += Duration::from_secs(5);
         assert_eq!(pc.send(GAME, NEXT_SERVER, b"hello"), 1);
     }
 
@@ -827,6 +837,50 @@ mod tests {
         }
         assert!(clock.filter.lost() > 0);
         assert!(clock.settled(50).starts_with(&replies));
+    }
+
+    #[test]
+    fn a_strangers_replies_are_not_reported_as_lost() {
+        let mut clock = Clock::new(&Windows::new(&[GAME]));
+        assert_eq!(clock.admit(sent(GAME, b"hello"), 0), [b"hello"]);
+        // For another device, so that everything after it waits.
+        let other = packet((SERVER, GAME_PORT), (NEIGHBOR, GAME), b"other");
+        assert!(clock.admit(other, 1).is_empty());
+        for _ in 0..50_000 {
+            let forged = reply(NEIGHBOR, GAME, &[7; 1200]);
+            assert!(clock.admit(forged, 2).is_empty());
+        }
+        assert!(clock.admit(reply(SERVER, GAME, b"real"), 3).is_empty());
+        assert_eq!(clock.settled(50), [b"real"]);
+        assert_eq!(clock.filter.lost(), 0);
+    }
+
+    #[test]
+    fn a_slow_answer_does_not_save_what_waited_too_long() {
+        let windows = Windows::new(&[GAME]);
+        windows.fail(true);
+        let mut clock = Clock::new(&windows);
+        assert!(clock.admit(sent(GAME, b"1"), 0).is_empty());
+        windows.fail(false);
+        let mut list = std::mem::replace(&mut clock.filter.list, Box::new(|| unreachable!()));
+        clock.filter.list = Box::new(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            list()
+        });
+        assert!(clock.settled(1990).is_empty() && !clock.filter.is_waiting());
+    }
+
+    #[test]
+    fn a_closed_port_does_not_keep_its_server_known() {
+        let windows = Windows::new(&[GAME]);
+        let mut clock = Clock::new(&windows);
+        clock.filter.late = true;
+        assert_eq!(clock.admit(sent(GAME, b"1"), 0), [b"1"]);
+        windows.close(GAME);
+        assert_eq!(clock.admit(sent(GAME, b"2"), 20_000), [b"2"]);
+        assert_eq!(clock.admit(reply(SERVER, GAME, b"3"), 29_000), [b"3"]);
+        assert!(clock.admit(reply(SERVER, GAME, b"4"), 31_000).is_empty());
+        assert!(clock.admit(sent(GAME, b"5"), 32_000).is_empty());
     }
 
     #[test]

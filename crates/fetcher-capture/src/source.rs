@@ -15,7 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const BATCH: usize = 256;
 /// How long PktMon is waited for while the other sources may have a packet.
 const SUPPLEMENT_WAIT: Duration = Duration::from_millis(25);
-/// The same while packets wait for the filter's decision.
+/// PktMon's packets in a row while another source has one ready.
+const PKTMON_TURNS: usize = 8;
+/// The same wait while packets wait for the filter's decision.
 const DECISION_WAIT: Duration = Duration::from_millis(10);
 
 /// A packet that may belong to anyone.
@@ -58,7 +60,7 @@ pub(crate) struct Sources {
     pktmon: pktmon::Capture,
     raw: Option<raw::Raw>,
     npcap: Option<npcap::Supplement>,
-    supplement_first: bool,
+    turns: Turns<Seen>,
 }
 
 impl Sources {
@@ -74,7 +76,7 @@ impl Sources {
             port: OptionPair::Some(GAME_PORT),
             ..Default::default()
         })?;
-        let raw = raw::Raw::open()
+        let raw = raw::Raw::open(is_late(&pktmon))
             .inspect_err(|error| tracing::warn!("raw sockets are unavailable: {error}"));
         let npcap = options.npcap.then(npcap::Supplement::open).flatten();
         pktmon.start()?;
@@ -90,14 +92,12 @@ impl Sources {
             pktmon,
             raw: raw.ok(),
             npcap,
-            supplement_first: true,
+            turns: Turns::default(),
         })
     }
 
-    /// Whether PktMon delivers only about once a second, as on Windows 10.
-    /// Only its newer interface counts losses.
     pub(crate) fn late(&self) -> bool {
-        self.pktmon.loss().is_none()
+        is_late(&self.pktmon)
     }
 
     pub(crate) fn stop(&mut self) -> io::Result<()> {
@@ -125,13 +125,12 @@ impl Source for Sources {
         } else {
             timeout
         };
-        take_turns(
-            &mut self.supplement_first,
+        self.turns.take(
             || {
                 let npcap = npcap.as_mut().and_then(npcap::Supplement::poll);
                 npcap.or_else(|| raw.as_mut()?.poll())
             },
-            || next_packet(&self.pktmon, timeout),
+            |wait| next_packet(&self.pktmon, if wait { timeout } else { Duration::ZERO }),
         )
     }
 
@@ -142,6 +141,12 @@ impl Source for Sources {
             writes: loss.missed_writes,
         }
     }
+}
+
+/// Whether PktMon delivers a second or two late, as on Windows 10. Only its
+/// newer interface counts losses.
+fn is_late(pktmon: &pktmon::Capture) -> bool {
+    pktmon.loss().is_none()
 }
 
 fn next_packet(capture: &pktmon::Capture, timeout: Duration) -> io::Result<Option<Seen>> {
@@ -169,21 +174,46 @@ fn from_pktmon(payload: PacketPayload) -> Option<Seen> {
     })
 }
 
-/// Alternates, so that a burst from one cannot hold up the other. Supplements
-/// never wait, so they are asked again once PktMon has. The decoder drops the
-/// second copy of a packet.
-fn take_turns<T>(
-    supplement_first: &mut bool,
-    mut supplement: impl FnMut() -> Option<T>,
-    pktmon: impl FnOnce() -> io::Result<Option<T>>,
-) -> io::Result<Option<T>> {
-    if std::mem::replace(supplement_first, false)
-        && let Some(packet) = supplement()
-    {
-        return Ok(Some(packet));
+/// Whose packet is next. PktMon comes first, because the decoder starts a
+/// connection at the first reply it gets: if a supplement missed that one, its
+/// next would make PktMon's copy look old. But a burst from PktMon must not hold
+/// up the others either. The decoder drops the second copy of a packet.
+struct Turns<T> {
+    /// From a supplement, until PktMon has had its turns.
+    ready: Option<T>,
+    /// How many of PktMon's went before it.
+    passed: usize,
+}
+
+impl<T> Default for Turns<T> {
+    fn default() -> Self {
+        Self {
+            ready: None,
+            passed: 0,
+        }
     }
-    *supplement_first = true;
-    Ok(pktmon()?.or_else(supplement))
+}
+
+impl<T> Turns<T> {
+    /// `supplement` never waits. `pktmon` may only if it is given true, as
+    /// nothing else is ready then.
+    fn take(
+        &mut self,
+        mut supplement: impl FnMut() -> Option<T>,
+        pktmon: impl FnOnce(bool) -> io::Result<Option<T>>,
+    ) -> io::Result<Option<T>> {
+        if self.ready.is_none() {
+            self.ready = supplement();
+        }
+        if self.passed < PKTMON_TURNS
+            && let Some(packet) = pktmon(self.ready.is_none())?
+        {
+            self.passed += usize::from(self.ready.is_some());
+            return Ok(Some(packet));
+        }
+        self.passed = 0;
+        Ok(self.ready.take().or_else(supplement))
+    }
 }
 
 /// A source without the packets that the filter refuses. It filters before
@@ -260,24 +290,49 @@ mod tests {
         assert!(from_pktmon(PacketPayload::TCP(bytes)).is_none());
     }
 
-    #[test]
-    fn neither_source_waits_for_the_other_to_run_dry() {
-        let mut raw = vec!["r3", "r2", "r1"];
-        let mut pktmon = vec!["p1"];
-        let mut first = true;
+    /// What comes out of two sources that hold these packets, until both are
+    /// empty. PktMon may only wait once nothing else is ready.
+    fn order(supplement: &[u32], pktmon: &[u32]) -> Vec<u32> {
+        let mut supplement: VecDeque<_> = supplement.iter().copied().collect();
+        let mut pktmon: VecDeque<_> = pktmon.iter().copied().collect();
+        let mut turns = Turns::default();
         let mut order = Vec::new();
-        while let Some(packet) = take_turns(&mut first, || raw.pop(), || Ok(pktmon.pop())).unwrap()
-        {
-            order.push(packet);
+        loop {
+            let left = supplement.len();
+            let packet = turns.take(
+                || supplement.pop_front(),
+                |wait| {
+                    assert!(!wait || left == 0, "{left} were ready");
+                    Ok(pktmon.pop_front())
+                },
+            );
+            match packet.unwrap() {
+                Some(packet) => order.push(packet),
+                None => return order,
+            }
         }
-        assert_eq!(order, ["r1", "p1", "r2", "r3"]);
+    }
+
+    #[test]
+    fn a_reply_that_only_pktmon_has_comes_before_later_ones() {
+        // The game's own packet is 0, and only PktMon delivers it.
+        assert_eq!(order(&[2, 3], &[0, 1, 2, 3]), [0, 1, 2, 3, 2, 3]);
+    }
+
+    #[test]
+    fn a_burst_from_pktmon_leaves_the_supplements_their_turn() {
+        let burst: Vec<_> = (100..120).collect();
+        let order = order(&[1, 2], &burst);
+        let at = |packet| order.iter().position(|&it| it == packet).unwrap();
+        assert_eq!((at(1), at(2)), (PKTMON_TURNS, 2 * PKTMON_TURNS + 1));
+        assert_eq!(order.len(), 22);
     }
 
     #[test]
     fn a_capture_that_ended_is_reported_while_supplements_go_on() {
-        let mut first = false;
-        let ended = || Err(io::ErrorKind::BrokenPipe.into());
-        assert!(take_turns(&mut first, || Some(1), ended).is_err());
+        let mut turns = Turns::default();
+        let ended = |_| Err(io::ErrorKind::BrokenPipe.into());
+        assert!(turns.take(|| Some(1), ended).is_err());
     }
 
     /// One packet of the game between many others, for as long as it is read.
