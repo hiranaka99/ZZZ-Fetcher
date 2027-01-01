@@ -873,6 +873,10 @@ mod tests {
             let other = packet((SERVER, GAME_PORT), (NEIGHBOR, GAME), &[7; 1200]);
             assert!(clock.admit(other, 1).is_empty());
         }
+        while clock.filter.waiting_bytes + OVERHEAD + 28 <= MAX_WAITING_BUSY {
+            let small = packet((SERVER, GAME_PORT), (NEIGHBOR, GAME), b"");
+            assert!(clock.admit(small, 1).is_empty());
+        }
         let hello = packet((PC, GAME), (NEXT_SERVER, GAME_PORT), b"next");
         assert!(clock.admit(hello, 2).is_empty());
         let first = reply(NEXT_SERVER, GAME, b"first");

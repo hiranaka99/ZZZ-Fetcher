@@ -32,9 +32,12 @@ const MAX_CONNECTIONS: usize = 64;
 /// can split into 256 segments. A login being received is never the largest.
 const MAX_UNPROTECTED_BYTES: usize = 32 * 1024 * 1024;
 // PktMon can deliver the game's ACK before the incoming packet it acknowledges.
-// Only wait on holes, which may also be before the first segment, never on a
-// contiguous message.
-pub(crate) const REORDER_WINDOW: Duration = Duration::from_millis(500);
+// Only wait on holes, never on a contiguous message.
+const REORDER_WINDOW: Duration = Duration::from_millis(500);
+/// How long a connection that seems to start after segment 0 waits for earlier
+/// ones. On Windows 10, `PktMon` delivers over two seconds later than the other
+/// sources. KCP starts at 0, so a login without a loss does not wait.
+pub(crate) const START_WINDOW: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 struct Segment {
@@ -42,6 +45,8 @@ struct Segment {
     frg: u8,
     data: Vec<u8>,
     received_at: Instant,
+    /// The same in Unix seconds.
+    arrival: i64,
 }
 
 #[derive(Debug, Default)]
@@ -74,10 +79,14 @@ impl Stream {
     /// beginning of the login. Nothing comes before segment 0.
     fn may_start_earlier(&self, now: Instant) -> bool {
         self.starting
-            .is_some_and(|at| now.saturating_duration_since(at) < REORDER_WINDOW)
+            .is_some_and(|at| now.saturating_duration_since(at) < START_WINDOW)
             && self.rcv_queue.front().is_some_and(|first| first.sn != 0)
             && self.rcv_queue.len() <= MAX_RCV_BUF
             && !self.overflows()
+    }
+
+    fn has_started(&self, now: Instant) -> bool {
+        self.rcv_nxt_known && !self.may_start_earlier(now)
     }
 }
 
@@ -88,6 +97,8 @@ struct Connection {
     outgoing: Stream,
     heard_incoming: bool,
     heard_outgoing: bool,
+    /// Position in the order of arrival of its first segment.
+    first_heard: u64,
     /// Position in the order of arrival of its latest segment.
     last_heard: u64,
 }
@@ -121,6 +132,8 @@ pub enum KcpEvent {
         connection: ConnectionId,
         direction: Direction,
         payload: Vec<u8>,
+        /// When its last segment arrived, in Unix seconds.
+        arrival: i64,
     },
     Gap {
         connection: ConnectionId,
@@ -156,7 +169,7 @@ impl KcpStreams {
 
     /// Feed one UDP datagram (raw bytes after the UDP header) and return all
     /// fully reassembled messages and capture gaps in stream order.
-    pub fn receive(&mut self, data: &[u8], direction: Direction) -> Vec<KcpEvent> {
+    pub fn receive(&mut self, data: &[u8], direction: Direction, arrival: i64) -> Vec<KcpEvent> {
         let now = Instant::now();
         let mut offset = 0;
         while data.len() - offset >= HEADER_SIZE {
@@ -195,6 +208,7 @@ impl KcpStreams {
                             frg,
                             data: payload,
                             received_at: now,
+                            arrival,
                         },
                     );
                 }
@@ -230,7 +244,13 @@ impl KcpStreams {
             self.drop_for_room(oldest);
         }
         self.heard += 1;
-        let known = self.connections.entry(connection).or_default();
+        let known = self
+            .connections
+            .entry(connection)
+            .or_insert_with(|| Connection {
+                first_heard: self.heard,
+                ..Connection::default()
+            });
         known.last_heard = self.heard;
         match direction {
             Direction::Incoming => {
@@ -281,7 +301,18 @@ impl KcpStreams {
     /// Also called on idle polls so an acknowledged hole cannot stall a quiet stream.
     pub fn drain(&mut self, now: Instant) -> Vec<KcpEvent> {
         let mut events = Vec::new();
-        for (&connection, known) in &mut self.connections {
+        // A new login replaces the one before it, so that one must not come out
+        // later because it still waits for its start.
+        let started = self.connections.values();
+        let started = started.filter(|known| known.incoming.has_started(now));
+        let latest = started.map(|known| known.first_heard).max();
+        let mut connections: Vec<_> = self.connections.iter_mut().collect();
+        connections.sort_unstable_by_key(|(_, known)| known.first_heard);
+        for (&connection, known) in connections {
+            if latest.is_some_and(|latest| known.first_heard < latest) {
+                known.incoming.starting = None;
+                known.outgoing.starting = None;
+            }
             for (direction, stream) in [
                 (Direction::Incoming, &mut known.incoming),
                 (Direction::Outgoing, &mut known.outgoing),
@@ -290,6 +321,12 @@ impl KcpStreams {
             }
         }
         events
+    }
+
+    /// Whether what the server sent on some connection still waits for its start.
+    pub fn is_starting(&self) -> bool {
+        let mut connections = self.connections.values();
+        connections.any(|known| known.incoming.starting.is_some())
     }
 
     /// Drop any reassembly streams held for `connection` in both directions.
@@ -380,11 +417,12 @@ fn drain_available(
     }
     stream.starting = None;
     loop {
-        while let Some(payload) = pop_message(stream) {
+        while let Some((payload, arrival)) = pop_message(stream) {
             events.push(KcpEvent::Message {
                 connection,
                 direction,
                 payload,
+                arrival,
             });
         }
         let Some(oldest) = stream
@@ -464,8 +502,9 @@ fn promote(stream: &mut Stream) {
     }
 }
 
-/// Pop the next complete message, leaving incomplete fragments in the queue.
-fn pop_message(stream: &mut Stream) -> Option<Vec<u8>> {
+/// Pop the next complete message and its arrival, leaving incomplete fragments
+/// in the queue.
+fn pop_message(stream: &mut Stream) -> Option<(Vec<u8>, i64)> {
     while let Some(first) = stream.rcv_queue.front() {
         let expected_count = usize::from(first.frg) + 1;
         if stream.rcv_queue.len() < expected_count {
@@ -485,14 +524,16 @@ fn pop_message(stream: &mut Stream) -> Option<Vec<u8>> {
             continue;
         }
 
-        stream.last_delivered = Some(stream.rcv_queue[expected_count - 1].sn);
+        let last = &stream.rcv_queue[expected_count - 1];
+        let arrival = last.arrival;
+        stream.last_delivered = Some(last.sn);
         let mut segments = stream.rcv_queue.drain(..expected_count);
         let mut payload = segments.next().unwrap().data;
         for segment in segments {
             payload.extend_from_slice(&segment.data);
         }
         stream.bytes -= payload.len();
-        return Some(payload);
+        return Some((payload, arrival));
     }
     None
 }
@@ -582,8 +623,12 @@ mod tests {
     };
 
     impl KcpStreams {
+        fn hear(&mut self, data: &[u8], direction: Direction) -> Vec<KcpEvent> {
+            self.receive(data, direction, 0)
+        }
+
         fn receive_payloads(&mut self, data: &[u8], direction: Direction) -> Vec<Vec<u8>> {
-            let mut events = self.receive(data, direction);
+            let mut events = self.hear(data, direction);
             // Most tests start at a segment other than 0.
             for known in self.connections.values_mut() {
                 known.incoming.starting = None;
@@ -735,11 +780,15 @@ mod tests {
             let mut kcp = KcpStreams::new();
             let mut events = Vec::new();
             for number in [2, 1, 2, 0, 1, 3] {
-                events.extend(kcp.receive(&segment(number), Direction::Incoming));
+                events.extend(kcp.hear(&segment(number), Direction::Incoming));
             }
             // Nothing can come before segment 0, so that one ends the wait.
             assert_eq!(events.len(), if start == 0 { 4 } else { 0 });
-            events.extend(kcp.drain(Instant::now() + REORDER_WINDOW));
+            // PktMon may deliver this much later than the other sources.
+            let late = kcp.drain(Instant::now() + Duration::from_millis(2500));
+            assert!(late.is_empty() && kcp.is_starting() == (start != 0));
+            events.extend(kcp.drain(Instant::now() + START_WINDOW));
+            assert!(!kcp.is_starting());
             let payloads: Vec<_> = events
                 .iter()
                 .map(|event| match event {
@@ -749,7 +798,30 @@ mod tests {
                 .collect();
             assert_eq!(payloads, [0, 1, 2, 3], "{start}");
             // From then on, messages are not held up.
-            assert_eq!(kcp.receive(&segment(4), Direction::Incoming).len(), 1);
+            assert_eq!(kcp.hear(&segment(4), Direction::Incoming).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_waiting_login_comes_out_before_a_newer_one() {
+        // IDs say nothing about the order.
+        for (old, new) in [(CONN_A, CONN_B), (CONN_B, CONN_A)] {
+            let mut kcp = KcpStreams::new();
+            let first = kcp.receive(&push(old, 1, 0, b"old"), Direction::Incoming, 5);
+            assert!(first.is_empty());
+            let events = kcp.receive(&push(new, 0, 0, b"new"), Direction::Incoming, 7);
+            let order: Vec<_> = events
+                .iter()
+                .map(|event| match event {
+                    KcpEvent::Message {
+                        connection,
+                        arrival,
+                        ..
+                    } => (*connection, *arrival),
+                    KcpEvent::Gap { .. } => panic!("there is no gap"),
+                })
+                .collect();
+            assert_eq!(order, [(old, 5), (new, 7)]);
         }
     }
 
@@ -763,7 +835,7 @@ mod tests {
             kcp.receive_payloads(&datagram, Direction::Incoming),
             vec![b"first".to_vec(), b"second".to_vec()]
         );
-        assert!(kcp.receive(&datagram, Direction::Incoming).is_empty());
+        assert!(kcp.hear(&datagram, Direction::Incoming).is_empty());
     }
 
     #[test]
@@ -778,14 +850,11 @@ mod tests {
             kcp.receive_payloads(&push(CONN_A, 2, 0, b"inventory"), Direction::Incoming)
                 .is_empty()
         );
-        assert!(
-            kcp.receive(&ack(CONN_A, 2, 3), Direction::Outgoing)
-                .is_empty()
-        );
+        assert!(kcp.hear(&ack(CONN_A, 2, 3), Direction::Outgoing).is_empty());
         let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
         assert!(matches!(recovered.as_slice(), [
             KcpEvent::Gap { interrupted: None, .. },
-            KcpEvent::Message { connection: CONN_A, direction: Direction::Incoming, payload }
+            KcpEvent::Message { connection: CONN_A, direction: Direction::Incoming, payload, .. }
         ] if payload == b"inventory"));
         assert_eq!(
             kcp.receive_payloads(&push(CONN_A, 3, 0, b"next"), Direction::Incoming),
@@ -802,16 +871,13 @@ mod tests {
     #[test]
     fn capture_gap_discards_the_damaged_message_without_joining_its_tail() {
         let mut kcp = KcpStreams::new();
-        kcp.receive(&push(CONN_A, 0, 0, b"login"), Direction::Incoming);
-        kcp.receive(&push(CONN_A, 1, 2, b"damaged first"), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 0, 0, b"login"), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 1, 2, b"damaged first"), Direction::Incoming);
         // Missing sn=2, frg=1. The final fragment cannot form a message alone.
-        kcp.receive(&push(CONN_A, 3, 0, b"damaged tail"), Direction::Incoming);
-        kcp.receive(&push(CONN_A, 4, 1, b"whole "), Direction::Incoming);
-        kcp.receive(&push(CONN_A, 5, 0, b"inventory"), Direction::Incoming);
-        assert!(
-            kcp.receive(&ack(CONN_A, 5, 6), Direction::Outgoing)
-                .is_empty()
-        );
+        kcp.hear(&push(CONN_A, 3, 0, b"damaged tail"), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 4, 1, b"whole "), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 5, 0, b"inventory"), Direction::Incoming);
+        assert!(kcp.hear(&ack(CONN_A, 5, 6), Direction::Outgoing).is_empty());
         let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
         assert!(matches!(recovered.as_slice(), [
             KcpEvent::Gap { interrupted: Some((first, 2)), .. },
@@ -824,10 +890,10 @@ mod tests {
     #[test]
     fn gap_extending_past_a_fragmented_message_is_not_attributed_to_it() {
         let mut kcp = KcpStreams::new();
-        kcp.receive(&push(CONN_A, 0, 1, b"first"), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 0, 1, b"first"), Direction::Incoming);
         // Missing both the tail at 1 and an unidentified message at 2.
-        kcp.receive(&push(CONN_A, 3, 0, b"next"), Direction::Incoming);
-        kcp.receive(&ack(CONN_A, 3, 4), Direction::Outgoing);
+        kcp.hear(&push(CONN_A, 3, 0, b"next"), Direction::Incoming);
+        kcp.hear(&ack(CONN_A, 3, 4), Direction::Outgoing);
         let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
         assert!(matches!(recovered.as_slice(), [
             KcpEvent::Gap { interrupted: None, .. },
@@ -838,21 +904,15 @@ mod tests {
     #[test]
     fn selective_ack_or_another_connection_does_not_skip_a_retransmittable_gap() {
         let mut kcp = KcpStreams::new();
-        kcp.receive(&push(CONN_A, 0, 0, b"login"), Direction::Incoming);
-        kcp.receive(&push(CONN_A, 2, 0, b"second"), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 0, 0, b"login"), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 2, 0, b"second"), Direction::Incoming);
         // ACKing sn=2 alone does not acknowledge the gap at sn=1.
-        assert!(
-            kcp.receive(&ack(CONN_A, 2, 1), Direction::Outgoing)
-                .is_empty()
-        );
+        assert!(kcp.hear(&ack(CONN_A, 2, 1), Direction::Outgoing).is_empty());
         let other = ConnectionId {
             token: 99,
             ..CONN_A
         };
-        assert!(
-            kcp.receive(&ack(other, 2, 3), Direction::Outgoing)
-                .is_empty()
-        );
+        assert!(kcp.hear(&ack(other, 2, 3), Direction::Outgoing).is_empty());
         assert!(kcp.drain(Instant::now() + REORDER_WINDOW).is_empty());
         assert_eq!(
             kcp.receive_payloads(&push(CONN_A, 1, 0, b"first"), Direction::Incoming),
@@ -864,17 +924,14 @@ mod tests {
     #[test]
     fn capture_gap_recovery_handles_sequence_wrap_and_early_ack() {
         let mut kcp = KcpStreams::new();
-        kcp.receive(
+        kcp.hear(
             &push(CONN_A, u32::MAX - 1, 0, b"login"),
             Direction::Incoming,
         );
-        assert_eq!(kcp.drain(Instant::now() + REORDER_WINDOW).len(), 1);
+        assert_eq!(kcp.drain(Instant::now() + START_WINDOW).len(), 1);
+        assert!(kcp.hear(&ack(CONN_A, 0, 1), Direction::Outgoing).is_empty());
         assert!(
-            kcp.receive(&ack(CONN_A, 0, 1), Direction::Outgoing)
-                .is_empty()
-        );
-        assert!(
-            kcp.receive(&push(CONN_A, 0, 0, b"inventory"), Direction::Incoming)
+            kcp.hear(&push(CONN_A, 0, 0, b"inventory"), Direction::Incoming)
                 .is_empty()
         );
         let recovered = kcp.drain(Instant::now() + REORDER_WINDOW);
@@ -905,7 +962,7 @@ mod tests {
         let mut d = push(CONN_A, 50, 0, b"1234");
         d[24..28].copy_from_slice(&10u32.to_le_bytes());
 
-        assert!(kcp.receive(&d, Direction::Incoming).is_empty());
+        assert!(kcp.hear(&d, Direction::Incoming).is_empty());
         assert_eq!(kcp.buffered(CONN_A, Direction::Incoming), 0);
     }
 
@@ -942,11 +999,11 @@ mod tests {
         let mut kcp = KcpStreams::new();
         for conn in [CONN_A, CONN_B] {
             assert!(
-                kcp.receive(&push(conn, 0, 1, b"first "), Direction::Incoming)
+                kcp.hear(&push(conn, 0, 1, b"first "), Direction::Incoming)
                     .is_empty()
             );
             assert!(
-                kcp.receive(&push(conn, 0, 1, b"out "), Direction::Outgoing)
+                kcp.hear(&push(conn, 0, 1, b"out "), Direction::Outgoing)
                     .is_empty()
             );
             assert_eq!(kcp.buffered(conn, Direction::Incoming), 1);
@@ -959,12 +1016,12 @@ mod tests {
         assert_eq!(kcp.buffered(CONN_B, Direction::Incoming), 1);
         assert_eq!(kcp.buffered(CONN_B, Direction::Outgoing), 1);
 
-        let in_b = kcp.receive(&push(CONN_B, 1, 0, b"msg"), Direction::Incoming);
+        let in_b = kcp.hear(&push(CONN_B, 1, 0, b"msg"), Direction::Incoming);
         assert!(
             matches!(in_b.as_slice(), [KcpEvent::Message { connection, payload, .. }] if *connection == CONN_B && payload == b"first msg")
         );
 
-        let out_b = kcp.receive(&push(CONN_B, 1, 0, b"done"), Direction::Outgoing);
+        let out_b = kcp.hear(&push(CONN_B, 1, 0, b"done"), Direction::Outgoing);
         assert!(
             matches!(out_b.as_slice(), [KcpEvent::Message { connection, payload, .. }] if *connection == CONN_B && payload == b"out done")
         );
@@ -980,18 +1037,18 @@ mod tests {
         assert_eq!(kcp.recovered_gaps(CONN_A, Direction::Outgoing), 0);
 
         // Outgoing gap on CONN_A does not count as incoming gap on CONN_A.
-        kcp.receive(&push(CONN_A, 0, 0, b"out0"), Direction::Outgoing);
-        kcp.receive(&push(CONN_A, 2, 0, b"out2"), Direction::Outgoing);
-        kcp.receive(&ack(CONN_A, 2, 3), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 0, 0, b"out0"), Direction::Outgoing);
+        kcp.hear(&push(CONN_A, 2, 0, b"out2"), Direction::Outgoing);
+        kcp.hear(&ack(CONN_A, 2, 3), Direction::Incoming);
         kcp.drain(Instant::now() + REORDER_WINDOW);
         assert_eq!(kcp.recovered_gaps(CONN_A, Direction::Outgoing), 1);
         assert_eq!(kcp.recovered_gaps(CONN_A, Direction::Incoming), 0);
         assert_eq!(kcp.recovered_gaps(CONN_B, Direction::Incoming), 0);
 
         // Incoming gap on CONN_B does not count on CONN_A.
-        kcp.receive(&push(CONN_B, 0, 0, b"in0"), Direction::Incoming);
-        kcp.receive(&push(CONN_B, 2, 0, b"in2"), Direction::Incoming);
-        kcp.receive(&ack(CONN_B, 2, 3), Direction::Outgoing);
+        kcp.hear(&push(CONN_B, 0, 0, b"in0"), Direction::Incoming);
+        kcp.hear(&push(CONN_B, 2, 0, b"in2"), Direction::Incoming);
+        kcp.hear(&ack(CONN_B, 2, 3), Direction::Outgoing);
         kcp.drain(Instant::now() + REORDER_WINDOW);
         assert_eq!(kcp.recovered_gaps(CONN_B, Direction::Incoming), 1);
         assert_eq!(kcp.recovered_gaps(CONN_A, Direction::Incoming), 0);
@@ -1011,18 +1068,18 @@ mod tests {
     fn a_flood_of_connections_spares_the_active_one_and_one_being_answered() {
         let mut kcp = KcpStreams::new();
         // The active connection has been quiet since the flood began.
-        kcp.receive(&push(CONN_A, 0, 1, b"active "), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 0, 1, b"active "), Direction::Incoming);
         kcp.protect(CONN_A);
         // The game has just asked for a new login and got half of the answer.
-        kcp.receive(&push(CONN_B, 0, 0, b"request"), Direction::Outgoing);
-        kcp.receive(&push(CONN_B, 0, 1, b"new "), Direction::Incoming);
+        kcp.hear(&push(CONN_B, 0, 0, b"request"), Direction::Outgoing);
+        kcp.hear(&push(CONN_B, 0, 1, b"new "), Direction::Incoming);
         for id in 0..10_000 {
-            kcp.receive(&push(numbered(id), 0, 1, &[0; 1000]), Direction::Incoming);
+            kcp.hear(&push(numbered(id), 0, 1, &[0; 1000]), Direction::Incoming);
             assert!(kcp.connections.len() <= MAX_CONNECTIONS);
         }
         // Many IDs in one datagram are no way around the limit.
         let packed: Vec<u8> = (0..2000).flat_map(|id| ack(numbered(id), 0, 0)).collect();
-        kcp.receive(&packed, Direction::Incoming);
+        kcp.hear(&packed, Direction::Incoming);
         assert_eq!(kcp.connections.len(), MAX_CONNECTIONS);
         for (connection, whole) in [(CONN_A, &b"active login"[..]), (CONN_B, b"new login")] {
             assert_eq!(
@@ -1037,10 +1094,10 @@ mod tests {
         let mut kcp = KcpStreams::new();
         // Even if every made-up connection was answered.
         for id in 0..1000 {
-            kcp.receive(&push(numbered(id), 0, 1, b"x"), Direction::Incoming);
-            kcp.receive(&ack(numbered(id), 0, 1), Direction::Outgoing);
+            kcp.hear(&push(numbered(id), 0, 1, b"x"), Direction::Incoming);
+            kcp.hear(&ack(numbered(id), 0, 1), Direction::Outgoing);
         }
-        kcp.receive(&push(CONN_A, 0, 1, b"new "), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 0, 1, b"new "), Direction::Incoming);
         assert_eq!(
             kcp.receive_payloads(&push(CONN_A, 1, 0, b"login"), Direction::Incoming),
             vec![b"new login".to_vec()]
@@ -1051,12 +1108,12 @@ mod tests {
     fn buffered_bytes_are_limited_and_a_login_in_progress_survives() {
         static HUGE: [u8; 60_000] = [0; 60_000];
         let mut kcp = KcpStreams::new();
-        kcp.receive(&push(CONN_A, 0, 1, b"new "), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 0, 1, b"new "), Direction::Incoming);
         for sn in 0..200 {
             for id in 0..20 {
                 // Never complete: the countdown starts at its highest value.
                 let frg = 255 - u8::try_from(sn).unwrap();
-                kcp.receive(&push(numbered(id), sn, frg, &HUGE), Direction::Incoming);
+                kcp.hear(&push(numbered(id), sn, frg, &HUGE), Direction::Incoming);
                 let held: usize = kcp
                     .connections
                     .values()
@@ -1076,9 +1133,9 @@ mod tests {
         static HUGE: [u8; 60_000] = [0; 60_000];
         let mut kcp = KcpStreams::new();
         kcp.protect(CONN_A);
-        kcp.receive(&push(CONN_A, 0, 0, b"login"), Direction::Incoming);
+        kcp.hear(&push(CONN_A, 0, 0, b"login"), Direction::Incoming);
         for sn in 1..500 {
-            kcp.receive(&push(CONN_A, sn * 2, 0, &HUGE), Direction::Incoming);
+            kcp.hear(&push(CONN_A, sn * 2, 0, &HUGE), Direction::Incoming);
             assert!(kcp.connections[&CONN_A].buffered_bytes() <= MAX_RCV_BYTES);
         }
         assert!(kcp.recovered_gaps(CONN_A, Direction::Incoming) > 0);

@@ -353,7 +353,7 @@ mod tests {
                     pipeline.feed_datagram(datagram.direction, &datagram.payload, 1_766_000_000);
                 }
             }
-            pipeline.poll_pending(Instant::now() + Duration::from_secs(1));
+            pipeline.poll_pending(Instant::now() + Duration::from_secs(3));
             assert!(
                 pipeline.complete() && pipeline.capture_session_number() == 1,
                 "{before} before; missed {pktmon_missed} and {supplement_missed}"

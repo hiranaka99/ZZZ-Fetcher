@@ -140,7 +140,7 @@ the repository and use only synthetic data for test fixtures.
    slower there.
 2. **Reassembly** — KCP stream reassembly per direction, then message framing
    (12-byte header + XORed protobuf body). A connection first seen after its
-   beginning waits up to half a second for earlier packets from another source.
+   beginning waits up to three seconds for earlier packets from another source.
 3. **Crypto** — the server's random key arrives RSA-encrypted in
    `PlayerGetTokenScRsp` (static client keypair); each region seeds an initial
    pad from it (`std::mt19937_64`, 4096 bytes). The session pad is derived by
