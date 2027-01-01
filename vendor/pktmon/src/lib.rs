@@ -294,12 +294,12 @@ impl Capture {
         })
     }
 
-    /// Whether Windows stopped the realtime stream or it failed. No more
+    /// Whether Windows stopped the capture's stream or it failed. No more
     /// packets will arrive.
     pub fn ended(&self) -> bool {
         match &self.backend {
             DispatchCaptureBackend::RealTime(backend) => backend.ended(),
-            DispatchCaptureBackend::Legacy(_) => false,
+            DispatchCaptureBackend::Legacy(backend) => backend.ended(),
         }
     }
 

@@ -4,8 +4,8 @@
 //!
 //! Outgoing packets are read only to learn which servers the game writes to.
 //! Decoding them could acknowledge a packet that PktMon has yet to deliver.
-use super::filter::Packet;
-use crate::frame::{self, FrameKind};
+use crate::source::Seen;
+use fetcher_core::frame::{self, FrameKind};
 use libloading::os::windows::{
     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
 };
@@ -165,7 +165,7 @@ impl Supplement {
         }
     }
 
-    pub(super) fn poll(&mut self) -> Option<Packet> {
+    pub(super) fn poll(&mut self) -> Option<Seen> {
         for _ in 0..self.handles.len() {
             let handle = self.handles.pop_front()?;
             let mut header = ptr::null();
@@ -181,13 +181,10 @@ impl Supplement {
             self.handles.push_back(handle);
             if result == 1 && !header.is_null() && !data.is_null() {
                 // SAFETY: pcap_next_ex supplies captured bytes until the next
-                // read on this handle. The parser copies the UDP payload.
+                // read on this handle. They are copied right here.
                 let packet =
                     unsafe { std::slice::from_raw_parts(data, (*header).captured as usize) };
-                if let Some(mut packet) = Packet::parse(FrameKind::Ethernet, packet) {
-                    packet.evidence_only = packet.datagram.direction == frame::Direction::Outgoing;
-                    return Some(packet);
-                }
+                return Some(Seen::supplement(FrameKind::Ethernet, packet.to_vec()));
             }
         }
         None

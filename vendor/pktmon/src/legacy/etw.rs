@@ -303,6 +303,11 @@ impl EtwConsumer {
         Ok((this, receiver))
     }
 
+    /// Whether `ProcessTrace` returned, as it does when its session stops.
+    pub fn ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     pub fn stop(&mut self) -> win::Result<()> {
         if self.stopped {
             return Ok(());

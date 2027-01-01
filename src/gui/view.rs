@@ -16,6 +16,7 @@ use crate::run::RunReport;
 use crate::update_notice::{self, RELEASES_URL};
 use eframe::egui::{self, RichText, vec2};
 use std::borrow::Cow;
+use std::time::Duration;
 
 /// The status line and the instruction under it, always chosen together.
 struct Guidance {
@@ -58,6 +59,9 @@ const EMPTY_LOG_HEIGHT: f32 = 64.0;
 /// The setup beside the board needs at least this much.
 const SETUP_MIN_HEIGHT: f32 = 372.0;
 
+/// A login normally brings the inventory within a second.
+const INVENTORY_DELAY: Duration = Duration::from_secs(15);
+
 /// The three things a first capture has to get right, in order.
 const STEPS: [(&str, &str); 3] = [
     (
@@ -82,7 +86,18 @@ impl Desktop {
             .is_some_and(|live| live.has_backup_candidate)
     }
 
+    /// The game logged in, but sends no inventory. It does not when it
+    /// reconnects by itself, such as after the PC slept or a VPN connected.
+    fn inventory_delayed(&self) -> bool {
+        self.awaiting_since
+            .is_some_and(|since| self.elapsed.saturating_sub(since) >= INVENTORY_DELAY)
+    }
+
     fn guidance(&self) -> Guidance {
+        const DELAYED: (&str, &str) = (
+            "No full inventory yet",
+            "Return to the login screen and log into the game again.",
+        );
         if let Run::Active(worker) = &self.run
             && !worker.stopping()
             && let Some(live) = &self.progress.live
@@ -112,6 +127,11 @@ impl Desktop {
                 Some(live) => match &live.health {
                     LiveHealth::WaitingForLogin => {
                         ("Waiting for game login", "Log into the game now.")
+                    }
+                    LiveHealth::RecoveringKey | LiveHealth::CollectingInventory
+                        if self.inventory_delayed() =>
+                    {
+                        DELAYED
                     }
                     LiveHealth::RecoveringKey => ("Reading game login", "Keep the game open."),
                     LiveHealth::CollectingInventory => (
@@ -146,6 +166,11 @@ impl Desktop {
                     CaptureStage::Starting => ("Starting capture", "Stay on the login screen."),
                     CaptureStage::WaitingForTraffic | CaptureStage::WaitingForLogin => {
                         ("Ready for game login", "Log into the game now.")
+                    }
+                    CaptureStage::RecoveringKey | CaptureStage::CollectingInventory
+                        if self.inventory_delayed() =>
+                    {
+                        DELAYED
                     }
                     CaptureStage::RecoveringKey => ("Reading game login", "Keep the game open."),
                     CaptureStage::CollectingInventory => (
@@ -1128,6 +1153,70 @@ mod tests {
         assert_eq!(detail, Some(Detail::Text("1,446 in the file".into())));
         desktop.request_stop();
         desktop.poll_to_end(&ctx);
+    }
+
+    #[test]
+    fn a_login_without_inventory_asks_for_another_one() {
+        use crate::inventory::LiveHealth;
+
+        let ctx = egui::Context::default();
+        for live_import in [false, true] {
+            let at = |capture_session, stage, health| CaptureSnapshot {
+                capture_session,
+                stage,
+                live: live_import.then(|| LiveSnapshot {
+                    endpoint: String::new(),
+                    health,
+                    active_origin: None,
+                    standby_clients: 0,
+                    published_seq: 0,
+                    has_backup_candidate: false,
+                }),
+                ..CaptureSnapshot::default()
+            };
+            let reading = at(1, CaptureStage::RecoveringKey, LiveHealth::RecoveringKey);
+            let collecting = |session| {
+                at(
+                    session,
+                    CaptureStage::CollectingInventory,
+                    LiveHealth::CollectingInventory,
+                )
+            };
+            let mut desktop = desktop(live_import);
+            let (progress, _) = desktop.start_test_run(&ctx, reading);
+            let hint = |desktop: &Desktop| {
+                let guidance = desktop.guidance();
+                assert_eq!(
+                    guidance.status == "No full inventory yet",
+                    guidance.next_step.contains("log into the game again")
+                );
+                guidance.status == "No full inventory yet"
+            };
+            let wait = |desktop: &mut Desktop, duration| {
+                desktop.elapsed = desktop.awaiting_since.unwrap() + duration;
+            };
+            wait(&mut desktop, INVENTORY_DELAY - Duration::from_millis(1));
+            assert!(!hint(&desktop));
+            wait(&mut desktop, INVENTORY_DELAY);
+            assert!(hint(&desktop));
+            // The key does not start the time again.
+            *progress.lock().unwrap() = collecting(1);
+            let since = desktop.awaiting_since;
+            desktop.poll(&ctx);
+            assert_eq!(desktop.awaiting_since, since);
+
+            // Every login gets its own time, and the inventory ends the wait.
+            *progress.lock().unwrap() = collecting(2);
+            desktop.poll(&ctx);
+            assert!(!hint(&desktop));
+            wait(&mut desktop, INVENTORY_DELAY);
+            assert!(hint(&desktop));
+            *progress.lock().unwrap() = at(2, CaptureStage::Complete, LiveHealth::Live);
+            desktop.poll(&ctx);
+            assert!(desktop.awaiting_since.is_none() && !hint(&desktop));
+            desktop.request_stop();
+            desktop.poll_to_end(&ctx);
+        }
     }
 
     #[test]

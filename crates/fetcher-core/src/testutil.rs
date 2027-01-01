@@ -142,7 +142,7 @@ impl LiveSessionBuilder {
             server_key,
             anchor,
             session_pad,
-            next_sn: 1,
+            next_sn: 0,
         }
     }
 

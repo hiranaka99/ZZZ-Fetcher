@@ -135,9 +135,12 @@ the repository and use only synthetic data for test fixtures.
    hide packets from them. If Npcap is installed and available, Fetcher also reads
    the port using Npcap. The log shows which of these are active. Only the game's
    own traffic is decoded or recorded (see [below](#only-the-games-traffic)).
-   Diagnostic recordings may include several copies of an incoming packet.
+   Diagnostic recordings may include several copies of an incoming packet. On
+   Windows 10, raw sockets also show whom the game writes to, because PktMon is
+   slower there.
 2. **Reassembly** — KCP stream reassembly per direction, then message framing
-   (12-byte header + XORed protobuf body).
+   (12-byte header + XORed protobuf body). A connection first seen after its
+   beginning waits up to three seconds for earlier packets from another source.
 3. **Crypto** — the server's random key arrives RSA-encrypted in
    `PlayerGetTokenScRsp` (static client keypair); each region seeds an initial
    pad from it (`std::mt19937_64`, 4096 bytes). The session pad is derived by
@@ -161,17 +164,37 @@ from public data. So Fetcher ignores every packet unless:
   `ZenlessZoneZero.exe` holds, in the Windows session where Fetcher runs. Approving
   the administrator prompt with another account doesn't change the session. If
   Fetcher runs without a session, as some scheduled tasks do, the game may run in any.
-- **Incoming:** the game wrote to its sender from the same port before. A reply
-  that is seen first waits up to two seconds for that packet.
+- **Incoming:** it reaches such an address and port, and the game wrote to its
+  sender from that port in the last 30 seconds. A reply that is seen first waits
+  up to five seconds for that packet.
+
+Fetcher asks Windows for the ports and addresses at most every 50 milliseconds,
+and an answer stands for up to a second. The game may have opened its port after
+the last answer, so a packet is only refused by an answer that is newer than
+itself. Until then it waits, as does everything after it on the same port. That
+takes up to two seconds if Windows gives no answer. Up to 32 MiB can wait: the last
+quarter is kept for the game's own packets, and the one before it for ports with few
+packets.
 
 The game must run on this PC under its usual name. Traffic that another program
 sends for it isn't read, such as from a relay tool, an Android emulator or a
 virtual machine. The log names up to five programs whose traffic was ignored.
 
-Someone on the local network who also forges the addresses in their packets can
-still get past these checks. As a second barrier, the number of connections and
-the amount of data waiting for a missing packet are limited. The connection of
-the current login is never dropped to stay within them.
+Some limits remain:
+
+- Someone on the local network who also forges the addresses in their packets can
+  still get past these checks. Their replies can also push out real ones that
+  arrive before the game's first packet.
+- If another program opens the game's port right after the game closed it, its
+  packets can pass for up to a second.
+- A flood can still lose the game's packets if it is too fast for Windows' own
+  capture buffers, or fills that space before Windows answers. Log in again then.
+- On Windows 10 there is no limit on the packets that wait to be checked, so a
+  flood can use a lot of memory.
+
+As a second barrier, the number of connections and the amount of data waiting for
+a missing packet are limited. The connection of the current login is never dropped
+to stay within them.
 
 ## Account data in the export
 

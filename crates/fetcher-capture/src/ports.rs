@@ -5,7 +5,6 @@ use super::processes::{Process, processes};
 use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
-use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
     NetworkManagement::IpHelper::{
@@ -13,12 +12,6 @@ use windows_sys::Win32::{
     },
     Networking::WinSock::{AF_INET, AF_INET6},
 };
-
-/// How long an answer stands before Windows is asked again.
-const REVALIDATE: Duration = Duration::from_secs(1);
-/// How soon Windows is asked again about a port that nobody held. The game may
-/// have just opened it, but a flood of ports must not cost a lookup each.
-const RETRY: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Owner {
@@ -29,47 +22,17 @@ pub(super) enum Owner {
     Nobody,
 }
 
-pub(super) struct GamePorts {
-    /// File name of the game's executable.
-    program: String,
+/// Every UDP port in use on this PC, as Windows listed them at one moment.
+#[derive(Default)]
+pub(super) struct Ports {
     v4: HashMap<u16, Owner>,
     v6: HashMap<u16, Owner>,
-    read_at: Option<Instant>,
 }
 
-impl GamePorts {
-    pub(super) fn new(program: &str) -> Self {
-        Self {
-            program: program.into(),
-            v4: HashMap::new(),
-            v6: HashMap::new(),
-            read_at: None,
-        }
-    }
-
-    /// Who holds `port` on this PC's address `local`.
-    pub(super) fn owner(&mut self, local: IpAddr, port: u16) -> io::Result<Owner> {
-        let age = self.read_at.map(|at| at.elapsed());
-        let known = self.find(local, port);
-        if age.is_none_or(|age| age >= REVALIDATE || (known.is_none() && age >= RETRY)) {
-            self.refresh()?;
-            return Ok(self.find(local, port).cloned().unwrap_or(Owner::Nobody));
-        }
-        Ok(known.cloned().unwrap_or(Owner::Nobody))
-    }
-
-    fn find(&self, local: IpAddr, port: u16) -> Option<&Owner> {
-        // An IPv6 socket can carry IPv4 too. If the port also has an IPv4
-        // socket, that one is used, and the IPv6 socket is another program's
-        // that happens to have the same number.
-        let v4 = local.is_ipv4().then(|| self.v4.get(&port)).flatten();
-        v4.or_else(|| self.v6.get(&port))
-    }
-
-    fn refresh(&mut self) -> io::Result<()> {
-        self.read_at = None;
-        self.v4.clear();
-        self.v6.clear();
+impl Ports {
+    /// `program` is the file name of the game's executable. It counts in this
+    /// Windows session, or in any.
+    pub(super) fn list(program: &str, session: Option<u32>) -> io::Result<Self> {
         let v4 = udp_owners(AF_INET, |row: MIB_UDPROW_OWNER_PID| {
             (row.dwLocalPort, row.dwOwningPid)
         })?;
@@ -80,45 +43,54 @@ impl GamePorts {
             .into_iter()
             .map(|process| (process.id, process))
             .collect();
-        // The player's session. An administrator prompt keeps it, also when
-        // another account approves it. Session 0 has no player: Fetcher was
-        // started by a service or a scheduled task there, so any session's
-        // game counts.
-        let session = processes
-            .get(&std::process::id())
-            .map(|own| own.session)
-            .ok_or(io::ErrorKind::NotFound)?;
-        self.v4 = self.holders(v4, &processes, session);
-        self.v6 = self.holders(v6, &processes, session);
-        self.read_at = Some(Instant::now());
-        Ok(())
+        Ok(Self {
+            v4: holders(program, v4, &processes, session),
+            v6: holders(program, v6, &processes, session),
+        })
     }
 
-    fn holders(
-        &self,
-        sockets: Vec<(u16, u32)>,
-        processes: &HashMap<u32, Process>,
-        session: u32,
-    ) -> HashMap<u16, Owner> {
-        let mut holders = HashMap::new();
-        for (port, id) in sockets {
-            let owner = match processes.get(&id) {
-                Some(process)
-                    if process.name.eq_ignore_ascii_case(&self.program)
-                        && (session == 0 || process.session == session) =>
-                {
-                    Owner::Game
-                }
-                Some(process) => Owner::Other(process.name.clone()),
-                None => Owner::Other(String::new()),
-            };
-            let holder = holders.entry(port).or_insert(Owner::Game);
-            if owner != Owner::Game {
-                *holder = owner;
-            }
+    #[cfg(any(test, feature = "testutil"))]
+    pub(super) fn of(v4: impl IntoIterator<Item = (u16, Owner)>) -> Self {
+        Self {
+            v4: v4.into_iter().collect(),
+            v6: HashMap::new(),
         }
-        holders
     }
+
+    /// Who holds `port` on an address of the same kind as `address`.
+    pub(super) fn owner(&self, address: IpAddr, port: u16) -> &Owner {
+        // An IPv6 socket can carry IPv4 too. If the port also has an IPv4
+        // socket, that one is used, and the IPv6 socket is another program's
+        // that happens to have the same number.
+        let v4 = address.is_ipv4().then(|| self.v4.get(&port)).flatten();
+        v4.or_else(|| self.v6.get(&port)).unwrap_or(&Owner::Nobody)
+    }
+}
+
+fn holders(
+    program: &str,
+    sockets: Vec<(u16, u32)>,
+    processes: &HashMap<u32, Process>,
+    session: Option<u32>,
+) -> HashMap<u16, Owner> {
+    let mut holders = HashMap::new();
+    for (port, id) in sockets {
+        let owner = match processes.get(&id) {
+            Some(process)
+                if process.name.eq_ignore_ascii_case(program)
+                    && session.is_none_or(|session| process.session == session) =>
+            {
+                Owner::Game
+            }
+            Some(process) => Owner::Other(process.name.clone()),
+            None => Owner::Other(String::new()),
+        };
+        let holder = holders.entry(port).or_insert(Owner::Game);
+        if owner != Owner::Game {
+            *holder = owner;
+        }
+    }
+    holders
 }
 
 /// Local port and process of every UDP socket of one address family.
@@ -189,32 +161,26 @@ mod tests {
     }
 
     #[test]
-    fn the_programs_port_is_recognized_soon_after_it_opens() {
-        let mut ports = GamePorts::new(&me().to_uppercase());
-        let (_v4, port) = open(V4);
-        assert_eq!(ports.owner(V4, port).unwrap(), Owner::Game);
-        // Opened after the table was read.
-        let (_v6, port) = open(V6);
-        std::thread::sleep(RETRY);
-        assert_eq!(ports.owner(V6, port).unwrap(), Owner::Game);
+    fn open_ports_of_the_program_are_listed() {
+        let program = me().to_uppercase();
+        let (_v6, v6) = open(V6);
+        let (socket, v4) = open(V4);
+        let ports = Ports::list(&program, None).unwrap();
+        assert_eq!(ports.owner(V4, v4), &Owner::Game);
+        assert_eq!(ports.owner(V6, v6), &Owner::Game);
+        drop(socket);
+        assert_ne!(
+            Ports::list(&program, None).unwrap().owner(V4, v4),
+            &Owner::Game
+        );
     }
 
     // Such as a browser, which contacts any server a web page names.
     #[test]
     fn another_programs_port_is_not_the_games() {
         let (_socket, port) = open(V4);
-        let mut ports = GamePorts::new("ZenlessZoneZero.exe");
-        assert_eq!(ports.owner(V4, port).unwrap(), Owner::Other(me()));
-    }
-
-    #[test]
-    fn a_closed_port_is_given_up_once_the_answer_is_checked_again() {
-        let mut ports = GamePorts::new(&me());
-        let (socket, port) = open(V4);
-        assert_eq!(ports.owner(V4, port).unwrap(), Owner::Game);
-        drop(socket);
-        std::thread::sleep(REVALIDATE);
-        assert_ne!(ports.owner(V4, port).unwrap(), Owner::Game);
+        let ports = Ports::list(crate::GAME_EXE, None).unwrap();
+        assert_eq!(ports.owner(V4, port), &Owner::Other(me()));
     }
 
     #[test]
@@ -239,33 +205,30 @@ mod tests {
                 (50, 9),
             ]
         };
-        let ports = GamePorts::new("game.exe");
         let browser = Owner::Other("browser.exe".into());
-        let holders = ports.holders(sockets(), &processes, 1);
-        assert_eq!(holders[&10], Owner::Game);
-        assert_eq!(holders[&20], Owner::Other("Game.exe".into()));
-        assert_eq!(holders[&30], browser);
-        assert_eq!(holders[&40], browser);
-        assert_eq!(holders[&50], Owner::Other(String::new()));
-        // Fetcher runs as a scheduled task without a desktop.
-        let holders = ports.holders(sockets(), &processes, 0);
-        assert_eq!(holders[&20], Owner::Game);
-        assert_eq!(holders[&40], browser);
+        let listed = holders("game.exe", sockets(), &processes, Some(1));
+        assert_eq!(listed[&10], Owner::Game);
+        assert_eq!(listed[&20], Owner::Other("Game.exe".into()));
+        assert_eq!(listed[&30], browser);
+        assert_eq!(listed[&40], browser);
+        assert_eq!(listed[&50], Owner::Other(String::new()));
+        // Without a session, as for a scheduled task.
+        let listed = holders("game.exe", sockets(), &processes, None);
+        assert_eq!(listed[&20], Owner::Game);
+        assert_eq!(listed[&40], browser);
     }
 
     #[test]
     fn an_unrelated_ipv6_socket_does_not_hide_the_games_ipv4_one() {
         let other = Owner::Other("browser.exe".into());
-        let ports = GamePorts {
-            program: String::new(),
+        let ports = Ports {
             v4: [(10, Owner::Game)].into(),
             v6: [(10, other.clone()), (20, Owner::Game)].into(),
-            read_at: None,
         };
-        assert_eq!(ports.find(V4, 10), Some(&Owner::Game));
-        assert_eq!(ports.find(V6, 10), Some(&other));
+        assert_eq!(ports.owner(V4, 10), &Owner::Game);
+        assert_eq!(ports.owner(V6, 10), &other);
         // An IPv6 socket that also carries IPv4.
-        assert_eq!(ports.find(V4, 20), Some(&Owner::Game));
-        assert_eq!(ports.find(V4, 30), None);
+        assert_eq!(ports.owner(V4, 20), &Owner::Game);
+        assert_eq!(ports.owner(V4, 30), &Owner::Nobody);
     }
 }

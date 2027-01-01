@@ -115,6 +115,7 @@ continue the pulls in a file, the app first copies that file to
 | --- | --- |
 | **Login** stays pending | Return to the login screen. Start a new capture and wait for the app’s login prompt before entering the game. |
 | **Login** arrived but **Session key** is pending | Return to the login screen, start a new capture, then log in again. If it keeps happening, open the app with `--gui --brute-window 60` to [widen the key search](docs/reference.md#command-line). |
+| The app says **No full inventory yet** | Return to the login screen and log in again. You can leave the capture running. The game doesn't send your inventory when it reconnects by itself, such as after your PC wakes from sleep or a VPN connects. |
 | A section says **Not received** | Return to the login screen, start a new capture, then log in again. Stopping early can save a partial export. |
 | The app can’t save a file | Choose an existing writable folder with **Browse…**. Check the **Log file** in the app’s **Settings** too. |
 | Live Import says **Out of date** | Return to the login screen and log in again so a new capture session collects a fresh snapshot. |

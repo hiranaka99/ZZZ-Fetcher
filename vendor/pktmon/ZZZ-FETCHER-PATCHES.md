@@ -29,8 +29,10 @@ Local changes:
 - Avoid mutable context aliases and panic on channel disconnection in the native
   packet callback. Keep callback loss reporting free of synchronous log writes.
 - Expose `Capture::ended()`, set when Windows stops the realtime stream or
-  reports a fatal stream error, so that service can end a capture instead of
-  waiting for packets that never come.
+  reports a fatal stream error, or when the legacy trace ends, so that an app
+  can end a capture instead of waiting for packets that never come.
+- Load `PktMonApi.dll` from System32 only. The app runs as administrator, often
+  from a folder where any program may put a file with that name.
 - Enable `async-stream` only with the `tokio` feature that uses it. The app
   uses synchronous capture.
 

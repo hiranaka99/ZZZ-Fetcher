@@ -74,6 +74,8 @@ pub struct Stats {
 pub struct Pipeline {
     capture_session: CaptureSession,
     kcp: KcpStreams,
+    /// A loss that a login still waiting to be decoded must hear of.
+    loss_while_starting: Option<String>,
     pair: &'static ProtocolPair,
     inventory: Inventory,
     account_data: AccountData,
@@ -91,6 +93,7 @@ impl Pipeline {
         Self {
             capture_session: CaptureSession::new(config),
             kcp: KcpStreams::new(),
+            loss_while_starting: None,
             pair: embedded_pair(),
             inventory: Inventory::default(),
             account_data: AccountData::default(),
@@ -105,35 +108,36 @@ impl Pipeline {
     /// Feed one UDP datagram (raw bytes after the UDP header).
     pub fn feed_datagram(&mut self, direction: Direction, payload: &[u8], arrival_unix: i64) {
         self.stats.datagrams += 1;
-        let events = self.kcp.receive(payload, direction);
-        self.process_events(events, arrival_unix);
+        let events = self.kcp.receive(payload, direction, arrival_unix);
+        self.process_events(events);
     }
 
     pub fn poll_pending(&mut self, now: std::time::Instant) {
         let events = self.kcp.drain(now);
-        self.process_events(events, chrono::Utc::now().timestamp());
+        self.process_events(events);
     }
 
     /// No more datagrams can arrive. Resolve acknowledged gaps before
     /// publishing the last status and selecting a backup, without sleeping.
     pub fn finish_pending(&mut self) {
-        self.poll_pending(std::time::Instant::now() + crate::kcp::REORDER_WINDOW);
+        self.poll_pending(std::time::Instant::now() + crate::kcp::START_WINDOW);
     }
 
-    fn process_events(&mut self, events: Vec<KcpEvent>, arrival_unix: i64) {
+    fn process_events(&mut self, events: Vec<KcpEvent>) {
         for event in events {
             match event {
                 KcpEvent::Message {
                     connection,
                     direction,
                     payload,
+                    arrival,
                 } => {
                     self.stats.kcp_messages += 1;
                     match direction {
                         Direction::Incoming => self.stats.incoming_messages += 1,
                         Direction::Outgoing => self.stats.outgoing_messages += 1,
                     }
-                    self.process_message(connection, &payload, direction, arrival_unix);
+                    self.process_message(connection, &payload, direction, arrival);
                 }
                 KcpEvent::Gap {
                     connection,
@@ -157,6 +161,11 @@ impl Pipeline {
                 }
                 KcpEvent::Gap { .. } => {}
             }
+        }
+        if !self.kcp.is_starting()
+            && let Some(loss) = self.loss_while_starting.take()
+        {
+            self.note_capture_loss(loss);
         }
     }
 
@@ -323,6 +332,10 @@ impl Pipeline {
     }
 
     pub fn note_capture_loss(&mut self, detail: impl Into<String>) {
+        let detail = detail.into();
+        if self.kcp.is_starting() {
+            self.loss_while_starting = Some(detail.clone());
+        }
         self.account_data.note_capture_loss();
         if let Some(tracker) = &mut self.live_tracker {
             tracker.note_capture_loss(detail);
@@ -494,7 +507,7 @@ mod tests {
         assert!(!pipeline.complete());
 
         let connection = crate::kcp::testutil::connection_of(&datagrams[0].payload);
-        let ack = crate::kcp::testutil::ack(connection, 0, 13);
+        let ack = crate::kcp::testutil::ack(connection, 0, 6);
         pipeline.feed_datagram(Direction::Outgoing, &ack, anchor);
         pipeline.poll_pending(std::time::Instant::now() + std::time::Duration::from_secs(1));
         assert_eq!(pipeline.snapshot().stage, CaptureStage::Complete);
@@ -672,6 +685,35 @@ mod tests {
         );
         assert!(pipeline.kcp.diagnostics().buffered_incoming > 0);
         assert_collecting_without_missing_fragments(&pipeline);
+    }
+
+    #[test]
+    fn a_login_that_waits_for_its_start_keeps_its_time_and_hears_of_a_loss() {
+        use crate::inventory::LiveHealth;
+        let anchor = 1_750_000_000;
+        let conn = ConnectionId {
+            conversation: 10,
+            token: 1,
+        };
+        for (start, loss) in [(0, false), (0, true), (1, false), (1, true)] {
+            let config = CaptureSessionConfig {
+                brute_window: 0,
+                ..CaptureSessionConfig::default()
+            };
+            let mut pipeline = Pipeline::new(config, true);
+            let mut game = LiveSessionBuilder::new(conn, "Europe", 77, anchor);
+            game.next_sn = start;
+            for (after, payload) in (0..).zip(game.complete_packets(Some(42), 1, 2)) {
+                pipeline.feed_datagram(Direction::Incoming, &payload, anchor + after);
+            }
+            if loss {
+                pipeline.note_capture_loss("missed packets");
+            }
+            pipeline.finish_pending();
+            assert!(pipeline.complete());
+            let health = pipeline.tracker().health();
+            assert_eq!(health == &LiveHealth::Live, !loss, "{start}: {health:?}");
+        }
     }
 
     #[test]

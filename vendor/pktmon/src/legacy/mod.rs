@@ -56,6 +56,11 @@ impl LegacyBackend {
             notify: Some(std::sync::Arc::new(tokio::sync::Notify::new())),
         })
     }
+
+    /// Whether the trace ended although nobody stopped it here.
+    pub(crate) fn ended(&self) -> bool {
+        self.running && self.consumer.as_ref().is_some_and(EtwConsumer::ended)
+    }
 }
 
 impl CaptureBackend for LegacyBackend {
