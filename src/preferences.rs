@@ -1,12 +1,12 @@
 //! Settings the player keeps across launches, in
 //! `%APPDATA%\ZZZ-Fetcher\settings.json`: the switches for Live Import and the
-//! pull history, whether a capture starts when the window opens, and whether the
-//! window closes when the game exits. Nothing about the player's account or game is stored.
+//! pull history, whether a capture starts when the window opens, whether the
+//! window closes when the game exits, and update notices. Nothing about the player's account or game is stored.
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
     /// Live Import was on when the window last changed it.
@@ -17,6 +17,23 @@ pub struct Preferences {
     pub close_with_game: bool,
     /// Ask HoYoverse for the pull history. Never on unless the player chose it.
     pub pull_history: bool,
+    /// Ask GitHub for a newer version when the window opens and daily after.
+    pub check_for_updates: bool,
+    /// The newer version whose notice the player dismissed.
+    pub dismissed_update: Option<String>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            live_import: false,
+            start_capture_on_launch: false,
+            close_with_game: false,
+            pull_history: false,
+            check_for_updates: true,
+            dismissed_update: None,
+        }
+    }
 }
 
 /// Tests and synthetic previews must never touch player settings or walkthrough
@@ -102,6 +119,8 @@ mod tests {
             start_capture_on_launch: true,
             close_with_game: true,
             pull_history: true,
+            check_for_updates: false,
+            dismissed_update: Some("2.1.0".into()),
         };
         saved.save_to(&path).unwrap();
         assert_eq!(Preferences::load_from(&path), (saved.clone(), None));
@@ -109,7 +128,7 @@ mod tests {
         // Sites saved by versions up to 1.7.0 are no longer a setting.
         std::fs::write(
             &path,
-            r#"{"extraOptimizerSites":["https://optimizer.example"],"liveImport":true,"startCaptureOnLaunch":true,"closeWithGame":true,"pullHistory":true,"futureSetting":1}"#,
+            r#"{"extraOptimizerSites":["https://optimizer.example"],"liveImport":true,"startCaptureOnLaunch":true,"closeWithGame":true,"pullHistory":true,"checkForUpdates":false,"dismissedUpdate":"2.1.0","futureSetting":1}"#,
         )
         .unwrap();
         assert_eq!(Preferences::load_from(&path), (saved.clone(), None));
@@ -120,7 +139,7 @@ mod tests {
                 .contains("extraOptimizerSites")
         );
 
-        // A file from an older version, without the switches, keeps them off.
+        // A file from an older version, without the switches, gets the defaults.
         std::fs::write(&path, "{}").unwrap();
         assert_eq!(
             Preferences::load_from(&path),

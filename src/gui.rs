@@ -10,6 +10,7 @@ mod settings;
 mod settings_view;
 mod theme;
 mod transcript;
+mod updates;
 mod view;
 mod worker;
 
@@ -42,6 +43,7 @@ use settings::{Settings, Validation, absolute_from};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use theme::{BACKGROUND, ERROR, MUTED};
+use updates::Updates;
 use worker::{Completion, Worker};
 
 const MIN_WINDOW_SIZE: [f32; 2] = [760.0, 640.0];
@@ -85,6 +87,7 @@ pub fn launch(mut options: Options) -> Result<(), String> {
                 desktop.log_error(&warning);
                 desktop.notice = Some(warning);
             }
+            desktop.updates.schedule();
             let desktop = review::prepare(desktop, &cc.egui_ctx);
             Ok(Box::new(desktop))
         }),
@@ -161,6 +164,7 @@ struct Desktop {
     start_pending: bool,
     /// Present while "Close ZZZ-Fetcher when the game closes" is on.
     game_watch: Option<GameWatch>,
+    updates: Updates,
 }
 
 impl Desktop {
@@ -202,6 +206,7 @@ impl Desktop {
             close_pending: false,
             start_pending,
             game_watch: None,
+            updates: Updates::default(),
         }
     }
 
@@ -371,6 +376,7 @@ impl Desktop {
             settled => self.run = settled,
         }
         self.watch_game(ctx);
+        self.updates.poll(ctx, self.settings.check_for_updates);
         // The game closing closes the window the same way the user would.
         if !self.close_pending && self.game_watch.as_ref().is_some_and(GameWatch::exited) {
             self.log.push(
@@ -439,6 +445,7 @@ impl Desktop {
                     )),
             )
             .show(ui, |ui| self.menu(ui));
+        self.update_band(ui, compact);
         if self.busy() {
             self.page = Page::Capture;
         }

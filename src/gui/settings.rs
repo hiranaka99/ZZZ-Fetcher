@@ -222,6 +222,10 @@ pub struct Settings {
     /// Close the window once the game has run and exited. Saved for later
     /// launches.
     pub close_with_game: bool,
+    /// Look for a newer version without being asked. Saved for later launches.
+    pub check_for_updates: bool,
+    /// The version whose notice was dismissed. Saved for later launches.
+    pub dismissed_update: Option<String>,
     /// The preferences last loaded from or written to the saved settings.
     saved: Preferences,
     /// Until the player switches it off, a launch-only override stays off disk.
@@ -252,6 +256,8 @@ impl Settings {
         Self {
             start_on_launch: false,
             close_with_game: false,
+            check_for_updates: true,
+            dismissed_update: None,
             saved: Preferences::default(),
             live_from_cli: options.live_import,
             history_from_cli: options.pull_history,
@@ -272,6 +278,7 @@ impl Settings {
         self.record
             || self.start_on_launch
             || self.close_with_game
+            || !self.check_for_updates
             || self.options != without_advanced(&self.options)
     }
 
@@ -285,6 +292,9 @@ impl Settings {
         self.history_from_cli &= !preferences.pull_history;
         self.start_on_launch = preferences.start_capture_on_launch;
         self.close_with_game = preferences.close_with_game;
+        self.check_for_updates = preferences.check_for_updates;
+        self.dismissed_update
+            .clone_from(&preferences.dismissed_update);
         self.saved = preferences;
         self
     }
@@ -301,6 +311,8 @@ impl Settings {
             start_capture_on_launch: self.start_on_launch,
             close_with_game: self.close_with_game,
             pull_history: self.options.pull_history && !self.history_from_cli,
+            check_for_updates: self.check_for_updates,
+            dismissed_update: self.dismissed_update.clone(),
         };
         if wanted == self.saved {
             self.failed_save = None;
@@ -326,6 +338,7 @@ impl Settings {
         self.record = false;
         self.start_on_launch = false;
         self.close_with_game = false;
+        self.check_for_updates = true;
     }
 
     fn files(&self, cwd: &Path) -> Files {
@@ -593,6 +606,8 @@ mod tests {
             start_capture_on_launch: true,
             close_with_game: true,
             pull_history: true,
+            check_for_updates: false,
+            dismissed_update: Some("2.1.0".into()),
         };
         let mut settings = Settings::new(Options::default()).with_preferences(saved);
         assert!(settings.options.live_import);
@@ -605,6 +620,8 @@ mod tests {
         settings.start_on_launch = false;
         settings.close_with_game = false;
         settings.options.pull_history = false;
+        settings.check_for_updates = true;
+        settings.dismissed_update = None;
         assert_eq!(save(&mut settings), Some(Preferences::default()));
         assert_eq!(save(&mut settings), None);
     }

@@ -5034,5 +5034,6 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "tungstenite",
+ "ureq",
  "windows-sys 0.101.0",
 ]

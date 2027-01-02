@@ -72,6 +72,7 @@ Sizes are egui points, which follow Windows scaling and the app's zoom. The code
 
 - The window opens at 1120 × 760 and can shrink to 760 × 640. Margins are 32, and 16 below a width of 900, where text and rows are a step smaller too.
 - **Menu:** the product name, Capture, How it works, then the versions and Settings at the far end. The open page has the light plate. Everything but Capture waits while a capture runs.
+- **Update band:** under the menu on every page, only while a newer version is announced. Two lines on `card`, with Download, What's new and Dismiss at the far end.
 - **Capture page:** the setup on the left (304 wide, 236 compact), the board on the right, and the log in a strip along the end. The capture button is at the bottom of the setup and never scrolls away. The board takes the height it needs and the log gets the rest, at least 150. In a window too short for both, the board scrolls.
 - Rows with thin rules between them. Never a card in a card. A card is only for a notice.
 

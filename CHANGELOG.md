@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The app now tells you when a newer version is out, with buttons to download it
+  and to read what's new. It asks GitHub when it opens and once a day after. You
+  replace the file yourself, and can turn the check off in **Settings**.
 - Live Import pauses with **Out of date** less often. Windows Packet Monitor
   sometimes skips a packet without reporting it. Fetcher now reads a second copy
   of incoming game packets in another way that is built into Windows, so Npcap is
