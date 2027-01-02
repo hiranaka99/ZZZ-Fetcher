@@ -45,6 +45,8 @@ thiserror = "2"
 tracing = "0.1"
 tracing-log = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# As in fetcher-history: Windows' own TLS, no C toolchain.
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [target.'cfg(windows)'.dependencies]

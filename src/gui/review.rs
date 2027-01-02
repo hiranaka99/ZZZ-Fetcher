@@ -1,12 +1,14 @@
 //! Developer-only renderer previews. No game traffic or account export is used.
 use super::board::Stop;
 use super::theme::{MUTED, TEXT, WARNING};
+use super::updates::{Found, Updates};
 use super::worker::{self, Completion, Worker};
 use super::{Arrival, Desktop, MIN_WINDOW_SIZE, Page, Run};
 use crate::export::{Breakdown, RarityCounts, UnknownItem, UnknownItems};
 use crate::inventory::{LiveHealth, OutOfDateReason, PerSection, Section};
 use crate::pipeline::{CaptureSnapshot, CaptureStage, LiveSnapshot};
 use crate::pull_history::Status;
+use crate::release::Version;
 use crate::run::{CaptureEnd, RunError, RunReport};
 use crate::update_notice;
 use chrono::{DateTime, Local, TimeZone as _};
@@ -162,6 +164,8 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
     }
     // Previews never start a real capture.
     desktop.start_pending = false;
+    // Nor do they ask GitHub.
+    desktop.updates = Updates::default();
     // Previews never read or write the real first-run marker.
     desktop.guide_read = true;
     desktop.page = if state == "first-run" {
@@ -401,6 +405,13 @@ pub fn prepare(mut desktop: Desktop, ctx: &egui::Context) -> Desktop {
             desktop.run_pull_history = true;
             reached(&mut desktop, progress.clone());
             active(&mut desktop, progress);
+        }
+        "update" | "update-settings" => {
+            desktop.updates.found = Found::Newer(Version::parse("99.0.0").expect("a version"));
+            if state == "update-settings" {
+                desktop.page = Page::Settings;
+                desktop.settings.dismissed_update = Some("99.0.0".into());
+            }
         }
         "settings" => desktop.page = Page::Settings,
         // Everything the view can add at once: a recording that cannot be

@@ -20,6 +20,9 @@ use fetcher_history as pull_history;
 #[cfg(windows)]
 mod platform;
 mod preferences;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod release;
 mod run;
 #[cfg(test)]
 mod testutil;

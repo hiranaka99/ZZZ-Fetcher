@@ -58,7 +58,7 @@ impl Desktop {
             },
         );
         ui.label(helper_text(
-            "The App settings and Save pull history are kept for the next launch.",
+            "The App and Updates settings and Save pull history are kept for the next launch.",
         ));
         // The recording's own problem is shown beside its field instead.
         if self.validation.in_settings
@@ -92,6 +92,19 @@ impl Desktop {
                 "Stops and saves the capture first.",
             );
         });
+
+        section(ui, "Updates", |ui| {
+            kit::switch_row(
+                ui,
+                &mut self.settings.check_for_updates,
+                "Check for updates automatically",
+                "Asks GitHub when the app opens, then once a day. Nothing is installed by itself.",
+            );
+            ui.add_space(FIELD_GAP);
+            self.update_settings(ui);
+        });
+
+        let settings = &mut self.settings;
 
         section(ui, "Export", |ui| {
             kit::switch_row(

@@ -131,6 +131,12 @@ If no inventory arrives, the app leaves any previous export untouched. Use
 bundled data. Your installed game version may differ. See the
 [game versions checked with real logins](docs/reference.md#game-updates).
 
+## Updates
+
+When a newer version is out, the app shows a notice. Click **Download** to get it
+in your browser, close ZZZ-Fetcher, then replace the old `ZZZ-Fetcher.exe` with the
+new one. Your settings are kept. To check yourself, use **Settings → Check for updates**.
+
 ## Privacy and account risk
 
 ZZZ-Fetcher needs administrator access to use Windows Packet Monitor (PktMon).
@@ -143,9 +149,12 @@ not those of other programs. See
 It reads a copy of live game traffic locally. It sends no packets to the game
 server, doesn’t read game memory, and doesn’t modify the game client.
 
-**Save pull history** is the one exception to staying local. When you turn it on,
-the app asks HoYoverse’s website for your pulls, using the temporary access key
-the game receives. The key goes only to HoYoverse, and the app never saves or logs it.
+Two features contact a server. **Check for updates automatically** is on by
+default and asks GitHub for the newest version when the app opens, then once a
+day. It sends nothing about you or your game, and you can turn it off in
+**Settings**. **Save pull history** is off by default. When you turn it on, the
+app asks HoYoverse’s website for your pulls, using the temporary access key the
+game receives. The key goes only to HoYoverse, and the app never saves or logs it.
 
 ZZZ-Fetcher is an unofficial fan tool with no affiliation with HoYoverse.
 Using it may violate the game’s terms of service. Use it at your own risk.

@@ -22,7 +22,11 @@ File mode stops automatically once all sections arrive. A partial export include
 
 ## Pull history
 
-Players opt in with **Settings → Save pull history** (saved) or `--pull-history`. It is the only feature that contacts a server. The setting says so, and nothing is requested until the player opens Search History in the game. A file capture then waits for the history, and Stop saves without it. Pulls already in the output file stay there and are not requested again. A failed request never costs the player their gear export. See [ADR 0006](docs/adr/0006-fetch-pull-history-with-the-game-access-key.md) and [ADR 0007](docs/adr/0007-keep-pulls-hoyoverse-has-forgotten.md).
+Players opt in with **Settings → Save pull history** (saved) or `--pull-history`. It is the only feature that contacts HoYoverse. The setting says so, and nothing is requested until the player opens Search History in the game. A file capture then waits for the history, and Stop saves without it. Pulls already in the output file stay there and are not requested again. A failed request never costs the player their gear export. See [ADR 0006](docs/adr/0006-fetch-pull-history-with-the-game-access-key.md) and [ADR 0007](docs/adr/0007-keep-pulls-hoyoverse-has-forgotten.md).
+
+## Updates
+
+The window asks GitHub for a newer release when it opens and once a day after. A band under the menu announces it, with **Download**, **What's new** and **Dismiss**. Dismissing hides that version only. It never covers or stops a capture. Players replace the file themselves and can turn off automatic checks. See [ADR 0009](docs/adr/0009-notify-about-updates.md).
 
 ## Live Import
 
