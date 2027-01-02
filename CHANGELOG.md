@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## version 2.1.0
 
 - The app now tells you when a newer version is out, with buttons to download it
   and to read what's new. It asks GitHub when it opens and once a day after. You
